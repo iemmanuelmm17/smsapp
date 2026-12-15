@@ -1,0 +1,28 @@
+Options -Indexes -MultiViews
+DirectoryIndex index.php
+
+ErrorDocument 403 /error.php?status=403
+ErrorDocument 404 /error.php?status=404
+ErrorDocument 500 /error.php?status=500
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule (^|/)\.(?!well-known/) - [F,L]
+    RewriteRule \.(sqlite(?:-wal|-shm)?|db|ini|log|bat|enc|key|sql)$ - [F,NC,L]
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteRule ^ index.php [QSA,L]
+</IfModule>
+
+<FilesMatch "(?i)(\.sqlite(?:-wal|-shm)?|\.db|\.ini|\.log|\.bat|\.enc|\.key|\.sql|^\.env)$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_headers.c>
+    Header always unset X-Powered-By
+    Header always set X-Content-Type-Options "nosniff"
+    Header always set X-Frame-Options "DENY"
+    Header always set Referrer-Policy "strict-origin-when-cross-origin"
+    Header always set Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
+    Header always set Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'"
+</IfModule>

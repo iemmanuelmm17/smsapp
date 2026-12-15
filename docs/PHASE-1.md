@@ -1,0 +1,57 @@
+# Phase 1 implementation notes
+
+## Scope
+
+Phase 1 delivers the DB/auth/security foundation, Super Admin config, NetSapiens adapter auth, and connection tests. The database schema includes the planned tables for later phases so that subsequent migrations can evolve the data model without replacing the foundation. This is not the messaging UI or worker implementation.
+
+## Database and migration strategy
+
+- `app/Database/Connection.php` uses PDO SQLite, prepared statements, WAL mode, foreign keys, `busy_timeout=5000`, and `synchronous=NORMAL`.
+- `app/Database/Migrator.php` applies lexically ordered `database/migrations/*.sql` files and stores each applied filename in `schema_migrations` inside a transaction.
+- The schema includes users and NetSapiens links/numbers; cached sessions/messages/media; folders and shares; contacts; scheduled messages/campaigns; auto-replies/compliance; notification settings; jobs/webhook events/subscriptions; settings/audit; and FTS5 message/contact indexes.
+- FTS5 uses external-content tables and triggers. Messages are indexed by text/from/to; contacts by name/phone/company/notes/tags. Private message rows and FTS indexes live only in SQLite outside the web root.
+- The first-run seeder creates Inbox, Spam, and Deleted for the initial Super Admin. Per-user folder seeding is also used on account creation.
+
+## Authentication and administration
+
+- Local passwords use `PASSWORD_ARGON2ID`. The installer and user manager require 14 or more characters. Successful sign-ins rehash when the runtime Argon2id defaults change.
+- Login uses a generic failure response and a 15-minute window with an eight-failure lockout, keyed by a SHA-256 hash of the remote IP and normalized username. `X-Forwarded-For` is deliberately ignored.
+- Sessions use strict mode, cookies only, HttpOnly, SameSite=Strict, Secure when the direct request is HTTPS, ID regeneration on sign-in, `auth_version` invalidation, and a configurable idle timeout.
+- Every POST route passes through CSRF validation, including login, setup, logout, configuration, account actions, and JSON API test buttons.
+- Only `super_admin` can open provider configuration and user management. Admin and user roles are distinct and enforced server-side. The first-run Super Admin cannot be disabled by the standard user-management UI if it is the last active Super Admin.
+- Audit entries record actor, time, field name, and hashed client metadata. They never contain config values, passwords, tokens, or message content.
+
+## Encrypted configuration and token cache
+
+- Installer creates `config/master.key` as a random 32-byte libsodium secretbox key and `config/settings.enc` as authenticated encrypted JSON. Both are outside `public/`.
+- Empty secret fields on save mean “keep the current secret.” UI shows only a mask with the last four characters. A new value is accepted only from a freshly submitted secret field.
+- OAuth token data is encrypted in the private `ns_token_cache` SQLite table. Access tokens and refresh tokens are never stored in plaintext in SQLite or logs.
+- The `settings` SQLite table is available for future app-level encrypted setting rows; the Phase 1 Super Admin settings use the encrypted file store as required.
+
+## NetSapiens adapter
+
+`MessagingProviderInterface` isolates the provider. Phase 1 implements these typed operations:
+
+- API key mode: use `Authorization: Bearer <API key>` for authenticated calls. The API-key test calls GET `/apikeys/~` and checks the documented `key-id` field.
+- OAuth mode: POST `/tokens` with the documented `grant_type=password`, `client_id`, `client_secret`, `username`, and `password` fields. Refresh uses `grant_type=refresh_token`, `client_id`, `client_secret`, and `refresh_token`.
+- Connection test: authenticated GET `/version`; validates the documented `apiversion` and `hostname` response fields internally. The page does not expose the provider hostname or version.
+- OAuth 401 recovery: refresh once and replay the authenticated request. A refresh failure falls back to the configured service-credential grant.
+- Timeouts are configurable. The adapter retries connection failures, 429, and 5xx responses at most three times with exponential backoff/jitter, honoring `Retry-After` up to 30 seconds. Requests are paced through a SQLite-backed global limiter.
+- TLS certificate and hostname validation are enabled by default. Redirect following is disabled.
+- `NetSapiensException` has a stable internal error code/status; end users see generic text and a reference ID. Provider response bodies are never logged or returned to the browser.
+
+Only the methods above are implemented in this phase. No sessions, messages, contacts, media, subscriptions, sending, or webhook endpoint is implied by the provider interface yet.
+
+## Security files
+
+- `public/.htaccess` rewrites application paths to the front controller, denies sensitive extensions, disables directory listing, and installs generic Apache error handling.
+- `.htaccess` files in private runtime directories deny all web access as defense in depth.
+- The deployment vhost explicitly roots at `public/`, where no database/config/log/storage file is located.
+- PHP exception details are never rendered. Application logs contain a random reference ID and minimal exception class/status metadata, outside the document root.
+- Apache `ServerTokens Prod` and `ServerSignature Off`, PHP `expose_php=Off`, and X-Powered-By removal are provided in the hardening snippets.
+
+## Known Phase 1 operational limits
+
+- Apache/PHP may not be locally installed in the Agent Mode workspace; run the included PHP test harness in the target XAMPP installation.
+- The connection test requires an operator-provided NetSapiens server and valid API key or OAuth service credentials. It does not send a test SMS.
+- Public webhook URL management, subscriptions, message session pulls, worker tasks, MMS, campaigns, contacts, compliance, and reports are intentionally in their later phases.

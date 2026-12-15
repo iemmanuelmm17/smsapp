@@ -1,0 +1,10 @@
+# Defense in depth if Apache is accidentally pointed at the project root.
+Options -Indexes -MultiViews
+ErrorDocument 403 /public/error.php?status=403
+ErrorDocument 404 /public/error.php?status=404
+ErrorDocument 500 /public/error.php?status=500
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_URI} !^/public(?:/|$)
+    RewriteRule ^ - [F,L]
+</IfModule>

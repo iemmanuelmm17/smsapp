@@ -1,0 +1,25 @@
+# Runtime secrets and state — never commit these.
+/config/master.key
+/config/settings.enc
+/config/install.lock
+/config/installing.lock
+/data/*.sqlite
+/data/*.sqlite-*
+/data/*.db
+/logs/*
+!/logs/.htaccess
+!/logs/.gitkeep
+/storage/*
+!/storage/.htaccess
+!/storage/.gitkeep
+!/storage/media/
+!/storage/media/.htaccess
+!/storage/backups/
+!/storage/backups/.htaccess
+
+# Local developer files
+.env
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
