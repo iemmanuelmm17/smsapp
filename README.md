@@ -1,8 +1,8 @@
-# SMSApp — Phases 1–4
+# SMSApp — Phases 1–5
 
-A plain-PHP, XAMPP-oriented SMS/MMS application using SQLite (PDO) and a provider boundary for NetSapiens. Phases 1–3 cover secure setup, scoped provider synchronization, and a keyset-paginated inbox. Phase 4 adds consent-gated outbound SMS/MMS/group messaging, scheduling, quiet hours, campaigns, private image processing, and a Windows CLI worker; its implementation is still awaiting native XAMPP and staging acceptance validation.
+A plain-PHP, XAMPP-oriented SMS/MMS application using SQLite (PDO) and a provider boundary for NetSapiens. Phases 1–3 cover secure setup, scoped provider synchronization, and a keyset-paginated inbox. Phase 4 adds consent-gated outbound messaging and a Windows CLI worker; Phase 5 adds inbound STOP/START/HELP processing and scheduled automatic replies. Phases 4 and 5 are integrated but still require native XAMPP and staging acceptance validation.
 
-The UI/server target PHP 8.5. No PHP framework or Composer packages are used. NetSapiens writes were checked against v44.4 references before implementation. See [Phase 1 details](docs/PHASE-1.md), [Phase 2 details](docs/PHASE-2.md), [Phase 3 details](docs/PHASE-3.md), and [Phase 4 behavior and worker instructions](docs/PHASE-4.md).
+The UI/server target PHP 8.5. No PHP framework or Composer packages are used. NetSapiens writes were checked against v44.4 references before implementation. See [Phase 1 details](docs/PHASE-1.md), [Phase 2 details](docs/PHASE-2.md), [Phase 3 details](docs/PHASE-3.md), [Phase 4 outbound behavior and worker instructions](docs/PHASE-4.md), and [Phase 5 inbound automation](docs/PHASE-5.md).
 
 ## Phase 1 includes
 
@@ -39,6 +39,14 @@ The UI/server target PHP 8.5. No PHP framework or Composer packages are used. Ne
 - `cli/worker.php` and `scripts/run-outbound-worker.bat` for bounded Task Scheduler cycles. Provider POSTs are never automatically replayed after an ambiguous response; because the documented API has no idempotency key, `delivery_uncertain` needs human verification before retry. `sent` means provider accepted, not carrier delivered.
 - See [Phase 4 notes](docs/PHASE-4.md) for provider references, delivery semantics, Windows Task Scheduler setup, and manual test steps.
 
+## Phase 5 includes
+
+- Inbound STOP/START/HELP keyword classification with sender/recipient-scoped consent transitions. STOP cancels queued work for that pair; START re-enables only that pair; HELP queues a bounded support response.
+- Owner- and assigned-sender-scoped automatic reply rules with numeric priority, case-insensitive keyword matching, IANA timezone date ranges, weekly windows (including overnight ranges), and per-rule/sender/recipient cooldowns.
+- Webhook-level transaction processing and unique owner/message automation events, so duplicate and status-update webhooks cannot create duplicate compliance actions or replies. Message, consent, and queue changes roll back together if reply enqueueing fails; reconciliation imports do not send new automatic replies.
+- Auto-replies queued in `scheduled_messages`; the existing CLI worker rechecks consent, opt-out, event linkage, sender assignment, and (for ordinary auto-replies) quiet hours immediately before provider writes. Direct compliance/support replies bypass quiet hours only.
+- See [Phase 5 notes](docs/PHASE-5.md) and the [manual acceptance checklist](docs/TESTING.md#phase-5-manual-xampp-and-staging-checks). Compliance wording and operation must be reviewed against applicable local law and provider requirements.
+
 ## Folder tree and purposes
 
 ```text
@@ -48,7 +56,7 @@ app/
   Config/                             Encrypted settings repository and validation
   Database/                           PDO connection, migration runner, seed, audit, token cache, rate limiter
   Http/                               Request, response, router, view, and controllers
-  Messaging/                           Inbox, sync, consent, quiet hours, private media, outbound queue, and worker
+  Messaging/                           Inbox, sync, consent, inbound automation, auto-reply rules, and worker
   NetSapiens/                         Provider interface, API adapter, DTOs, HTTP transport and exceptions
   Security/                            Argon2id, CSRF, session, login throttle, auth and installer services
   Support/                             Paths, libsodium wrapper, private logger, flash and HTML helpers
@@ -63,7 +71,7 @@ app/views/
   installer.php, login.php            First-run and sign-in pages
   admin-config.php, admin-users.php   Super Admin configuration and account management
   inbox.php                            Folders, filters, keyset-paged list, cached thread, reply action
-  outbound.php                         Compose, consent evidence, quiet hours, outbox, campaigns
+  outbound.php                         Compose, consent evidence, auto-reply rules, quiet hours, outbox, campaigns
   messages.php                         Subscription controls and synchronization status
   home.php, error.php, layout.php     Account overview, safe error page and shared layout
 config/                               Runtime-only master.key, settings.enc and install.lock (not committed)
@@ -79,7 +87,7 @@ apache/                               XAMPP vhost, subdirectory Alias, and harde
 php.ini.example                       PHP hardening settings to merge into XAMPP's php.ini
 ```
 
-Phases 2–4 consume session/message, webhook, inbox, consent, outbound-queue, campaign, and media tables from the planned schema. Automatic STOP/START handling, auto-replies, contacts, notifications, downloads, dashboards, and reports remain later work. See the [complete file index](docs/FILE-INDEX.md) for per-file purposes.
+Phases 2–5 consume session/message, webhook, inbox, consent, outbound-queue, campaign, auto-reply, and media tables from the planned schema. Contacts, notifications, downloads, dashboards, and reports remain later work. See the [complete file index](docs/FILE-INDEX.md) for per-file purposes.
 
 ## XAMPP setup (Windows)
 
@@ -114,7 +122,7 @@ The adapter intentionally does not log request/response bodies, full provider er
 
 ## Migrations and tests
 
-Migrations run in filename order and are recorded in `schema_migrations`; installed applications apply pending migrations before routing requests. `001_core.sql` creates accounts and audit/config tables; `002_messaging.sql` defines messaging tables; `003_search.sql` creates FTS5 indexes and triggers; `004_phase2_webhooks.sql` adds callback ownership/secrets, event state, remote-delete tracking, and reconciliation metadata; `005_phase3_inbox.sql` separates local read overrides; `006_phase4_outbound.sql` adds quiet-hours preferences, queue claims, idempotency keys, and campaign scheduling state. First-run seeding creates the system `Inbox`, `Spam`, and `Deleted` folders.
+Migrations run in filename order and are recorded in `schema_migrations`; installed applications apply pending migrations before routing requests. `001_core.sql` creates accounts and audit/config tables; `002_messaging.sql` defines messaging tables; `003_search.sql` creates FTS5 indexes and triggers; `004_phase2_webhooks.sql` adds callback ownership/secrets, event state, remote-delete tracking, and reconciliation metadata; `005_phase3_inbox.sql` separates local read overrides; `006_phase4_outbound.sql` adds quiet-hours preferences, queue claims, idempotency keys, and campaign scheduling state; `007_phase5_compliance_autoreplies.sql` adds inbound automation idempotency and scheduled-reply linkage. First-run seeding creates the system `Inbox`, `Spam`, and `Deleted` folders.
 
 Run the dependency-free checks from the project root:
 
@@ -122,8 +130,8 @@ Run the dependency-free checks from the project root:
 C:\xampp\php\php.exe tests\run.php
 ```
 
-The checks cover fresh and upgraded migrations, FTS5, encrypted settings/token behavior, auth/config validation, provider subscription/session/message/send routes, non-replay of ambiguous POSTs, webhook correlation/deduplication, inbox pagination/owner isolation, phone/quiet-hour rules, consent/opt-out gating, group queue delivery, bounded 429 retry, uncertain-send handling, campaign throttle/pause/resume, and worker-cycle idempotence. Native XAMPP PHP is still required for production validation. See [the test checklist](docs/TESTING.md) and [Phase 4 deployment notes](docs/PHASE-4.md).
+The checks cover fresh and upgraded migrations, FTS5, encrypted settings/token behavior, auth/config validation, provider subscription/session/message/send routes, non-replay of ambiguous POSTs, webhook correlation/deduplication, inbox pagination/owner isolation, STOP/START/HELP and duplicate-event handling, auto-reply priority/date/weekly/overnight/timezone/cooldown behavior, sender/owner isolation, opt-out rechecks, quiet hours, bounded worker delivery, and the existing outbound/media/campaign paths. Native XAMPP PHP is still required for production validation. See [the test checklist](docs/TESTING.md), [Phase 4 deployment notes](docs/PHASE-4.md), and [Phase 5 automation notes](docs/PHASE-5.md).
 
 ## Phase boundaries
 
-Phases 1–3 (secure setup, provider synchronization, and inbox) are implemented. Phase 4 outbound code is integrated but is **not complete or production-ready** until the native XAMPP automated suite and every applicable staging/manual check in [`docs/TESTING.md`](docs/TESTING.md) pass. Remaining planned increments are Phase 5 automatic compliance/auto-reply, Phase 6 contacts/sharing, Phase 7 notifications/downloads, and Phase 8 dashboards/reports/final hardening. Provider reconciliation still bounds historical reads to 100 messages per session, and app-side read/unread controls are local because the checked v44.4 reference does not document a remote write operation. The send API has no documented idempotency key, so ambiguous delivery is held for manual review rather than automatically replayed; see [Phase 3 notes](docs/PHASE-3.md) and [Phase 4 notes](docs/PHASE-4.md).
+Phases 1–3 (secure setup, provider synchronization, and inbox) are implemented. Phase 4 outbound and Phase 5 inbound compliance/automatic-reply code are integrated, but neither phase is complete or production-ready until the native XAMPP automated suite and applicable staging/manual checks in [`docs/TESTING.md`](docs/TESTING.md) pass; see the [Phase 4](docs/PHASE-4.md) and [Phase 5](docs/PHASE-5.md) notes. Remaining planned increments are Phase 6 contacts/sharing, Phase 7 notifications/downloads, and Phase 8 dashboards/reports/final hardening. Provider reconciliation still bounds historical reads to 100 messages per session, and app-side read/unread controls are local because the checked v44.4 reference does not document a remote write operation. The send API has no documented idempotency key, so ambiguous delivery is held for manual review rather than automatically replayed; see [Phase 3 notes](docs/PHASE-3.md).

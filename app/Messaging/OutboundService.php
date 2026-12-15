@@ -340,6 +340,21 @@ final class OutboundService
         if ($update->rowCount() !== 1) {
             throw new HttpException(409, 'scheduled_message_not_actionable', 'That queued message could not be changed. Refresh the page and review its current status.');
         }
+        if (in_array($action, ['cancel', 'retry_uncertain'], true)) {
+            $eventStatus = $action === 'cancel' ? 'cancelled' : 'queued';
+            $detail = $action === 'cancel' ? 'cancelled_by_owner' : null;
+            $event = $this->pdo->prepare(
+                'UPDATE auto_reply_events SET status = :status, detail_code = :detail, updated_at = :now
+                 WHERE owner_user_id = :owner_id AND scheduled_message_id = :scheduled_id'
+            );
+            $event->execute([
+                ':status' => $eventStatus,
+                ':detail' => $detail,
+                ':now' => self::utcNow(),
+                ':owner_id' => $ownerId,
+                ':scheduled_id' => $messageId,
+            ]);
+        }
     }
 
     public function controlCampaign(int $ownerId, int $campaignId, string $action, bool $confirmNotDelivered = false): void

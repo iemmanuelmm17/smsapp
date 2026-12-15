@@ -126,6 +126,8 @@ final class Application
         $router->post('/app/outbound/campaign', static fn (Request $request): Response => $outboundController->createCampaign($request));
         $router->post('/app/outbound/consent', static fn (Request $request): Response => $outboundController->recordConsent($request));
         $router->post('/app/outbound/preferences', static fn (Request $request): Response => $outboundController->savePreferences($request));
+        $router->post('/app/outbound/auto-replies', static fn (Request $request): Response => $outboundController->saveAutoReply($request));
+        $router->post('/app/outbound/auto-replies/{id}/delete', static fn (Request $request, array $params): Response => $outboundController->deleteAutoReply($request, $params));
         $router->post('/app/outbound/scheduled/{id}', static fn (Request $request, array $params): Response => $outboundController->controlScheduled($request, $params));
         $router->post('/app/outbound/campaigns/{id}', static fn (Request $request, array $params): Response => $outboundController->controlCampaign($request, $params));
         $router->get('/app/media/{id}/preview', static fn (Request $request, array $params): Response => $outboundController->mediaPreview($params));

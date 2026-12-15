@@ -4,6 +4,27 @@ $defaultSender = $senderOptions[0]['ns_number'] ?? '';
 $preferences = is_array($preferences ?? null) ? $preferences : [];
 $recipientText = is_string($prefillRecipients ?? null) ? $prefillRecipients : '';
 $prefillSession = is_string($prefillSessionId ?? null) ? $prefillSessionId : '';
+$replyRules = is_array($autoReplyRules ?? null) ? $autoReplyRules : [];
+$editing = is_array($editingRule ?? null) ? $editingRule : null;
+$selectedRuleSender = (string) ($editing['sms_number'] ?? $defaultSender);
+$selectedRuleTimezone = (string) ($editing['timezone'] ?? ($preferences['timezone'] ?? 'UTC'));
+$selectedRuleWindows = is_array($editing['windows'] ?? null) ? $editing['windows'] : [];
+$ruleDays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+$formatRuleSchedule = static function (array $rule) use ($ruleDays): string {
+    if (($rule['schedule_type'] ?? '') === 'date_range') {
+        return (string) ($rule['starts_at'] ?: 'Any start') . ' – ' . (string) ($rule['ends_at'] ?: 'No end');
+    }
+    $parts = [];
+    foreach (($rule['windows'] ?? []) as $day => $windows) {
+        if (!isset($ruleDays[(int) $day]) || !is_array($windows)) {
+            continue;
+        }
+        foreach ($windows as $window) {
+            $parts[] = $ruleDays[(int) $day] . ' ' . (string) ($window['start_time'] ?? '') . '–' . (string) ($window['end_time'] ?? '');
+        }
+    }
+    return $parts === [] ? 'No active windows' : implode(', ', $parts);
+};
 $renderSenderOptions = static function (string $selected) use ($senderOptions): void {
     foreach ($senderOptions as $sender):
         $number = (string) $sender['ns_number'];
@@ -22,9 +43,9 @@ $consentLabel = static fn (string $status): string => match ($status) {
 <div class="outbound-page">
 <section class="page-heading">
     <div>
-        <div class="eyebrow">Phase 4 · Outbound</div>
+        <div class="eyebrow">Phase 4 · Outbound and Phase 5 · Automation</div>
         <h1>Compose and campaigns</h1>
-        <p class="muted">Messages are queued locally and sent by the Windows worker. Sender assignment, documented recipient opt-in, opt-out state, and quiet hours are checked again before a provider write.</p>
+        <p class="muted">Messages and automatic replies are queued locally for the bounded worker. Sender assignment, consent, opt-out state, and quiet hours are checked again before a provider write.</p>
     </div>
     <a class="button button-secondary" href="<?= e(app_url('/app/inbox')) ?>">Back to Inbox</a>
 </section>
@@ -124,6 +145,60 @@ $consentLabel = static fn (string $status): string => match ($status) {
         </form>
     </section>
 </div>
+
+<section class="panel" id="auto-replies">
+    <div class="panel-heading"><div><div class="eyebrow">Phase 5 · Inbound automation</div><h2><?= $editing !== null ? 'Edit automatic reply rule' : 'Automatic reply rules' ?></h2></div><span class="status-pill"><?= count($replyRules) ?> rules</span></div>
+    <p class="field-help">Inbound STOP/START updates the sender-and-recipient consent state before any reply is queued. HELP gets a standard response, or an active matching rule. Other rules are checked by priority (higher number first), then local date/weekly windows. Overnight windows cross into the next weekday. Cooldowns are scoped to this sender, recipient, and rule.</p>
+    <?php if ($senderOptions === []): ?>
+        <div class="notice notice-warning">An active sender number is required before you can create an automatic reply rule.</div>
+    <?php else: ?>
+        <form action="<?= e(app_url('/app/outbound/auto-replies')) ?>" method="post" class="form-stack">
+            <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+            <input type="hidden" name="id" value="<?= $editing !== null ? (int) $editing['id'] : '' ?>">
+            <div class="field-grid">
+                <div class="field"><label for="rule_name">Rule name</label><input id="rule_name" name="name" maxlength="80" required value="<?= e($editing['name'] ?? '') ?>" placeholder="Store hours request"></div>
+                <div class="field"><label for="rule_sender">Sender number</label><select id="rule_sender" name="sms_number" required><?php $renderSenderOptions($selectedRuleSender); ?></select></div>
+                <div class="field"><label for="rule_priority">Priority</label><input id="rule_priority" name="priority" type="number" min="-100000" max="100000" value="<?= e($editing['priority'] ?? 100) ?>" required><span class="field-help">Higher values are evaluated first; ties use creation order.</span></div>
+                <div class="field"><label for="rule_schedule_type">Schedule</label><select id="rule_schedule_type" name="schedule_type" required><option value="weekly" <?= ($editing['schedule_type'] ?? 'weekly') === 'weekly' ? 'selected' : '' ?>>Weekly windows</option><option value="date_range" <?= ($editing['schedule_type'] ?? '') === 'date_range' ? 'selected' : '' ?>>Date range</option></select></div>
+                <div class="field"><label for="rule_starts_at">Active from (optional for weekly)</label><input id="rule_starts_at" name="starts_at" type="date" value="<?= e($editing['starts_at'] ?? '') ?>"></div>
+                <div class="field"><label for="rule_ends_at">Active through (end date inclusive)</label><input id="rule_ends_at" name="ends_at" type="date" value="<?= e($editing['ends_at'] ?? '') ?>"></div>
+                <div class="field"><label for="rule_timezone">Schedule timezone</label><select id="rule_timezone" name="timezone" required><?php foreach ($timezones as $timezone): ?><option value="<?= e($timezone) ?>" <?= $timezone === $selectedRuleTimezone ? 'selected' : '' ?>><?= e($timezone) ?></option><?php endforeach; ?></select></div>
+                <div class="field"><label for="rule_cooldown">Cooldown (hours)</label><input id="rule_cooldown" name="cooldown_hours" type="number" min="0" max="8760" value="<?= e($editing['cooldown_hours'] ?? 24) ?>" required><span class="field-help">Set 0 to disable cooldown.</span></div>
+            </div>
+            <div class="field"><label for="rule_keywords">Keyword triggers</label><textarea id="rule_keywords" name="keywords" rows="3" maxlength="4000" required placeholder="hours&#10;open now"><?= e($editing !== null ? implode("\n", $editing['triggers'] ?? []) : '') ?></textarea><span class="field-help">One keyword or phrase per line. Matching is case-insensitive and uses substring matching. STOP, START, and HELP are reserved compliance keywords.</span></div>
+            <div class="field"><label for="rule_response">Automatic reply</label><textarea id="rule_response" name="message_text" rows="3" maxlength="5000" required placeholder="Our hours are Monday to Friday, 9 AM to 5 PM."><?= e($editing['message_text'] ?? '') ?></textarea></div>
+            <fieldset class="auto-reply-week-grid"><legend>Weekly windows (only used for a weekly schedule)</legend>
+                <?php foreach ($ruleDays as $day => $dayName): ?>
+                    <?php $dayWindows = $selectedRuleWindows[$day] ?? []; $dayWindow = is_array($dayWindows) && isset($dayWindows[0]) ? $dayWindows[0] : []; ?>
+                    <div class="auto-reply-day">
+                        <label class="checkbox-field"><input type="checkbox" name="day_<?= $day ?>_enabled" value="1" <?= $dayWindow !== [] ? 'checked' : '' ?>><span><?= e($dayName) ?></span></label>
+                        <label class="visually-hidden" for="day_<?= $day ?>_start">Start time <?= e($dayName) ?></label><input id="day_<?= $day ?>_start" name="day_<?= $day ?>_start" type="time" value="<?= e($dayWindow['start_time'] ?? '09:00') ?>" aria-label="<?= e($dayName) ?> window start">
+                        <span aria-hidden="true">to</span>
+                        <label class="visually-hidden" for="day_<?= $day ?>_end">End time <?= e($dayName) ?></label><input id="day_<?= $day ?>_end" name="day_<?= $day ?>_end" type="time" value="<?= e($dayWindow['end_time'] ?? '17:00') ?>" aria-label="<?= e($dayName) ?> window end">
+                    </div>
+                <?php endforeach; ?>
+            </fieldset>
+            <label class="checkbox-field"><input type="checkbox" name="enabled" value="1" <?= $editing === null || !empty($editing['enabled']) ? 'checked' : '' ?>><span>Enable this rule</span></label>
+            <div class="button-row"><button class="button button-primary" type="submit"><?= $editing !== null ? 'Save rule' : 'Create rule' ?></button><?php if ($editing !== null): ?><a class="button button-secondary" href="<?= e(app_url('/app/outbound#auto-replies')) ?>">Cancel edit</a><?php endif; ?></div>
+        </form>
+    <?php endif; ?>
+
+    <?php if ($replyRules === []): ?>
+        <p class="inbox-empty">No automatic reply rules have been created.</p>
+    <?php else: ?>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>Rule</th><th>Triggers</th><th>Schedule</th><th>Priority · cooldown</th><th>Status · actions</th></tr></thead><tbody>
+            <?php foreach ($replyRules as $rule): ?>
+                <tr>
+                    <td data-label="Rule"><strong><?= e($rule['name']) ?></strong><span class="table-subtext"><?= e($rule['sms_number']) ?> · <?= e($rule['timezone']) ?></span></td>
+                    <td data-label="Triggers"><?= e(implode(', ', $rule['triggers'])) ?></td>
+                    <td data-label="Schedule"><?= e($formatRuleSchedule($rule)) ?></td>
+                    <td data-label="Priority / cooldown"><?= e($rule['priority']) ?><span class="table-subtext"><?= e($rule['cooldown_hours']) ?> hour(s)</span></td>
+                    <td data-label="Status / actions"><span class="status-text status-<?= !empty($rule['enabled']) ? 'sent' : 'cancelled' ?>"><?= !empty($rule['enabled']) ? 'enabled' : 'disabled' ?></span><div class="button-row"><a class="button button-small button-secondary" href="<?= e(app_url('/app/outbound?edit_rule=' . (int) $rule['id'] . '#auto-replies')) ?>">Edit</a><form action="<?= e(app_url('/app/outbound/auto-replies/' . (int) $rule['id'] . '/delete')) ?>" method="post" class="inline-form"><input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>"><button class="button button-small button-quiet" type="submit">Delete</button></form></div></td>
+                </tr>
+            <?php endforeach; ?>
+        </tbody></table></div>
+    <?php endif; ?>
+</section>
 
 <section class="panel">
     <div class="panel-heading"><div><div class="eyebrow">Delivery queue</div><h2>Scheduled messages</h2></div><span class="status-pill"><?= count($scheduledMessages) ?> recent</span></div>

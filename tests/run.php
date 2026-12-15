@@ -11,7 +11,9 @@ use SmsApp\Http\Request;
 use SmsApp\Http\Response;
 use SmsApp\Http\Router;
 use SmsApp\Http\Controllers\WebhookController;
+use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\InboxService;
+use SmsApp\Messaging\InboundAutomationService;
 use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\MediaStorage;
 use SmsApp\Messaging\OutboundService;
@@ -105,6 +107,115 @@ function phase4Database(): PDO
     return $pdo;
 }
 
+function insertPhase5InboundMessage(PDO $pdo, int $ownerId, string $messageId, string $body, string $remote, string $sms, string $domain = 'example.invalid', ?string $occurredAt = null): int
+{
+    $occurredAt ??= gmdate('Y-m-d\TH:i:s\Z');
+    $sessionId = 'phase5-session-' . $messageId;
+    $session = $pdo->prepare(
+        'INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, created_at, updated_at)
+         VALUES (:owner, :domain, :session, :remote, :sms, :created, :updated)'
+    );
+    $session->execute([
+        ':owner' => $ownerId,
+        ':domain' => $domain,
+        ':session' => $sessionId,
+        ':remote' => $remote,
+        ':sms' => $sms,
+        ':created' => $occurredAt,
+        ':updated' => $occurredAt,
+    ]);
+    $message = $pdo->prepare(
+        "INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, from_num, to_num,
+            occurred_at, source, created_at, updated_at)
+         VALUES (:owner, :session, :message, 'inbound', :text, :remote, :sms, :occurred, 'netsapiens', :created, :updated)"
+    );
+    $message->execute([
+        ':owner' => $ownerId,
+        ':session' => $sessionId,
+        ':message' => $messageId,
+        ':text' => $body,
+        ':remote' => $remote,
+        ':sms' => $sms,
+        ':occurred' => $occurredAt,
+        ':created' => $occurredAt,
+        ':updated' => $occurredAt,
+    ]);
+    return (int) $pdo->lastInsertId();
+}
+
+/** @param list<string> $triggers @param array<int,array{start:string,end:string}> $windows */
+function insertPhase5Rule(PDO $pdo, int $ownerId, string $sms, string $name, int $priority, string $scheduleType, string $timezone, string $response, array $triggers, int $cooldownHours = 0, ?string $startsAt = null, ?string $endsAt = null, array $windows = []): int
+{
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $insert = $pdo->prepare(
+        'INSERT INTO auto_replies (owner_user_id, sms_number, name, priority, enabled, schedule_type, starts_at, ends_at,
+            timezone, message_text, keyword_triggers, cooldown_hours, created_at, updated_at)
+         VALUES (:owner, :sms, :name, :priority, 1, :schedule, :starts, :ends, :timezone, :response, :triggers, :cooldown, :created, :updated)'
+    );
+    $insert->execute([
+        ':owner' => $ownerId,
+        ':sms' => $sms,
+        ':name' => $name,
+        ':priority' => $priority,
+        ':schedule' => $scheduleType,
+        ':starts' => $startsAt,
+        ':ends' => $endsAt,
+        ':timezone' => $timezone,
+        ':response' => $response,
+        ':triggers' => json_encode($triggers, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
+        ':cooldown' => $cooldownHours,
+        ':created' => $now,
+        ':updated' => $now,
+    ]);
+    $ruleId = (int) $pdo->lastInsertId();
+    $window = $pdo->prepare(
+        'INSERT INTO auto_reply_windows (auto_reply_id, day_of_week, enabled, start_time, end_time, window_order, created_at)
+         VALUES (:rule, :day, 1, :start, :end, 0, :created)'
+    );
+    foreach ($windows as $day => $range) {
+        $window->execute([
+            ':rule' => $ruleId,
+            ':day' => (int) $day,
+            ':start' => $range['start'],
+            ':end' => $range['end'],
+            ':created' => $now,
+        ]);
+    }
+    return $ruleId;
+}
+
+function insertPhase5Owner(PDO $pdo, string $username, string $email, string $nsUser, string $domain, string $sms): int
+{
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $user = $pdo->prepare("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+        VALUES (:username, :email, 'hash', 'user', 'active', 'UTC', :created, :updated)");
+    $user->execute([':username' => $username, ':email' => $email, ':created' => $now, ':updated' => $now]);
+    $ownerId = (int) $pdo->lastInsertId();
+    $link = $pdo->prepare("INSERT INTO user_ns_links (user_id, ns_user, ns_domain, timezone, created_at, updated_at) VALUES (:owner, :user, :domain, 'UTC', :created, :updated)");
+    $link->execute([':owner' => $ownerId, ':user' => $nsUser, ':domain' => $domain, ':created' => $now, ':updated' => $now]);
+    $sender = $pdo->prepare("INSERT INTO sms_numbers (ns_number, ns_domain, owner_ns_user, label, active, created_at, updated_at) VALUES (:sms, :domain, :user, 'Test sender', 1, :created, :updated)");
+    $sender->execute([':sms' => $sms, ':domain' => $domain, ':user' => $nsUser, ':created' => $now, ':updated' => $now]);
+    $numberId = (int) $pdo->lastInsertId();
+    $assignment = $pdo->prepare('INSERT INTO user_numbers (user_id, sms_number_id, assigned_at) VALUES (:owner, :number, :assigned)');
+    $assignment->execute([':owner' => $ownerId, ':number' => $numberId, ':assigned' => $now]);
+    return $ownerId;
+}
+
+function insertPhase5AdditionalSender(PDO $pdo, int $ownerId, string $sms, string $label = 'Extra sender'): void
+{
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $link = $pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :owner LIMIT 1');
+    $link->execute([':owner' => $ownerId]);
+    $identity = $link->fetch(PDO::FETCH_ASSOC);
+    if (!is_array($identity)) {
+        throw new RuntimeException('A test owner link is missing.');
+    }
+    $sender = $pdo->prepare('INSERT INTO sms_numbers (ns_number, ns_domain, owner_ns_user, label, active, created_at, updated_at) VALUES (:sms, :domain, :user, :label, 1, :created, :updated)');
+    $sender->execute([':sms' => $sms, ':domain' => $identity['ns_domain'], ':user' => $identity['ns_user'], ':label' => $label, ':created' => $now, ':updated' => $now]);
+    $assignment = $pdo->prepare('INSERT INTO user_numbers (user_id, sms_number_id, assigned_at) VALUES (:owner, :number, :assigned)');
+    $assignment->execute([':owner' => $ownerId, ':number' => (int) $pdo->lastInsertId(), ':assigned' => $now]);
+}
+
 final class TestSuite
 {
     private int $passed = 0;
@@ -161,7 +272,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages', function ()
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(6, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(7, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $pdo->exec("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at) VALUES ('test', 'test@example.invalid', 'hash', 'user', 'active', 'UTC', 'now', 'now')");
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, created_at, updated_at) VALUES (1, 'example.invalid', 'session-1', 'now', 'now')");
     $pdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, occurred_at, created_at, updated_at) VALUES (1, 'session-1', 'message-1', 'inbound', 'migration test phrase', 'now', 'now', 'now')");
@@ -183,7 +294,7 @@ $suite->run('Phase 2 and 3 migrations upgrade a database that already applied Ph
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(6, count($versions));
+    $suite->same(7, count($versions));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
     $suite->true(in_array('callback_secret_hash', $subscriptionColumns, true));
     $suite->true(in_array('callback_url_ciphertext', $subscriptionColumns, true));
@@ -194,6 +305,48 @@ $suite->run('Phase 2 and 3 migrations upgrade a database that already applied Ph
     $suite->true(in_array('recipients_json', $scheduledColumns, true));
     $suite->true(in_array('message_type', $scheduledColumns, true));
     $suite->same(1, (int) $upgradePdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messaging_preferences'")->fetchColumn());
+});
+
+$suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued work', function () use ($suite): void {
+    $upgradePdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $upgradePdo->exec('PRAGMA foreign_keys = ON');
+    $upgradePdo->exec('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+    $migrationDirectory = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+    $applied = array_slice(glob($migrationDirectory . DIRECTORY_SEPARATOR . '*.sql') ?: [], 0, 6);
+    foreach ($applied as $file) {
+        $upgradePdo->exec((string) file_get_contents($file));
+        $mark = $upgradePdo->prepare('INSERT INTO schema_migrations (version, applied_at) VALUES (:version, :applied_at)');
+        $mark->execute([':version' => basename($file), ':applied_at' => '2026-12-15T00:00:00Z']);
+    }
+    $upgradePdo->exec("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+        VALUES ('phase5-upgrade', 'phase5-upgrade@example.invalid', 'hash', 'user', 'active', 'UTC', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
+    $upgradePdo->exec("INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, scheduled_at, timezone, status, created_at, updated_at)
+        VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
+
+    (new Migrator())->migrate($upgradePdo, $migrationDirectory);
+    $suite->same(7, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
+    $suite->same('queued', $upgradePdo->query('SELECT status FROM scheduled_messages WHERE id = 1')->fetchColumn());
+    $columns = array_column($upgradePdo->query('PRAGMA table_info(scheduled_messages)')->fetchAll(), 'name');
+    foreach (['source_message_id', 'auto_reply_rule_id', 'compliance_kind'] as $column) {
+        $suite->true(in_array($column, $columns, true));
+    }
+    $suite->same(1, (int) $upgradePdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'auto_reply_events'")->fetchColumn());
+    $suite->same(1, (int) $upgradePdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_scheduled_source_message'")->fetchColumn());
+
+    $upgradePdo->exec("INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, created_at, updated_at)
+        VALUES (1, 'example.invalid', 'phase5-upgrade-session', 'now', 'now')");
+    $upgradePdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, from_num, to_num, occurred_at, created_at, updated_at)
+        VALUES (1, 'phase5-upgrade-session', 'phase5-upgrade-message', 'inbound', 'STOP', '15551234567', '15557654321', '2026-12-15T00:00:00Z', 'now', 'now')");
+    $messageId = (int) $upgradePdo->lastInsertId();
+    $attach = $upgradePdo->prepare('UPDATE scheduled_messages SET source_message_id = :message WHERE id = 1');
+    $attach->execute([':message' => $messageId]);
+    $suite->throws(static function () use ($upgradePdo, $messageId): void {
+        $duplicate = $upgradePdo->prepare("INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, scheduled_at, timezone, status, created_at, updated_at, source_message_id)
+            VALUES (1, '15557654321', '15551234567', 'duplicate source', '2026-12-16T00:00:00Z', 'UTC', 'queued', 'now', 'now', :message)");
+        $duplicate->execute([':message' => $messageId]);
+    });
+    $suite->same([], $upgradePdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
 $suite->run('Phase 3 inbox pagination, FTS filters, folders, read state, and complete cached threads', function () use ($suite): void {
@@ -1161,6 +1314,328 @@ $suite->run('reconciliation repairs missed session and message events from provi
     $suite->same('reconcile', $message['source'] ?? null);
     $suite->same('recovered from provider reconciliation', $message['text'] ?? null);
     $suite->true(count($provider->calls) >= 2);
+});
+
+$suite->run('Phase 5 classifies reserved keywords and webhook retries produce one compliance action', function () use ($suite): void {
+    $database = phase4Database();
+    $automation = new InboundAutomationService($database);
+    foreach (['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT'] as $keyword) {
+        $suite->same('stop', $automation->classifyKeyword('  ' . strtolower($keyword) . '!!!'));
+    }
+    foreach (['START', 'UNSTOP'] as $keyword) {
+        $suite->same('start', $automation->classifyKeyword($keyword . ' please'));
+    }
+    foreach (['HELP', 'INFO'] as $keyword) {
+        $suite->same('help', $automation->classifyKeyword($keyword . '?'));
+    }
+    $suite->same(null, $automation->classifyKeyword('please stop'));
+
+    $outbound = new OutboundService($database, new MediaStorage($database));
+    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for service messages.', '192.0.2.20');
+    $queuedOutbound = $outbound->createScheduledMessage(
+        1, '15557654321', ['15551234567'], 'Pre-existing queued message', null, null, '', $outbound->preferences(1)
+    );
+
+    $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $subscription = insertPhase2Subscription($database, $crypto, 1, 'message', 'phase5-compliance-sub', 'phase5-compliance-secret');
+    $processor = new WebhookEventProcessor($database, $crypto);
+    $base = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    $stopTime = $base->modify('+2 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $event = [
+        'id' => 'phase5-stop-message',
+        'messagesession-id' => 'phase5-stop-session',
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'inbound',
+        'type' => 'sms',
+        'text' => '  sToP!!!',
+        'from-number' => '15551234567',
+        'terminating-number' => '15557654321',
+        'timestamp' => $stopTime,
+    ];
+    $first = $processor->enqueueBatch($subscription, [$event]);
+    $suite->same(1, $first['accepted']);
+    $processed = $processor->processPending(1, 10);
+    $suite->same(1, $processed['processed']);
+    $state = $outbound->consentState(1, '15557654321', '15551234567');
+    $suite->same('opted_out', $state['status']);
+    $suite->same(false, $state['opted_in']);
+
+    $cancelledQuery = $database->prepare('SELECT status, last_error_code FROM scheduled_messages WHERE id = :id');
+    $cancelledQuery->execute([':id' => (int) $queuedOutbound['id']]);
+    $cancelled = $cancelledQuery->fetch(PDO::FETCH_ASSOC);
+    $suite->same('cancelled', $cancelled['status'] ?? null);
+    $suite->same('recipient_opted_out', $cancelled['last_error_code'] ?? null);
+
+    $eventQuery = $database->prepare('SELECT id, event_kind, status, scheduled_message_id FROM auto_reply_events WHERE owner_user_id = 1 AND message_id = (SELECT id FROM messages WHERE ns_message_id = :id)');
+    $eventQuery->execute([':id' => 'phase5-stop-message']);
+    $automationEvent = $eventQuery->fetch(PDO::FETCH_ASSOC);
+    $suite->same('stop', $automationEvent['event_kind'] ?? null);
+    $suite->same('queued', $automationEvent['status'] ?? null);
+    $scheduledId = (int) ($automationEvent['scheduled_message_id'] ?? 0);
+    $suite->true($scheduledId > 0);
+    $reply = $database->prepare('SELECT compliance_kind, source_message_id, body, status FROM scheduled_messages WHERE id = :id');
+    $reply->execute([':id' => $scheduledId]);
+    $replyRow = $reply->fetch(PDO::FETCH_ASSOC);
+    $suite->same('stop', $replyRow['compliance_kind'] ?? null);
+    $suite->same('queued', $replyRow['status'] ?? null);
+    $suite->true(str_contains((string) ($replyRow['body'] ?? ''), 'unsubscribed'));
+
+    $duplicate = $processor->enqueueBatch($subscription, [$event]);
+    $suite->same(1, $duplicate['duplicates']);
+    $suite->same(0, $duplicate['accepted']);
+    $suite->same(0, $processor->processPending(1, 10)['processed']);
+    $suite->same(1, (int) $database->query('SELECT COUNT(*) FROM auto_reply_events WHERE owner_user_id = 1')->fetchColumn());
+    $suite->same(1, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id IS NOT NULL')->fetchColumn());
+
+    // A changed status webhook is not an exact payload duplicate, but the message-level key
+    // must still prevent a second compliance action or scheduled response.
+    $statusUpdate = $event;
+    $statusUpdate['status'] = 'delivered';
+    $statusUpdate['timestamp'] = $base->modify('+3 seconds')->format('Y-m-d\TH:i:s\Z');
+    $statusBatch = $processor->enqueueBatch($subscription, [$statusUpdate]);
+    $suite->same(1, $statusBatch['accepted']);
+    $suite->same(1, $processor->processPending(1, 10)['processed']);
+    $suite->same(1, (int) $database->query('SELECT COUNT(*) FROM auto_reply_events WHERE owner_user_id = 1')->fetchColumn());
+    $suite->same(1, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id IS NOT NULL')->fetchColumn());
+
+    $provider = new FakeMessagingProvider();
+    $worker = new OutboundWorker($database, $provider, new MediaStorage($database));
+    $sent = $worker->run(10, $base->modify('+10 seconds'));
+    $suite->same(1, $sent['sent']);
+    $suite->same(1, count($provider->calls));
+    $suite->true(str_contains((string) ($provider->calls[0]['payload']['message'] ?? ''), 'unsubscribed'));
+    $suite->same('sent', $database->query('SELECT status FROM auto_reply_events WHERE id = ' . (int) $automationEvent['id'])->fetchColumn());
+
+    $startTime = $base->modify('+12 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $startMessage = insertPhase5InboundMessage($database, 1, 'phase5-start-message', 'START', '15551234567', '15557654321', 'example.invalid', $startTime);
+    $startResult = $automation->processMessage(1, $startMessage, $startTime);
+    $suite->same('start', $startResult['kind']);
+    $suite->same('queued', $startResult['status']);
+    $suite->same(true, $outbound->consentState(1, '15557654321', '15551234567')['opted_in']);
+    $suite->same($startResult['scheduled_message_id'], $automation->processMessage(1, $startMessage, $startTime)['scheduled_message_id']);
+
+    $helpTime = $base->modify('+14 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $helpMessage = insertPhase5InboundMessage($database, 1, 'phase5-help-message', 'HELP', '15551234567', '15557654321', 'example.invalid', $helpTime);
+    $helpResult = $automation->processMessage(1, $helpMessage, $helpTime);
+    $suite->same('help', $helpResult['kind']);
+    $suite->same('queued', $helpResult['status']);
+    $helpBody = $database->query('SELECT body FROM scheduled_messages WHERE id = ' . (int) $helpResult['scheduled_message_id'])->fetchColumn();
+    $suite->true(str_contains((string) $helpBody, 'For assistance'));
+
+    $customHelpRule = insertPhase5Rule(
+        $database, 1, '15557654321', 'Custom help', 500, 'date_range', 'UTC',
+        'Call our support desk during business hours.', ['HELP'], 0, $base->format('Y-m-d'), $base->format('Y-m-d')
+    );
+    $customHelpTime = $base->modify('+16 seconds')->format('Y-m-d\TH:i:s\Z');
+    $customHelpMessage = insertPhase5InboundMessage($database, 1, 'phase5-custom-help-message', 'HELP with account question', '15551234567', '15557654321', 'example.invalid', $customHelpTime);
+    $customHelp = $automation->processMessage(1, $customHelpMessage, $customHelpTime);
+    $suite->same('help', $customHelp['kind']);
+    $suite->same('queued', $customHelp['status']);
+    $customHelpQuery = $database->prepare('SELECT auto_reply_rule_id, body FROM scheduled_messages WHERE id = :id');
+    $customHelpQuery->execute([':id' => (int) $customHelp['scheduled_message_id']]);
+    $customHelpRow = $customHelpQuery->fetch(PDO::FETCH_ASSOC);
+    $suite->same($customHelpRule, (int) ($customHelpRow['auto_reply_rule_id'] ?? 0));
+    $suite->same('Call our support desk during business hours.', $customHelpRow['body'] ?? null);
+
+    $later = $worker->run(10, $base->modify('+20 seconds'));
+    $suite->same(3, $later['sent']);
+    $suite->same(4, count($provider->calls));
+});
+
+$suite->run('Phase 5 webhook automation changes roll back atomically if reply queueing fails', function () use ($suite): void {
+    $database = phase4Database();
+    $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $subscription = insertPhase2Subscription($database, $crypto, 1, 'message', 'phase5-rollback-sub', 'phase5-rollback-secret');
+    $database->exec("CREATE TRIGGER reject_phase5_reply BEFORE INSERT ON scheduled_messages
+        WHEN NEW.source_message_id IS NOT NULL BEGIN SELECT RAISE(ABORT, 'test queue failure'); END");
+    $event = [
+        'id' => 'phase5-rollback-message',
+        'messagesession-id' => 'phase5-rollback-session',
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'inbound',
+        'type' => 'sms',
+        'text' => 'STOP',
+        'from-number' => '15551234567',
+        'terminating-number' => '15557654321',
+        'timestamp' => '2026-12-15T00:00:00Z',
+    ];
+    $processor = new WebhookEventProcessor($database, $crypto);
+    $suite->same(1, $processor->enqueueBatch($subscription, [$event])['accepted']);
+    $result = $processor->processPending(1, 10);
+    $suite->same(1, $result['failed']);
+    $suite->same(0, (int) $database->query("SELECT COUNT(*) FROM messages WHERE ns_message_id = 'phase5-rollback-message'")->fetchColumn());
+    $suite->same(0, (int) $database->query("SELECT COUNT(*) FROM sessions_cache WHERE session_id = 'phase5-rollback-session'")->fetchColumn());
+    $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM auto_reply_events')->fetchColumn());
+    $suite->same(0, (int) $database->query("SELECT COUNT(*) FROM consent_log WHERE remote_number = '15551234567'")->fetchColumn());
+    $webhook = $database->query("SELECT status, last_error_code FROM webhook_events WHERE dedupe_key IS NOT NULL LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $suite->same('failed', $webhook['status'] ?? null);
+    $suite->same('processing_error', $webhook['last_error_code'] ?? null);
+});
+
+$suite->run('Phase 5 priority, inclusive date ranges, timezone conversion, overnight boundaries, and cooldown', function () use ($suite): void {
+    $database = phase4Database();
+    $outbound = new OutboundService($database, new MediaStorage($database));
+    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for automatic service replies.', '192.0.2.20');
+    $lowRule = insertPhase5Rule(
+        $database, 1, '15557654321', 'One-day fallback', 10, 'date_range', 'Asia/Manila',
+        'Date range response', ['price'], 0, '2026-12-15', '2026-12-15'
+    );
+    $highRule = insertPhase5Rule(
+        $database, 1, '15557654321', 'Overnight priority', 100, 'weekly', 'Asia/Manila',
+        'Overnight response', ['price'], 24, null, null,
+        [1 => ['start' => '22:00', 'end' => '02:00']]
+    );
+    $automation = new InboundAutomationService($database);
+
+    $firstAt = '2026-12-14T14:00:00Z'; // Monday 22:00 in Manila: weekly start is inclusive.
+    $firstMessage = insertPhase5InboundMessage($database, 1, 'phase5-window-inside', 'PRICE please', '15551234567', '15557654321', 'example.invalid', $firstAt);
+    $first = $automation->processMessage(1, $firstMessage, $firstAt);
+    $suite->same('queued', $first['status']);
+    $suite->same($highRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $first['scheduled_message_id'])->fetchColumn());
+    $suite->same($first['scheduled_message_id'], $automation->processMessage(1, $firstMessage, $firstAt)['scheduled_message_id']);
+    $suite->same(1, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id = ' . $firstMessage)->fetchColumn());
+
+    $dateStartAt = '2026-12-15T04:00:00Z'; // Tuesday 12:00 in Manila: inclusive date start, outside the weekly window.
+    $dateStartMessage = insertPhase5InboundMessage($database, 1, 'phase5-date-start-inclusive', 'price', '15551234567', '15557654321', 'example.invalid', $dateStartAt);
+    $dateStart = $automation->processMessage(1, $dateStartMessage, $dateStartAt);
+    $suite->same('queued', $dateStart['status']);
+    $suite->same($lowRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $dateStart['scheduled_message_id'])->fetchColumn());
+
+    $cooldownAt = '2026-12-14T16:31:00Z'; // Tuesday 00:31 in Manila: within Monday's overnight window and cooldown.
+    $cooldownMessage = insertPhase5InboundMessage($database, 1, 'phase5-cooldown', 'price again', '15551234567', '15557654321', 'example.invalid', $cooldownAt);
+    $cooldown = $automation->processMessage(1, $cooldownMessage, $cooldownAt);
+    $suite->same('suppressed', $cooldown['status']);
+    $suite->same('auto_reply', $cooldown['kind']);
+    $suite->same(null, $cooldown['scheduled_message_id']);
+    $suite->same('cooldown', $database->query('SELECT detail_code FROM auto_reply_events WHERE message_id = ' . $cooldownMessage)->fetchColumn());
+
+    $endAt = '2026-12-14T18:00:00Z'; // Tuesday 02:00 local: exclusive overnight end, so the lower date rule wins.
+    $endMessage = insertPhase5InboundMessage($database, 1, 'phase5-window-end', 'price', '15551234567', '15557654321', 'example.invalid', $endAt);
+    $end = $automation->processMessage(1, $endMessage, $endAt);
+    $suite->same('queued', $end['status']);
+    $suite->same($lowRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $end['scheduled_message_id'])->fetchColumn());
+
+    $afterDateAt = '2026-12-15T18:00:00Z'; // Wednesday 02:00 local: outside both Monday overnight and the inclusive date range.
+    $afterDateMessage = insertPhase5InboundMessage($database, 1, 'phase5-date-outside', 'price', '15551234567', '15557654321', 'example.invalid', $afterDateAt);
+    $afterDate = $automation->processMessage(1, $afterDateMessage, $afterDateAt);
+    $suite->same('no_match', $afterDate['status']);
+    $suite->same('no_match', $afterDate['kind']);
+    $suite->same(null, $afterDate['scheduled_message_id']);
+
+    $afterCooldownAt = '2026-12-21T14:00:00Z'; // The following Monday 22:00 in Manila, after the 24-hour cooldown.
+    $afterCooldownMessage = insertPhase5InboundMessage($database, 1, 'phase5-after-cooldown', 'price', '15551234567', '15557654321', 'example.invalid', $afterCooldownAt);
+    $afterCooldown = $automation->processMessage(1, $afterCooldownMessage, $afterCooldownAt);
+    $suite->same('queued', $afterCooldown['status']);
+    $suite->same($highRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $afterCooldown['scheduled_message_id'])->fetchColumn());
+});
+
+$suite->run('Phase 5 automatic reply rules are owner-scoped, sender-scoped, and editable with strict schedule validation', function () use ($suite): void {
+    $database = phase4Database();
+    $outbound = new OutboundService($database, new MediaStorage($database));
+    $rules = new AutoReplyRulesService($database, $outbound);
+    $input = [
+        'id' => '',
+        'name' => 'Price request',
+        'sms_number' => '15557654321',
+        'priority' => 25,
+        'enabled' => true,
+        'schedule_type' => 'weekly',
+        'starts_at' => '',
+        'ends_at' => '',
+        'timezone' => 'Asia/Manila',
+        'keywords' => "price\npricing",
+        'message_text' => 'Our prices vary by service.',
+        'cooldown_hours' => 6,
+        'windows' => [2 => ['enabled' => true, 'start' => '20:00', 'end' => '02:00']],
+    ];
+    $id = $rules->save(1, $input);
+    $saved = $rules->find(1, $id);
+    $suite->same('Price request', $saved['name'] ?? null);
+    $suite->same(['price', 'pricing'], $saved['triggers'] ?? null);
+    $suite->same('20:00', $saved['windows'][2][0]['start_time'] ?? null);
+    $suite->same('02:00', $saved['windows'][2][0]['end_time'] ?? null);
+    $suite->same(0, count($rules->rules(2)));
+    $suite->same(null, $rules->find(2, $id));
+
+    $input['id'] = (string) $id;
+    $input['enabled'] = false;
+    $rules->save(1, $input);
+    $suite->same(false, $rules->find(1, $id)['enabled'] ?? null);
+    $invalid = $input;
+    $invalid['id'] = '';
+    $invalid['timezone'] = 'EST';
+    $suite->throws(static fn () => $rules->save(1, $invalid));
+    $suite->throws(static fn () => $rules->delete(2, $id));
+    $suite->same(1, count($rules->rules(1)));
+    $rules->delete(1, $id);
+    $suite->same(0, count($rules->rules(1)));
+});
+
+$suite->run('Phase 5 matching rules never cross owners or sender numbers', function () use ($suite): void {
+    $database = phase4Database();
+    $ownerTwo = insertPhase5Owner($database, 'phase5-bob', 'phase5-bob@example.invalid', 'bob', 'other.invalid', '15550001111');
+    insertPhase5AdditionalSender($database, 1, '15557654322');
+    $outbound = new OutboundService($database, new MediaStorage($database));
+    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for owner one.', '192.0.2.20');
+    $outbound->recordConsent($ownerTwo, '15550001111', '15551234567', 'opted_in', 'web form', 'Permission for owner two.', '192.0.2.21');
+    $today = gmdate('Y-m-d');
+    $oneRule = insertPhase5Rule($database, 1, '15557654321', 'Owner one', 50, 'date_range', 'UTC', 'One response', ['price'], 0, $today, $today);
+    $twoRule = insertPhase5Rule($database, $ownerTwo, '15550001111', 'Owner two', 50, 'date_range', 'UTC', 'Two response', ['price'], 0, $today, $today);
+    $automation = new InboundAutomationService($database);
+    $now = gmdate('Y-m-d\\TH:i:s\\Z');
+
+    $messageOne = insertPhase5InboundMessage($database, 1, 'phase5-owner-one-message', 'price please', '15551234567', '15557654321', 'example.invalid', $now);
+    $resultOne = $automation->processMessage(1, $messageOne, $now);
+    $suite->same($oneRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $resultOne['scheduled_message_id'])->fetchColumn());
+    $suite->throws(static fn () => $automation->processMessage($ownerTwo, $messageOne, $now));
+    $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM auto_reply_events WHERE owner_user_id = ' . $ownerTwo)->fetchColumn());
+
+    $messageTwo = insertPhase5InboundMessage($database, $ownerTwo, 'phase5-owner-two-message', 'price please', '15551234567', '15550001111', 'other.invalid', $now);
+    $resultTwo = $automation->processMessage($ownerTwo, $messageTwo, $now);
+    $suite->same($twoRule, (int) $database->query('SELECT auto_reply_rule_id FROM scheduled_messages WHERE id = ' . (int) $resultTwo['scheduled_message_id'])->fetchColumn());
+    $suite->true($twoRule !== $oneRule);
+
+    $wrongSenderMessage = insertPhase5InboundMessage($database, 1, 'phase5-other-sender-message', 'price please', '15551234567', '15557654322', 'example.invalid', $now);
+    $wrongSender = $automation->processMessage(1, $wrongSenderMessage, $now);
+    $suite->same('no_match', $wrongSender['status']);
+    $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id = ' . $wrongSenderMessage)->fetchColumn());
+});
+
+$suite->run('Phase 5 queued auto-replies are rechecked for opt-out immediately before worker delivery', function () use ($suite): void {
+    $database = phase4Database();
+    $media = new MediaStorage($database);
+    $outbound = new OutboundService($database, $media);
+    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for service reminders.', '192.0.2.20');
+    $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+    $nowSql = $now->format('Y-m-d\\TH:i:s\\Z');
+    $today = $now->format('Y-m-d');
+    insertPhase5Rule($database, 1, '15557654321', 'Appointment details', 50, 'date_range', 'UTC', 'Please contact the office for an appointment.', ['appointment'], 0, $today, $today);
+    $automation = new InboundAutomationService($database);
+    $message = insertPhase5InboundMessage($database, 1, 'phase5-optout-before-send', 'appointment details', '15551234567', '15557654321', 'example.invalid', $nowSql);
+    $queued = $automation->processMessage(1, $message, $nowSql);
+    $suite->same('queued', $queued['status']);
+
+    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_out', 'STOP received after queue', 'Recipient requested no more service messages.', '192.0.2.20');
+    $provider = new FakeMessagingProvider();
+    $worker = new OutboundWorker($database, $provider, $media);
+    $result = $worker->run(10, $now->modify('+10 seconds'));
+    $suite->same(1, $result['failed']);
+    $suite->same(0, count($provider->calls));
+    $scheduled = $database->prepare('SELECT status, last_error_code FROM scheduled_messages WHERE id = :id');
+    $scheduled->execute([':id' => (int) $queued['scheduled_message_id']]);
+    $row = $scheduled->fetch(PDO::FETCH_ASSOC);
+    $suite->same('failed', $row['status'] ?? null);
+    $suite->same('recipient_opted_out', $row['last_error_code'] ?? null);
+    $suite->same('failed', $database->query('SELECT status FROM auto_reply_events WHERE message_id = ' . $message)->fetchColumn());
+
+    $later = $now->modify('+1 second')->format('Y-m-d\\TH:i:s\\Z');
+    $blockedMessage = insertPhase5InboundMessage($database, 1, 'phase5-optout-suppresses-new-rule', 'appointment', '15551234567', '15557654321', 'example.invalid', $later);
+    $blocked = $automation->processMessage(1, $blockedMessage, $later);
+    $suite->same('suppressed', $blocked['status']);
+    $suite->same('recipient_opted_out', $database->query('SELECT detail_code FROM auto_reply_events WHERE message_id = ' . $blockedMessage)->fetchColumn());
+    $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id = ' . $blockedMessage)->fetchColumn());
 });
 
 $suite->finish();

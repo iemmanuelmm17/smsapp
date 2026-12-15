@@ -1,4 +1,4 @@
-# Phase 1–4 file index
+# Phase 1–5 file index
 
 ```text
 .gitignore                         Excludes keys, encrypted config, SQLite state, logs, and generated storage
@@ -34,7 +34,7 @@ app/
       InboxController.php          Authenticated inbox, filters, folder/read actions, and cursor navigation
       InstallerController.php      One-time first-run setup page and failure handling
       MessagingController.php      Scoped subscription controls and bounded reconciliation
-      OutboundController.php       Compose, consent, quiet hours, campaign controls, private media preview
+      OutboundController.php       Compose, consent, auto-reply rules, quiet hours, campaigns, private media preview
       UserAdminController.php      User create/disable/password reset/NetSapiens link and sender-number actions
       WebhookController.php        Secret-path and correlation-ID validation for provider events
     views/
@@ -43,14 +43,16 @@ app/
       error.php                    Generic reference-ID error screen
       home.php                     Signed-in account summary
       inbox.php                    Folder/filter controls, keyset-paged session list, cached thread, reply link
-      outbound.php                 Composer, image preview, consent records, quiet hours, queue and campaigns
+      outbound.php                 Composer, consent records, auto-reply editor, quiet hours, queue and campaigns
       messages.php                 Subscription controls and synchronization status
       partials/inbox-action.php    CSRF-protected local folder/read-state form
       installer.php                First Super Admin and initial app settings form
       layout.php                   Shared navigation, CSRF meta tag, flash messages, theme control
       login.php                    Sign-in form
   Messaging/
+    AutoReplyRulesService.php      Owner-scoped auto-reply CRUD, keyword, date, and weekly-window validation
     InboxService.php               Tenant-scoped inbox, FTS search, cursors, folder/read-state actions
+    InboundAutomationService.php   Idempotent STOP/START/HELP and scheduled, scoped auto-reply processing
     MediaStorage.php               Image verification, server compression, private storage, and owner previews
     MessageSyncService.php         Bounded per-user provider reconciliation
     OutboundService.php            Sender/consent gates, schedules, campaigns, quiet hours, and controls
@@ -100,6 +102,7 @@ database/
   migrations/004_phase2_webhooks.sql Subscription ownership/secrets, event queue state, delete and reconcile metadata
   migrations/005_phase3_inbox.sql    Owner-local read-state override fields
   migrations/006_phase4_outbound.sql Outbound claim/idempotency fields and quiet-hours preferences
+  migrations/007_phase5_compliance_autoreplies.sql Inbound automation deduplication and scheduled-reply linkage
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers
@@ -107,7 +110,7 @@ public/
   error.php                         Generic Apache 403/404/500 page plus private reference log
   assets/css/app.css                Responsive accessible light/dark design system
   assets/js/app.js                  Theme persistence, inbox shortcuts, provider checks, and image preview/compression
-cli/worker.php                    CLI-only bounded outbound worker entry point
+cli/worker.php                    CLI-only bounded outbound and auto-reply worker entry point
 cli/.htaccess                      Denies direct web access if the project root is exposed
 scripts/run-outbound-worker.bat    Windows Task Scheduler launcher using XAMPP PHP
 logs/.htaccess                     Denies HTTP access to private logs
@@ -118,7 +121,7 @@ storage/backups/.htaccess          Denies HTTP access to backups
 storage/media/.htaccess            Denies HTTP access to media
 
 tests/
-  run.php                           Dependency-free Phase 1–4 regression suite (CLI only)
+  run.php                           Dependency-free Phase 1–5 regression suite (CLI only)
   Fakes/FakeHttpTransport.php       In-memory HTTP response driver for API contract tests
   Fakes/FakeMessagingProvider.php   In-memory provider fake for subscription, sync, and send tests
   Fakes/MemoryTokenCache.php        Non-persistent cache fake for adapter tests
@@ -129,6 +132,7 @@ docs/
   PHASE-2.md                        Webhook, subscription, cache, and reconciliation behavior
   PHASE-3.md                        Inbox, local folders, FTS search, threads, and read-state limits
   PHASE-4.md                        Outbound provider contract, consent, queue semantics, and Windows worker
+  PHASE-5.md                        Inbound compliance keywords, auto-reply priorities, schedules, and cooldowns
   TESTING.md                        Automated/manual checks for implemented and later phases
   XAMPP-HARDENING.md                Apache, php.ini, NTFS, and key backup setup
 ```

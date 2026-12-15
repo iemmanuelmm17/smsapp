@@ -10,7 +10,7 @@ C:\xampp\php\php.exe tests\run.php
 
 The no-framework harness verifies:
 
-- [ ] all six SQLite migrations apply on a fresh database, FTS5 triggers work, and an existing Phase-1/3 database upgrades by applying pending Phase 2–4 migrations;
+- [ ] all seven SQLite migrations apply on a fresh database, FTS5 triggers work, and an existing Phase-1/3 database upgrades by applying pending Phase 2–5 migrations;
 - [ ] libsodium encryption round-trips, tampered ciphertext is rejected, and cached access/refresh tokens remain encrypted in SQLite;
 - [ ] settings validation accepts a valid HTTPS callback base URL/timezone, rejects an insecure public callback URL, and blank secret inputs preserve saved secrets;
 - [ ] SQLite request pacing reserves a shared outbound API slot, the router captures named path parameters, and `/smsapp` URL generation/request-path normalization works;
@@ -26,11 +26,12 @@ The no-framework harness verifies:
 - [ ] Phase 3 inbox queries keyset-page stable latest-session rows, apply tenant-scoped FTS/read/type filters, move/restore folder mappings, paginate complete cached threads, and reject malformed cursors or cross-owner actions;
 - [ ] the v44.4 adapter uses the documented new-session, existing-session, SMS, group-SMS, and MMS POST operations, and never automatically replays ambiguous send POSTs;
 - [ ] sender-number assignment, consent evidence, opt-out precedence, group-recipient all-or-nothing gates, schedule bounds, and overnight quiet-hour conversion are enforced;
+- [ ] inbound STOP/START/HELP handling is idempotent per owner/message, updates consent before queueing a response, isolates sender/owner rules, rolls back message/consent changes if reply enqueueing fails, and never calls the provider in the webhook; auto-reply priority, date-range edges, weekly/overnight windows, timezones, cooldowns, and send-time opt-out blocking are covered;
 - [ ] outbound queue claims are idempotent across worker cycles, safe HTTP 429 responses are bounded-retried, ambiguous outcomes are marked uncertain, campaigns throttle/pause/resume, and recipient consent is rechecked before each send;
 - [ ] outbound sender assignments and Inbox reply sessions stay owner/domain-scoped, full participant sets cannot be altered, timezone preferences reject non-IANA values, and larger recipient/body form fields are not silently truncated;
 - [ ] private JPEG/PNG/WebP uploads are verified and re-encoded, previews are owner-scoped, attached media survives cleanup while referenced, and MMS payload bytes, MIME type, base64 data, and size match the private compressed file.
 
-Native PHP execution is required for the harness. Static syntax parsing and SQLite migration application are useful checks but do not replace running `tests/run.php` in the target XAMPP PHP runtime.
+Native PHP execution is required for final acceptance. Static syntax parsing, PHP-WASM runs (which may need non-production compatibility shims), and SQLite migration application are useful checks but do not validate native sodium/Argon2id behavior or replace running `tests/run.php` in the target XAMPP PHP runtime.
 
 ## Phase 1 manual XAMPP checks
 
@@ -95,11 +96,28 @@ Use only a staging NetSapiens account and provider-approved test destinations. G
 - [ ] Configure Windows Task Scheduler using [Phase 4 worker instructions](PHASE-4.md). Use a one-minute trigger, the tracked `scripts\run-outbound-worker.bat`, a least-privilege task identity, and **Do not start a new instance**. Confirm task history and private logs show successful empty and non-empty cycles.
 - [ ] Repeat sender, consent, campaign, media-preview, schedule, and outbox checks with two local accounts. Neither account may see, change, preview, cancel, or retry the other's messages/campaigns/media.
 
+## Phase 5 manual XAMPP and staging checks
+
+Use only a staging NetSapiens account and provider-approved test destinations. Review local legal/compliance requirements before enabling automated messaging. Back up the private SQLite database and encrypted configuration before applying the new migration.
+
+- [ ] Apply `007_phase5_compliance_autoreplies.sql` and confirm prior webhook, inbox, consent, campaign, and scheduled-message data remain intact. Confirm the new per-message idempotency index and foreign keys pass `PRAGMA foreign_key_check`.
+- [ ] As two different local owners, create rules for different assigned sender numbers. Confirm a user cannot list, edit, delete, or execute another owner's rule and a trigger configured for one sender never matches traffic for a different sender.
+- [ ] Create higher/lower priority rules that both match. Confirm the highest active numeric priority wins; when that rule is outside its date or weekly window, the next active matching rule is selected.
+- [ ] In the rule editor, try a date-only range across `Asia/Manila` midnight and verify the start date is inclusive and the end date includes the full local calendar day. Try a non-IANA timezone such as `EST`; it must be rejected.
+- [ ] Add a weekly Monday 22:00–02:00 window. Test Monday 21:59, Monday 22:00, Tuesday 01:59, and Tuesday 02:00 in the selected timezone. Confirm the overnight interval uses Monday's configured window, the start is inclusive, and the end is exclusive, including around a DST transition for a timezone that observes DST.
+- [ ] Send case-insensitive inbound `STOP`, `STOPALL`, `UNSUBSCRIBE`, `CANCEL`, `END`, or `QUIT`. Confirm the sender/recipient opt-out state and consent log update before any reply is queued, existing queued one-off/campaign sends are blocked, and one STOP confirmation is queued. Repeat the identical provider event and a status update for the same message; no second event or reply may be created.
+- [ ] Send inbound `START`/`UNSTOP` after an opt-out. Confirm only that owner/sender/recipient pair is re-enabled, a START acknowledgement is queued, and a later STOP takes precedence. Send `HELP` with no custom HELP rule and with an active custom HELP rule; confirm a single bounded-worker response is queued in each case.
+- [ ] Create a matching auto-reply rule, queue a reply, then opt the recipient out before the worker runs. Run `C:\xampp\php\php.exe cli\worker.php --once --max=50`; confirm no provider request occurs and the queue/event records a blocked outcome. Repeat for a campaign recipient and a manually scheduled outbound message.
+- [ ] Trigger the same keyword repeatedly for one recipient inside and outside the configured cooldown. Confirm cooldown is isolated per rule, sender, recipient, and owner; a queued, sent, definite-failed, or uncertain earlier reply observes the documented cooldown, while a different recipient or sender does not.
+- [ ] Confirm STOP/START/HELP responses bypass quiet hours only as direct compliance/support replies; ordinary custom rule replies still honor quiet hours and current consent. Review worker logs: no message bodies or full phone lists should be written.
+- [ ] Re-run owner/sender checks with two local accounts and provider scopes. No cross-owner message or mismatched domain/user event may create an opt-out, consent entry, rule match, or scheduled reply.
+
+Phase 5 code is integrated but is not marked production-ready until the native XAMPP suite and applicable staging/manual checks above pass.
+
 ## Later-phase acceptance checks
 
 These are not implemented in this build:
 
-- [ ] Phase 5: automatic STOP/START/HELP inbound keyword handling, priority auto-reply windows including overnight ranges and cooldown.
 - [ ] Phase 6: NetSapiens personal/shared contact CRUD, cache sync, imports/exports, duplicate merge, group membership, and app-level read/edit sharing.
 - [ ] Phase 7: queued SMTP notifications with seven chronological messages (new + six previous), group participants, media/secure links, retry, conversation text/CSV/PDF and bulk ZIP downloads.
 - [ ] Phase 8: dashboard counts, delivery and usage reports/exports, webhook health, final access-control review, security headers, retention/purge/backup tests.

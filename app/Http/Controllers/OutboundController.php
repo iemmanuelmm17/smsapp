@@ -9,6 +9,7 @@ use SmsApp\Database\AuditLog;
 use SmsApp\Http\Request;
 use SmsApp\Http\Response;
 use SmsApp\Http\View;
+use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\MediaStorage;
 use SmsApp\Messaging\OutboundService;
 use SmsApp\Messaging\PhoneNumber;
@@ -22,6 +23,7 @@ final class OutboundController
 {
     private readonly MediaStorage $media;
     private readonly OutboundService $outbound;
+    private readonly AutoReplyRulesService $autoReplyRules;
 
     public function __construct(
         private readonly PDO $pdo,
@@ -31,6 +33,7 @@ final class OutboundController
     ) {
         $this->media = new MediaStorage($pdo);
         $this->outbound = new OutboundService($pdo, $this->media);
+        $this->autoReplyRules = new AutoReplyRulesService($pdo, $this->outbound);
     }
 
     public function index(Request $request): Response
@@ -38,6 +41,12 @@ final class OutboundController
         $user = $this->auth->requireUser();
         $ownerId = (int) $user['id'];
         $preferences = $this->outbound->preferences($ownerId);
+        $autoReplyRules = $this->autoReplyRules->rules($ownerId);
+        $editRuleValue = $this->queryString($request, 'edit_rule', 12);
+        $editRuleId = filter_var($editRuleValue, FILTER_VALIDATE_INT);
+        $editingRule = $editRuleId !== false && $editRuleId > 0
+            ? $this->autoReplyRules->find($ownerId, (int) $editRuleId)
+            : null;
         $sessionId = $this->queryString($request, 'session', 255);
         $composeContext = $sessionId !== '' ? $this->outbound->composeFromSession($ownerId, $sessionId) : null;
         $recipientText = '';
@@ -59,6 +68,8 @@ final class OutboundController
             'scheduledMessages' => $this->outbound->scheduledMessages($ownerId),
             'campaigns' => $this->outbound->campaigns($ownerId),
             'recentConsents' => $this->outbound->recentConsents($ownerId),
+            'autoReplyRules' => $autoReplyRules,
+            'editingRule' => $editingRule,
             'timezones' => DateTimeZone::listIdentifiers(),
             'prefillSessionId' => $sessionId,
             'prefillRecipients' => $recipientText,
@@ -194,6 +205,58 @@ final class OutboundController
             Flash::put('error', $exception->getMessage());
         }
         return Response::redirect('/app/outbound');
+    }
+
+    public function saveAutoReply(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        $windows = [];
+        for ($day = 0; $day <= 6; $day++) {
+            $windows[$day] = [
+                'enabled' => $request->postString('day_' . $day . '_enabled') === '1',
+                'start' => $request->postString('day_' . $day . '_start'),
+                'end' => $request->postString('day_' . $day . '_end'),
+            ];
+        }
+        try {
+            $ruleId = $this->autoReplyRules->save((int) $user['id'], [
+                'id' => $request->postString('id', '', 12),
+                'name' => $request->postString('name', '', 512),
+                'sms_number' => $request->postString('sms_number', '', 64),
+                'priority' => $request->postString('priority', '', 12),
+                'enabled' => $request->postString('enabled') === '1',
+                'schedule_type' => $request->postString('schedule_type', '', 32),
+                'starts_at' => $request->postString('starts_at', '', 32),
+                'ends_at' => $request->postString('ends_at', '', 32),
+                'timezone' => $request->postString('timezone', '', 128),
+                'keywords' => $request->postString('keywords', '', 4_001),
+                'message_text' => $request->postString('message_text', '', 20_001),
+                'cooldown_hours' => $request->postString('cooldown_hours', '', 12),
+                'windows' => $windows,
+            ]);
+            $this->audit($request, $user, 'auto_reply.saved', 'auto_reply', $ruleId, 'rule');
+            Flash::put('success', 'Automatic reply rule saved. Matching inbound messages will be queued for the bounded worker; opt-out and consent are checked again before sending.');
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound#auto-replies');
+    }
+
+    public function deleteAutoReply(Request $request, array $params): Response
+    {
+        $user = $this->auth->requireUser();
+        $id = $this->localId($params);
+        try {
+            if ($id === null) {
+                throw new HttpException(404, 'auto_reply_not_found', 'That automatic reply rule could not be found.');
+            }
+            $this->autoReplyRules->delete((int) $user['id'], $id);
+            $this->audit($request, $user, 'auto_reply.deleted', 'auto_reply', $id, null);
+            Flash::put('success', 'Automatic reply rule deleted and its queued replies cancelled.');
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound#auto-replies');
     }
 
     public function controlScheduled(Request $request, array $params): Response

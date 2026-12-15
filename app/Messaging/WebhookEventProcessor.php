@@ -122,23 +122,25 @@ final class WebhookEventProcessor
 
                 $validPayload = false;
                 $applied = false;
+                $decoded = null;
                 try {
                     $decoded = json_decode($this->crypto->decrypt((string) $row['payload_ciphertext']), true, 64, JSON_THROW_ON_ERROR);
-                    if (is_array($decoded) && !array_is_list($decoded)) {
-                        $validPayload = true;
-                        if ($subscription !== null
-                            && (string) $subscription['model'] === (string) $row['model']
-                            && (int) $subscription['owner_user_id'] === (int) $row['owner_user_id']) {
-                            $applied = $this->applyEvent(
-                                (string) $row['model'],
-                                $decoded,
-                                $subscription,
-                                (string) $row['received_at']
-                            );
-                        }
-                    }
                 } catch (JsonException|\RuntimeException) {
-                    $validPayload = false;
+                    // Invalid encrypted/JSON payloads are recorded as failed, but application
+                    // errors must escape so the surrounding transaction rolls back atomically.
+                }
+                if (is_array($decoded) && !array_is_list($decoded)) {
+                    $validPayload = true;
+                    if ($subscription !== null
+                        && (string) $subscription['model'] === (string) $row['model']
+                        && (int) $subscription['owner_user_id'] === (int) $row['owner_user_id']) {
+                        $applied = $this->applyEvent(
+                            (string) $row['model'],
+                            $decoded,
+                            $subscription,
+                            (string) $row['received_at']
+                        );
+                    }
                 }
 
                 $status = !$validPayload ? 'failed' : ($applied ? 'processed' : 'ignored');
@@ -441,6 +443,16 @@ final class WebhookEventProcessor
             ':created_at' => $timestampNow,
             ':updated_at' => $timestampNow,
         ]);
+        if ($source === 'netsapiens') {
+            $inbound = $this->pdo->prepare(
+                "SELECT id FROM messages WHERE owner_user_id = :owner AND ns_message_id = :message AND direction = 'inbound' LIMIT 1"
+            );
+            $inbound->execute([':owner' => $ownerId, ':message' => $messageId]);
+            $localMessageId = $inbound->fetchColumn();
+            if ($localMessageId !== false) {
+                (new InboundAutomationService($this->pdo))->processMessage($ownerId, (int) $localMessageId, $timestampNow);
+            }
+        }
         return true;
     }
 

@@ -182,20 +182,33 @@ final class OutboundWorker
             return 'failed';
         }
 
+        $complianceKind = (string) ($job['compliance_kind'] ?? '');
+        $isComplianceReply = in_array($complianceKind, ['stop', 'start', 'help'], true);
         try {
             $sender = $this->senderForOwner($ownerId, (string) $job['sms_number']);
-            $eligibility = $this->eligibility($ownerId, (string) $job['sms_number'], $recipients);
+            $eligibility = $this->scheduledEligibility($ownerId, $job, $recipients, $complianceKind);
             if ($eligibility !== 'eligible') {
                 $this->finishScheduled($job, 'failed', $eligibility, null, $now);
                 return 'failed';
             }
-            $preferences = $this->outbound->preferences($ownerId);
-            $allowed = $this->quietHours->nextAllowedAt($now, $preferences);
-            if ($allowed > $now) {
-                $this->deferScheduled($job, $allowed, $now);
-                return 'deferred';
+            if (!$isComplianceReply) {
+                $preferences = $this->outbound->preferences($ownerId);
+                $allowed = $this->quietHours->nextAllowedAt($now, $preferences);
+                if ($allowed > $now) {
+                    $this->deferScheduled($job, $allowed, $now);
+                    return 'deferred';
+                }
             }
             $payload = $this->messagePayload($ownerId, $job, $recipients);
+
+            // Consent, opt-out and sender assignment are checked a second time immediately before
+            // the provider write, after message/media preflight has completed.
+            $sender = $this->senderForOwner($ownerId, (string) $job['sms_number']);
+            $eligibility = $this->scheduledEligibility($ownerId, $job, $recipients, $complianceKind);
+            if ($eligibility !== 'eligible') {
+                $this->finishScheduled($job, 'failed', $eligibility, null, $now);
+                return 'failed';
+            }
         } catch (Throwable) {
             $this->finishScheduled($job, 'failed', 'message_preflight_failed', null, $now);
             return 'failed';
@@ -216,6 +229,110 @@ final class OutboundWorker
             $this->finishScheduled($job, 'failed', 'delivery_uncertain', null, $now);
             return 'uncertain';
         }
+    }
+
+    /** @param list<string> $recipients */
+    private function scheduledEligibility(int $ownerId, array $job, array $recipients, string $complianceKind): string
+    {
+        if (in_array($complianceKind, ['stop', 'start', 'help'], true)) {
+            return $this->complianceReplyEligibility($ownerId, $job, $recipients);
+        }
+        if (($job['source_message_id'] ?? null) !== null || ($job['auto_reply_rule_id'] ?? null) !== null) {
+            return $this->automaticReplyEligibility($ownerId, $job, $recipients);
+        }
+        return $this->eligibility($ownerId, (string) $job['sms_number'], $recipients);
+    }
+
+    /** @param list<string> $recipients */
+    private function automaticReplyEligibility(int $ownerId, array $job, array $recipients): string
+    {
+        $sourceId = (int) ($job['source_message_id'] ?? 0);
+        $ruleId = (int) ($job['auto_reply_rule_id'] ?? 0);
+        if (($job['compliance_kind'] ?? null) !== null || $sourceId < 1 || $ruleId < 1
+            || count($recipients) !== 1 || $recipients[0] !== (string) ($job['recipient_number'] ?? '')) {
+            return 'invalid_auto_reply';
+        }
+
+        $event = $this->pdo->prepare(
+            "SELECT 1 FROM auto_reply_events e
+             JOIN messages m ON m.id = e.message_id AND m.owner_user_id = e.owner_user_id
+             JOIN auto_replies r ON r.id = e.auto_reply_id AND r.owner_user_id = e.owner_user_id
+             WHERE e.owner_user_id = :owner AND e.message_id = :source
+               AND e.scheduled_message_id = :scheduled AND e.event_kind = 'auto_reply' AND e.status = 'queued'
+               AND e.auto_reply_id = :rule AND e.sms_number = :event_sms AND e.remote_number = :remote
+               AND m.direction = 'inbound' AND r.sms_number = :rule_sms AND r.enabled = 1
+             LIMIT 1"
+        );
+        $event->execute([
+            ':owner' => $ownerId,
+            ':source' => $sourceId,
+            ':scheduled' => (int) $job['id'],
+            ':rule' => $ruleId,
+            ':event_sms' => (string) $job['sms_number'],
+            ':rule_sms' => (string) $job['sms_number'],
+            ':remote' => $recipients[0],
+        ]);
+        if ($event->fetchColumn() === false) {
+            return 'auto_reply_not_active';
+        }
+        return $this->eligibility($ownerId, (string) $job['sms_number'], $recipients);
+    }
+
+    /** @param list<string> $recipients */
+    private function complianceReplyEligibility(int $ownerId, array $job, array $recipients): string
+    {
+        $kind = (string) ($job['compliance_kind'] ?? '');
+        if (!in_array($kind, ['stop', 'start', 'help'], true)
+            || count($recipients) !== 1
+            || $recipients[0] !== (string) ($job['recipient_number'] ?? '')
+            || (int) ($job['source_message_id'] ?? 0) < 1) {
+            return 'invalid_compliance_reply';
+        }
+
+        $ruleId = ($job['auto_reply_rule_id'] ?? null) === null ? null : (int) $job['auto_reply_rule_id'];
+        $event = $this->pdo->prepare(
+            "SELECT 1 FROM auto_reply_events e
+             JOIN messages m ON m.id = e.message_id AND m.owner_user_id = e.owner_user_id
+             WHERE e.owner_user_id = :owner AND e.message_id = :source
+               AND e.scheduled_message_id = :scheduled AND e.event_kind = :kind AND e.status = 'queued'
+               AND e.auto_reply_id IS :rule AND e.sms_number = :sms AND e.remote_number = :remote
+               AND m.direction = 'inbound'
+             LIMIT 1"
+        );
+        $event->execute([
+            ':owner' => $ownerId,
+            ':source' => (int) $job['source_message_id'],
+            ':scheduled' => (int) $job['id'],
+            ':kind' => $kind,
+            ':rule' => $ruleId,
+            ':sms' => (string) $job['sms_number'],
+            ':remote' => $recipients[0],
+        ]);
+        if ($event->fetchColumn() === false) {
+            return 'invalid_compliance_reply';
+        }
+
+        if ($kind === 'stop') {
+            $state = $this->outbound->consentState($ownerId, (string) $job['sms_number'], $recipients[0]);
+            return $state['status'] === 'opted_out' ? 'eligible' : 'compliance_state_changed';
+        }
+        if ($kind === 'start') {
+            return $this->outbound->consentState($ownerId, (string) $job['sms_number'], $recipients[0])['opted_in']
+                ? 'eligible'
+                : 'compliance_state_changed';
+        }
+        if ($ruleId !== null) {
+            $activeRule = $this->pdo->prepare(
+                'SELECT 1 FROM auto_replies WHERE id = :rule AND owner_user_id = :owner
+                   AND sms_number = :sms AND enabled = 1 LIMIT 1'
+            );
+            $activeRule->execute([':rule' => $ruleId, ':owner' => $ownerId, ':sms' => (string) $job['sms_number']]);
+            if ($activeRule->fetchColumn() === false) {
+                return 'auto_reply_not_active';
+            }
+        }
+        // HELP is a direct, user-initiated support response, including when the sender is opted out.
+        return 'eligible';
     }
 
     private function sendCampaignRecipient(array $job, DateTimeImmutable $now): string
@@ -261,6 +378,15 @@ final class OutboundWorker
                 $payload['data'] = base64_encode($attachment['bytes']);
                 $payload['mime-type'] = $attachment['mime_type'];
                 $payload['size'] = strlen($attachment['bytes']);
+            }
+
+            // Campaign recipients can opt out while media and provider payloads are prepared.
+            $sender = $this->senderForOwner($ownerId, $smsNumber);
+            $finalEligibility = $this->eligibility($ownerId, $smsNumber, [$recipient]);
+            if ($finalEligibility !== 'eligible') {
+                $status = $finalEligibility === 'recipient_opted_out' ? 'opted_out' : 'invalid';
+                $this->finishCampaignRecipient($job, $status, $finalEligibility, null, $now, false);
+                return 'failed';
             }
         } catch (Throwable) {
             $this->finishCampaignRecipient($job, 'failed', 'message_preflight_failed', null, $now, false);
@@ -359,15 +485,35 @@ final class OutboundWorker
                 last_error_code = :error, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
              WHERE id = :id AND status = \'claimed\' AND claim_token = :claim_token'
         );
+        $nowSql = $now->format('Y-m-d\TH:i:s\Z');
         $statement->execute([
             ':status' => $status,
             ':scheduled_at' => $schedule,
             ':sent_at' => $sentAt,
             ':error' => $error,
-            ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+            ':updated_at' => $nowSql,
             ':id' => (int) $job['id'],
             ':claim_token' => (string) $job['claim_token'],
         ]);
+        if ($statement->rowCount() === 1) {
+            $eventStatus = match ($status) {
+                'sent' => 'sent',
+                'queued' => 'queued',
+                'cancelled' => 'cancelled',
+                default => $error === 'delivery_uncertain' ? 'uncertain' : 'failed',
+            };
+            $event = $this->pdo->prepare(
+                'UPDATE auto_reply_events SET status = :status, detail_code = :detail, updated_at = :now
+                 WHERE owner_user_id = :owner AND scheduled_message_id = :scheduled'
+            );
+            $event->execute([
+                ':status' => $eventStatus,
+                ':detail' => $error,
+                ':now' => $nowSql,
+                ':owner' => (int) $job['owner_user_id'],
+                ':scheduled' => (int) $job['id'],
+            ]);
+        }
     }
 
     private function deferScheduled(array $job, DateTimeImmutable $allowed, DateTimeImmutable $now): void
@@ -518,6 +664,14 @@ final class OutboundWorker
              WHERE status = \'claimed\' AND claimed_at < :cutoff'
         );
         $scheduled->execute([':now' => $nowSql, ':cutoff' => $cutoff]);
+        $uncertainEvents = $this->pdo->prepare(
+            "UPDATE auto_reply_events SET status = 'uncertain', detail_code = 'delivery_uncertain', updated_at = :now
+             WHERE scheduled_message_id IN (
+                 SELECT id FROM scheduled_messages WHERE status = 'failed'
+                   AND last_error_code = 'delivery_uncertain' AND claimed_at < :cutoff
+             )"
+        );
+        $uncertainEvents->execute([':now' => $nowSql, ':cutoff' => $cutoff]);
         $campaignIds = $this->pdo->prepare(
             'SELECT DISTINCT campaign_id FROM campaign_recipients WHERE status = \'sending\' AND claimed_at < :cutoff'
         );
