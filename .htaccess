@@ -1,10 +1,26 @@
-# Defense in depth if Apache is accidentally pointed at the project root.
+# The repository root is not a public document root. When it is located below
+# an existing Apache document root (for example D:/www/smsapp), only the
+# front controller, error handler, and public assets are reachable through it.
 Options -Indexes -MultiViews
-ErrorDocument 403 /public/error.php?status=403
-ErrorDocument 404 /public/error.php?status=404
-ErrorDocument 500 /public/error.php?status=500
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
-    RewriteCond %{REQUEST_URI} !^/public(?:/|$)
-    RewriteRule ^ - [F,L]
+
+    # Reject dotfiles, traversal segments, and sensitive runtime file formats.
+    RewriteRule (^|/)\.(?!well-known/) - [F,L]
+    RewriteRule (?:^|/)\.\.(?:/|$) - [F,L]
+    RewriteRule \.(sqlite(?:-wal|-shm)?|db|ini|log|bat|enc|key|sql)$ - [F,NC,L]
+
+    # These are the only paths exposed from the public/ subdirectory. The
+    # first rule also terminates the second rewrite pass into public/.
+    RewriteRule ^public/(?:index\.php|error\.php|assets(?:/|$)) - [L,NC]
+    RewriteRule ^assets/(.*)$ public/assets/$1 [QSA,L,NC]
+
+    # Route all other application URLs through the public front controller.
+    RewriteRule ^$ public/index.php [QSA,L]
+    RewriteRule ^ public/index.php [QSA,L]
 </IfModule>
+
+<FilesMatch "(?i)(\.sqlite(?:-wal|-shm)?|\.db|\.ini|\.log|\.bat|\.enc|\.key|\.sql|^\.env)$">
+    Require all denied
+</FilesMatch>

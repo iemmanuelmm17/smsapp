@@ -9,7 +9,7 @@ Phase 1 delivers the DB/auth/security foundation, Super Admin config, NetSapiens
 - `app/Database/Connection.php` uses PDO SQLite, prepared statements, WAL mode, foreign keys, `busy_timeout=5000`, and `synchronous=NORMAL`.
 - `app/Database/Migrator.php` applies lexically ordered `database/migrations/*.sql` files and stores each applied filename in `schema_migrations` inside a transaction.
 - The schema includes users and NetSapiens links/numbers; cached sessions/messages/media; folders and shares; contacts; scheduled messages/campaigns; auto-replies/compliance; notification settings; jobs/webhook events/subscriptions; settings/audit; and FTS5 message/contact indexes.
-- FTS5 uses external-content tables and triggers. Messages are indexed by text/from/to; contacts by name/phone/company/notes/tags. Private message rows and FTS indexes live only in SQLite outside the web root.
+- FTS5 uses external-content tables and triggers. Messages are indexed by text/from/to; contacts by name/phone/company/notes/tags. Private message rows and FTS indexes live only in the private SQLite database, which is not exposed through the public-only Apache mapping.
 - The first-run seeder creates Inbox, Spam, and Deleted for the initial Super Admin. Per-user folder seeding is also used on account creation.
 
 ## Authentication and administration
@@ -23,7 +23,7 @@ Phase 1 delivers the DB/auth/security foundation, Super Admin config, NetSapiens
 
 ## Encrypted configuration and token cache
 
-- Installer creates `config/master.key` as a random 32-byte libsodium secretbox key and `config/settings.enc` as authenticated encrypted JSON. Both are outside `public/`.
+- Installer creates `config/master.key` as a random 32-byte libsodium secretbox key and `config/settings.enc` as authenticated encrypted JSON. Both are outside `public/` and are not reachable through the public-only Apache mapping.
 - Empty secret fields on save mean “keep the current secret.” UI shows only a mask with the last four characters. A new value is accepted only from a freshly submitted secret field.
 - OAuth token data is encrypted in the private `ns_token_cache` SQLite table. Access tokens and refresh tokens are never stored in plaintext in SQLite or logs.
 - The `settings` SQLite table is available for future app-level encrypted setting rows; the Phase 1 Super Admin settings use the encrypted file store as required.
@@ -44,10 +44,10 @@ Only the methods above are implemented in this phase. No sessions, messages, con
 
 ## Security files
 
-- `public/.htaccess` rewrites application paths to the front controller, denies sensitive extensions, disables directory listing, and installs generic Apache error handling.
+- The root and `public/.htaccess` rules route application paths to the front controller, deny sensitive extensions, and disable directory listing. The subdirectory Apache snippet maps only `public/` and uses mount-prefixed generic Apache error documents.
 - `.htaccess` files in private runtime directories deny all web access as defense in depth.
-- The deployment vhost explicitly roots at `public/`, where no database/config/log/storage file is located.
-- PHP exception details are never rendered. Application logs contain a random reference ID and minimal exception class/status metadata, outside the document root.
+- A dedicated deployment vhost roots at `public/`; an existing site can instead Alias `/smsapp/` to that directory without changing its `DocumentRoot`.
+- PHP exception details are never rendered. Application logs contain a random reference ID and minimal exception class/status metadata in private runtime storage.
 - Apache `ServerTokens Prod` and `ServerSignature Off`, PHP `expose_php=Off`, and X-Powered-By removal are provided in the hardening snippets.
 
 ## Known Phase 1 operational limits

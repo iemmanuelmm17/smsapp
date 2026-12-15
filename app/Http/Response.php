@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace SmsApp\Http;
 
+use SmsApp\Support\Paths;
+
 final class Response
 {
     /** @param array<string, string> $headers */
@@ -29,6 +31,9 @@ final class Response
 
     public static function redirect(string $location, int $status = 303): self
     {
+        if (str_starts_with($location, '/') && !str_starts_with($location, '//')) {
+            $location = Paths::url($location);
+        }
         return new self($status, '', ['Location' => $location, 'Cache-Control' => 'no-store, private']);
     }
 

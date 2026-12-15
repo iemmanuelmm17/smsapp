@@ -13,20 +13,20 @@ $flashMessage = isset($flash) && is_array($flash) ? $flash : null;
     <meta name="csrf-token" content="<?= e($csrfToken ?? '') ?>">
     <meta name="color-scheme" content="light dark">
     <title><?= e($pageTitle) ?> · <?= e($brandName) ?></title>
-    <link rel="stylesheet" href="/assets/css/app.css">
-    <script src="/assets/js/app.js" defer></script>
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/app.css')) ?>">
+    <script src="<?= e(app_url('/assets/js/app.js')) ?>" defer></script>
 </head>
 <body>
 <header class="site-header">
-    <a class="brand" href="<?= $current ? '/' : '/login' ?>" aria-label="<?= e($brandName) ?> home"><?= e($brandName) ?></a>
+    <a class="brand" href="<?= e(app_url($current ? '/' : '/login')) ?>" aria-label="<?= e($brandName) ?> home"><?= e($brandName) ?></a>
     <div class="header-tools">
         <?php if ($current !== null): ?>
             <span class="account-chip"><?= e($current['username'] ?? '') ?> <span class="role-label"><?= e(str_replace('_', ' ', (string) ($current['role'] ?? 'user'))) ?></span></span>
             <?php if (($current['role'] ?? '') === 'super_admin'): ?>
-                <a class="nav-link" href="/admin/config">Configuration</a>
-                <a class="nav-link" href="/admin/users">Users</a>
+                <a class="nav-link" href="<?= e(app_url('/admin/config')) ?>">Configuration</a>
+                <a class="nav-link" href="<?= e(app_url('/admin/users')) ?>">Users</a>
             <?php endif; ?>
-            <form action="/logout" method="post" class="inline-form">
+            <form action="<?= e(app_url('/logout')) ?>" method="post" class="inline-form">
                 <input type="hidden" name="_csrf" value="<?= e($csrfToken ?? '') ?>">
                 <button class="button button-quiet" type="submit">Sign out</button>
             </form>

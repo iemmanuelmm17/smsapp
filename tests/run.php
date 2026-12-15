@@ -17,6 +17,7 @@ use SmsApp\Security\LoginThrottle;
 use SmsApp\Security\PasswordHasher;
 use SmsApp\Support\Crypto;
 use SmsApp\Support\Logger;
+use SmsApp\Support\Paths;
 use SmsApp\Tests\Fakes\FakeHttpTransport;
 use SmsApp\Tests\Fakes\MemoryTokenCache;
 use SmsApp\Tests\Fakes\NoopRateLimiter;
@@ -252,6 +253,47 @@ $suite->run('CSRF tokens require constant-time matching', function () use ($suit
     $suite->throws(static fn () => $csrf->validate('incorrect-token'));
     $_SESSION = [];
     session_write_close();
+});
+
+$suite->run('subdirectory mounts prefix generated URLs and normalize incoming routes', function () use ($suite): void {
+    $oldServer = $_SERVER;
+    $oldGet = $_GET;
+    $oldPost = $_POST;
+    $oldEnvironmentBasePath = getenv('SMSAPP_BASE_PATH');
+    try {
+        $_SERVER['SMSAPP_BASE_PATH'] = '/smsapp/';
+        $_SERVER['SCRIPT_NAME'] = '/smsapp/public/index.php';
+        $_SERVER['REQUEST_URI'] = '/smsapp/install?retry=1';
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REMOTE_ADDR'] = '192.0.2.55';
+        $_SERVER['HTTP_USER_AGENT'] = 'subdirectory-test';
+        $_GET = ['retry' => '1'];
+        $_POST = [];
+
+        $request = Request::fromGlobals();
+        $suite->same('/install', $request->path);
+        $suite->same('/smsapp', Paths::basePath());
+        $suite->same('/smsapp/install', Paths::url('/install'));
+        $suite->same('/smsapp/install?retry=1', Paths::url('/install?retry=1'));
+        $suite->same('/smsapp/login', Paths::url('/smsapp/login'));
+        $suite->same('/smsapp?tab=home', Paths::url('/smsapp?tab=home'));
+        $suite->same('/smsapp/login?installed=1', Response::redirect('/login?installed=1')->headers['Location']);
+        $suite->same('/smsapp/assets/css/app.css', app_url('/assets/css/app.css'));
+
+        putenv('SMSAPP_BASE_PATH=');
+        unset($_SERVER['SMSAPP_BASE_PATH']);
+        $suite->same('/smsapp', Paths::basePath());
+        $suite->same('/install', Request::fromGlobals()->path);
+    } finally {
+        if ($oldEnvironmentBasePath === false) {
+            putenv('SMSAPP_BASE_PATH');
+        } else {
+            putenv('SMSAPP_BASE_PATH=' . $oldEnvironmentBasePath);
+        }
+        $_SERVER = $oldServer;
+        $_GET = $oldGet;
+        $_POST = $oldPost;
+    }
 });
 
 $suite->run('router matches named path parameters without a framework', function () use ($suite): void {

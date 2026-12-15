@@ -9,7 +9,7 @@ The UI and server require PHP 8.5 as the target deployment version. No PHP frame
 - First-run installer that creates the initial `super_admin`, Argon2id password hash, private SQLite database, encrypted settings store, system folders, and installer lock.
 - Login/logout, idle timeout, strict/HttpOnly/SameSite cookies, session ID regeneration, CSRF validation on every POST, login throttling, server-side roles, user creation/disable/password reset, and NetSapiens user/domain links.
 - SQLite WAL, foreign keys, busy timeout, prepared queries, indexes, full initial schema, and FTS5 message/contact indexes.
-- libsodium `secretbox` encryption for settings and cached OAuth service tokens. The encryption key is generated on first install and stays in `config/master.key`, outside the public document root.
+- libsodium `secretbox` encryption for settings and cached OAuth service tokens. The encryption key is generated on first install and stays in private `config/master.key`, which is not exposed by the public-only Apache mapping.
 - NetSapiens provider interface and typed client. It supports API-key bearer auth; OAuth password and refresh-token grants; API version testing; API-key verification; bounded timeout, retry/backoff, 429 handling, OAuth refresh after 401, TLS verification, encrypted token caching, and SQLite-backed request pacing.
 - Safe generic error pages and reference IDs, response security headers, private logs, public-only Apache routing rules, and XAMPP hardening examples.
 - No app secrets, database, logs, media, or runtime token data are committed.
@@ -30,7 +30,7 @@ app/
 public/
   index.php                           Single web front controller
   error.php                           Apache error document with private reference logging
-  .htaccess                           Deny rules, rewrites, security headers and generic error handling
+  .htaccess                           Deny rules, front-controller rewrites, and response security headers
   assets/css/app.css                  Responsive accessible light/dark styling
   assets/js/app.js                    Theme toggle and async provider test buttons
 app/views/
@@ -44,7 +44,7 @@ storage/                              Private media/backups area for later phase
 database/migrations/                  Ordered, tracked SQLite schema migrations
 database/seed/                        Seed behavior documentation; seeder creates user system folders
 tests/                                Dependency-free test harness and fake API transport
-apache/                               XAMPP vhost and server hardening snippets
+apache/                               XAMPP vhost, subdirectory Alias, and hardening snippets
 php.ini.example                       PHP hardening settings to merge into XAMPP's php.ini
 ```
 
@@ -52,16 +52,16 @@ The schema currently covers the whole planned data model in preparation for late
 
 ## XAMPP setup (Windows)
 
-1. Install XAMPP with Apache and PHP 8.5, then place this project in a path such as `C:\xampp\htdocs\smsapp`. Keep `public` as the only web document root. Do **not** point `DocumentRoot` at the repository root.
-2. Enable PDO SQLite, Sodium, and cURL in XAMPP's PHP configuration. SQLite must include FTS5. The installer fails closed if PDO SQLite, Sodium, or Argon2id is not available; the client reports a generic connection error if cURL is unavailable.
-3. Merge the safe directives in [`php.ini.example`](php.ini.example) into `C:\xampp\php\php.ini`. Create the private log directory first, configure Apache/PHP to write logs there, and restart Apache. Do not enable `display_errors`.
-4. Apply [`apache/httpd-security.conf`](apache/httpd-security.conf) at global scope and configure [`apache/xampp-vhost.conf`](apache/xampp-vhost.conf) in `httpd-vhosts.conf`. The example vhost uses `C:/xampp/htdocs/smsapp/public`. Enable `mod_rewrite` and `mod_headers`, set `AllowOverride All`, and make sure the vhost contains no `Alias` exposing the private folders.
-5. Add the chosen development hostname (for example `127.0.0.1 smsapp.local`) to the Windows hosts file. For production, use a valid HTTPS certificate; `ServerTokens Prod`, `ServerSignature Off`, and `TraceEnable Off` are configured in the Apache snippet.
-6. Give the Apache service identity the minimum required modify permissions on the project `config`, `data`, `logs`, and `storage` folders. Do not grant broad write permissions to the public directory. The default private folders are siblings of `public` and are not web-routable when the vhost is configured correctly.
-7. Start Apache and open `http://smsapp.local/install` for local development (or the HTTPS URL in production). Create the first Super Admin. The installer creates `config/master.key`, encrypted `config/settings.enc`, `data/app.sqlite`, the system folders, and `config/install.lock`. The installer cannot run again after the lock is written.
-8. Sign in, open **Configuration**, and enter the NetSapiens server base URL, API path (`/ns-api/v2` by default), auth mode, and credentials. Save, then use **Test API connection** and **Test token**. Keep TLS verification enabled.
+This deployment keeps the project at `D:/www/smsapp` and mounts only `public/` at the existing `/smsapp/` URL. It does not require changing the other sites' document root or adding a hosts-file entry.
 
-`SMSAPP_HOME` can override the application root if the complete code tree is deployed elsewhere; it must point to the directory that contains `app`, `public`, `config`, and `data`. It is not a separate private-data-only directory.
+1. Place the complete repository at `D:/www/smsapp` (so `D:/www/smsapp/public` exists). In the existing Apache virtual host that serves the other sites, add [`apache/xampp-subdirectory.conf`](apache/xampp-subdirectory.conf). It maps `/smsapp/` to `D:/www/smsapp/public/`, sets the app's URL base path, and leaves the existing `DocumentRoot` unchanged. Do not add aliases for `app`, `config`, `data`, `database`, `logs`, or `storage`. If `/smsapp/` is already mapped to the project directory, the tracked root `.htaccess` also forwards requests through `public/` and blocks direct project-file access; the explicit public-only Alias is preferred.
+2. Enable Apache's `mod_alias`, `mod_rewrite`, and `mod_headers` (and `mod_env` for the explicit base-path setting). Ensure `AllowOverride All` is effective for `D:/www/smsapp/public`. Enable PDO SQLite, Sodium, and cURL in XAMPP's PHP configuration. SQLite must include FTS5. The installer fails closed if PDO SQLite, Sodium, or Argon2id is unavailable.
+3. Merge the safe directives in [`php.ini.example`](php.ini.example) into the active XAMPP `php.ini`. Configure Apache/PHP error logs in a private location, restart Apache, and do not enable `display_errors`.
+4. Give the Apache service identity the minimum required modify permissions on `D:/www/smsapp/config`, `data`, `logs`, and `storage`. Do not grant broad write permissions to `public/`.
+5. Restart Apache and open **`http://112.198.136.174/smsapp/install`**. The app prefixes forms, assets, API calls, and redirects with `/smsapp`, so installation and later sign-in remain under the existing subpath. Create the first Super Admin; the installer creates `config/master.key`, encrypted `config/settings.enc`, `data/app.sqlite`, system folders, and `config/install.lock`. It cannot run again after the lock is written.
+6. Sign in, open **Configuration**, and enter the NetSapiens server base URL, API path (`/ns-api/v2` by default), auth mode, and credentials. Save, then use **Test API connection** and **Test token**. Keep TLS verification enabled.
+
+Use HTTPS for real users because the installer and sign-in credentials must not traverse a public connection in clear text. The HTTP URL above is the requested existing IP/subpath; these steps need no local hostname or hosts-file setup. `SMSAPP_HOME` can override the application root only when the complete code tree is deployed elsewhere; it must contain `app`, `public`, `config`, and `data`.
 
 Back up the database, `config/settings.enc`, and `config/master.key` together using a protected, encrypted backup. Loss of `master.key` makes encrypted settings and cached tokens unrecoverable. Never copy the key into the public directory or a web-accessible backup.
 
@@ -86,7 +86,7 @@ Run the dependency-free checks from the project root:
 C:\xampp\php\php.exe tests\run.php
 ```
 
-The checks cover SQLite migrations and FTS5, libsodium encryption, configuration validation, Argon2id, login throttling, documented API-key paths, and OAuth password/refresh payloads using a fake transport. See [the test checklist](docs/TESTING.md).
+The checks cover SQLite migrations and FTS5, libsodium encryption, configuration validation, Argon2id, login throttling, `/smsapp` URL/path normalization, documented API-key paths, and OAuth password/refresh payloads using a fake transport. See [the test checklist](docs/TESTING.md).
 
 ## Phase boundaries
 

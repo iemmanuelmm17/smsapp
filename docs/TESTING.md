@@ -13,7 +13,7 @@ The no-framework harness verifies:
 - [ ] all three SQLite migrations apply, FTS5 tables/triggers work, and a message can be found by full-text phrase;
 - [ ] libsodium encryption round-trips, tampered ciphertext is rejected, and cached access/refresh tokens remain encrypted in SQLite;
 - [ ] settings validation accepts a valid URL/timezone and blank secret inputs preserve saved secrets;
-- [ ] SQLite request pacing reserves a shared outbound API slot and the router captures named path parameters;
+- [ ] SQLite request pacing reserves a shared outbound API slot, the router captures named path parameters, and `/smsapp` URL generation/request-path normalization works;
 - [ ] Argon2id hashes verify and do not verify for a different password;
 - [ ] the login throttle locks after repeated failures and can be cleared;
 - [ ] API-key tests call GET `/version` and GET `/apikeys/~` with bearer auth;
@@ -21,8 +21,8 @@ The no-framework harness verifies:
 
 ## Phase 1 manual XAMPP checks
 
-- [ ] Open `/install` on an empty deployment. Create a Super Admin; confirm `/config/install.lock` is created and `/install` cannot create a second admin.
-- [ ] Inspect only the private directory on the server: `config/settings.enc` is ciphertext, `config/master.key` is exactly 32 random bytes, `data/app.sqlite` is outside `public`, and runtime files are not committed.
+- [ ] Open `/smsapp/install` on the subdirectory deployment (or `/install` at a dedicated site root). Create a Super Admin; confirm `config/install.lock` is created and the installer cannot create a second admin.
+- [ ] Inspect only the private directory on the server: `config/settings.enc` is ciphertext, `config/master.key` is exactly 32 random bytes, `data/app.sqlite` is outside `public/` and inaccessible through the configured URL mapping, and runtime files are not committed.
 - [ ] Try missing/wrong/disabled-user credentials. Confirm the browser gets the same generic failure, login attempts are rate limited, and no credential appears in `logs/app.log`.
 - [ ] Confirm successful login regenerates the session ID; inspect cookie flags (HttpOnly, SameSite=Strict, Secure under HTTPS); idle timeout and logout invalidate the session.
 - [ ] Submit each POST form without a CSRF token and with an invalid token. Confirm every request is rejected and no setting/user change occurs.

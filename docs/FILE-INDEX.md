@@ -2,12 +2,13 @@
 
 ```text
 .gitignore                         Excludes keys, encrypted config, SQLite state, logs, and generated storage
-.htaccess                          Root-level deny-by-default fallback if DocumentRoot is misconfigured
+.htaccess                          Routes a project subdirectory through public/ and blocks private files
 README.md                          Phase scope, XAMPP setup, API references, test command, roadmap
 php.ini.example                    PHP/session/log hardening directives
 apache/
   httpd-security.conf              Global Apache version/signature/trace hardening and module notes
-  xampp-vhost.conf                 XAMPP virtual host with public-only DocumentRoot
+  xampp-vhost.conf                 Dedicated XAMPP virtual host with public-only DocumentRoot
+  xampp-subdirectory.conf          Public-only /smsapp Alias for the existing IP/site
 app/
   Application.php                  Front controller routes, dependency wiring, safe errors/headers
   bootstrap.php                    Small class autoloader, runtime check, private directory/session initialization
@@ -69,9 +70,9 @@ app/
     Html.php                       HTML escaping helper
     HttpException.php              Safe public HTTP error metadata
     Logger.php                     Private structured log with sensitive-key filtering
-    Paths.php                      Application root and private runtime path resolution
+    Paths.php                      Application root, private runtime paths, and subdirectory URL mount
     RequestContext.php             Random error reference ID per request
-    functions.php                  Global HTML escape convenience function
+    functions.php                  Global HTML escaping and app URL helpers
 config/.htaccess                   Denies HTTP access to keys/settings/install lock
 data/.htaccess                     Denies HTTP access to SQLite state
 database/
@@ -80,7 +81,7 @@ database/
   migrations/003_search.sql         FTS5 message/contact virtual tables and maintenance triggers
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
-  .htaccess                         Rewrites, file-extension denies, headers, generic Apache errors
+  .htaccess                         Front-controller rewrite, file-extension denies, and security headers
   index.php                         Public front controller and bootstrap failure handler
   error.php                         Generic Apache 403/404/500 page plus private reference log
   assets/css/app.css                Responsive accessible light/dark design system

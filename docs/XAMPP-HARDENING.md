@@ -1,8 +1,8 @@
 # XAMPP / Apache hardening
 
-## Document root (required)
+## Public mapping (required)
 
-The production vhost must serve **only** the application's `public` directory. Example project path: `C:/xampp/htdocs/smsapp`; document root: `C:/xampp/htdocs/smsapp/public`. Do not expose the repository root, `app`, `database`, `config`, `data`, `logs`, or `storage` as an alias or second vhost. The individual private folders also contain deny-all `.htaccess` files as defense in depth.
+Apache must serve **only** the application's `public` directory. For a dedicated site, make `public/` the vhost `DocumentRoot` as shown in `apache/xampp-vhost.conf`. To add SMSApp under an existing site without changing its `DocumentRoot`, use `apache/xampp-subdirectory.conf`: it maps `/smsapp/` to `D:/www/smsapp/public/` and sets `SMSAPP_BASE_PATH=/smsapp`. Do not map the repository root or expose `app`, `database`, `config`, `data`, `logs`, or `storage` as aliases or second document roots. The private folders also contain deny-all `.htaccess` files as defense in depth.
 
 ## Exact Apache snippets
 
@@ -22,25 +22,11 @@ TraceEnable Off
 # Include conf/extra/httpd-vhosts.conf
 ```
 
-Use the vhost in `apache/xampp-vhost.conf` (change host, project path and certificate paths):
+Use the vhost in `apache/xampp-vhost.conf` for a dedicated host. For the existing IP/subdirectory deployment, add the `Alias` and `<Directory>` block from `apache/xampp-subdirectory.conf` inside the vhost that currently serves the other sites; keep its existing `DocumentRoot` unchanged. Enable `mod_alias`, `mod_env`, `mod_rewrite`, and `mod_headers`, and allow the tracked `.htaccess` rules in `public/`.
 
-```apache
-<VirtualHost *:80>
-    ServerName smsapp.local
-    DocumentRoot "C:/xampp/htdocs/smsapp/public"
-    <Directory "C:/xampp/htdocs/smsapp/public">
-        Options -Indexes -MultiViews +FollowSymLinks
-        AllowOverride All
-        Require all granted
-    </Directory>
-    ErrorLog "C:/smsapp-private/logs/apache-error.log"
-    CustomLog "C:/smsapp-private/logs/apache-access.log" combined
-</VirtualHost>
-```
+For production, terminate TLS with a valid certificate and redirect HTTP at Apache or a trusted reverse proxy. Apache and PHP error logs should remain in a private location. Set the Apache service account's NTFS permissions explicitly; allow modify access only to the private runtime directories and log directory.
 
-For production, terminate TLS with a valid certificate and redirect HTTP at Apache or a trusted reverse proxy. Apache and PHP error logs should remain outside `public`. Set the Apache service account's NTFS permissions explicitly; allow modify access only to the private runtime directories and log directory.
-
-The tracked `.htaccess` files disable directory listing, route public application URLs through `public/index.php`, set security headers, deny `.sqlite`, `.ini`, `.log`, `.bat`, `.enc`, `.key`, and `.sql` access, and route 403/404/500 responses to a generic error page with a server-side reference ID. `mod_rewrite` and `mod_headers` must be enabled and `AllowOverride All` permitted for `public/`.
+The tracked `.htaccess` files disable directory listing, route application URLs through `public/index.php`, set security headers, and deny `.sqlite`, `.ini`, `.log`, `.bat`, `.enc`, `.key`, and `.sql` access. Application and configured Apache 403/404/500 responses use generic pages with server-side reference IDs. The subdirectory snippet uses `/smsapp/error.php`; if you choose another mount path, update its three `ErrorDocument` URLs to match that prefix. The public `.htaccess` deliberately avoids a host-root error URL.
 
 ## PHP configuration
 

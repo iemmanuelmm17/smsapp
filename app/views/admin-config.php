@@ -2,9 +2,9 @@
     <div>
         <div class="eyebrow">Super Admin</div>
         <h1>Service configuration</h1>
-        <p class="muted">Provider credentials are encrypted outside the web root. Secret values are masked and only replaced when a new value is entered.</p>
+        <p class="muted">Provider credentials are encrypted in private configuration storage and are never returned to the browser. Secret values are masked and only replaced when a new value is entered.</p>
     </div>
-    <a class="button button-secondary" href="/admin/users">Manage users</a>
+    <a class="button button-secondary" href="<?= e(app_url('/admin/users')) ?>">Manage users</a>
 </section>
 
 <?php if (!empty($configErrors)): ?>
@@ -18,7 +18,7 @@
     <div class="notice notice-warning" role="alert"><strong>HTTP is not encrypted.</strong> Use HTTPS for production NetSapiens API connections. TLS certificate verification remains controlled below.</div>
 <?php endif; ?>
 
-<form action="/admin/config" method="post" class="form-stack config-form" autocomplete="off">
+<form action="<?= e(app_url('/admin/config')) ?>" method="post" class="form-stack config-form" autocomplete="off">
     <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
     <section class="panel">
         <div class="panel-heading"><div><div class="eyebrow">Application</div><h2>General settings</h2></div></div>
@@ -109,8 +109,8 @@
         <p class="field-help">Provider checks run against the last saved values. Save changes before testing them.</p>
         <div class="button-row">
             <button class="button button-primary" type="submit">Save configuration</button>
-            <button class="button button-secondary" type="button" data-api-action="/admin/api/netsapiens/test-connection" data-output="connection-result">Test API connection</button>
-            <button class="button button-secondary" type="button" data-api-action="/admin/api/netsapiens/test-token" data-output="token-result">Test token</button>
+            <button class="button button-secondary" type="button" data-api-action="<?= e(app_url('/admin/api/netsapiens/test-connection')) ?>" data-output="connection-result">Test API connection</button>
+            <button class="button button-secondary" type="button" data-api-action="<?= e(app_url('/admin/api/netsapiens/test-token')) ?>" data-output="token-result">Test token</button>
         </div>
         <p class="field-help">In API-key mode this checks key access; in OAuth mode it requests or refreshes a service access token.</p>
         <div class="result-stack" aria-live="polite">

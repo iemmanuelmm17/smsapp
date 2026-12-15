@@ -1,6 +1,6 @@
 <section class="page-heading">
     <div><div class="eyebrow">Super Admin</div><h1>User management</h1><p class="muted">Create and disable accounts, reset passwords, and link each account to a NetSapiens user and domain.</p></div>
-    <a class="button button-secondary" href="/admin/config">Service configuration</a>
+    <a class="button button-secondary" href="<?= e(app_url('/admin/config')) ?>">Service configuration</a>
 </section>
 
 <?php if (!empty($userErrors)): ?>
@@ -22,7 +22,7 @@
                     </td>
                     <td>
                         <span class="status-text status-<?= e($managedUser['status']) ?>"><?= e($managedUser['status']) ?></span>
-                        <form action="/admin/users/<?= e((int) $managedUser['id']) ?>/role" method="post" class="compact-actions">
+                        <form action="<?= e(app_url('/admin/users/' . (int) $managedUser['id'] . '/role')) ?>" method="post" class="compact-actions">
                             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                             <label class="visually-hidden" for="role_<?= e((int) $managedUser['id']) ?>">Set role for <?= e($managedUser['username']) ?></label>
                             <select id="role_<?= e((int) $managedUser['id']) ?>" name="role">
@@ -34,7 +34,7 @@
                         </form>
                     </td>
                     <td>
-                        <form action="/admin/users/<?= e((int) $managedUser['id']) ?>/netsapiens" method="post" class="compact-form">
+                        <form action="<?= e(app_url('/admin/users/' . (int) $managedUser['id'] . '/netsapiens')) ?>" method="post" class="compact-form">
                             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                             <label class="visually-hidden" for="ns_user_<?= e((int) $managedUser['id']) ?>">NetSapiens username</label>
                             <input id="ns_user_<?= e((int) $managedUser['id']) ?>" name="ns_user" maxlength="255" placeholder="NetSapiens user" value="<?= e($managedUser['ns_user'] ?? '') ?>">
@@ -46,7 +46,7 @@
                         </form>
                     </td>
                     <td>
-                        <form action="/admin/users/<?= e((int) $managedUser['id']) ?>/status" method="post" class="compact-actions">
+                        <form action="<?= e(app_url('/admin/users/' . (int) $managedUser['id'] . '/status')) ?>" method="post" class="compact-actions">
                             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                             <select name="status" aria-label="Set status for <?= e($managedUser['username']) ?>">
                                 <option value="active" <?= $managedUser['status'] === 'active' ? 'selected' : '' ?>>Active</option>
@@ -56,7 +56,7 @@
                         </form>
                         <details class="reset-details">
                             <summary>Reset password</summary>
-                            <form action="/admin/users/<?= e((int) $managedUser['id']) ?>/password" method="post" class="compact-form">
+                            <form action="<?= e(app_url('/admin/users/' . (int) $managedUser['id'] . '/password')) ?>" method="post" class="compact-form">
                                 <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                                 <label for="pw_<?= e((int) $managedUser['id']) ?>">New password</label>
                                 <input id="pw_<?= e((int) $managedUser['id']) ?>" name="password" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required>
@@ -75,7 +75,7 @@
 
 <section class="panel">
     <div class="panel-heading"><div><div class="eyebrow">New account</div><h2>Create a user</h2></div></div>
-    <form action="/admin/users" method="post" class="form-stack">
+    <form action="<?= e(app_url('/admin/users')) ?>" method="post" class="form-stack">
         <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
         <div class="field-grid">
             <div class="field"><label for="new_username">Username</label><input id="new_username" name="username" minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]+" required value="<?= e($userFormValues['username']) ?>"></div>

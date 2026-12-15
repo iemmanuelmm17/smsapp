@@ -13,7 +13,7 @@
         </div>
     <?php endif; ?>
 
-    <form action="/install" method="post" class="form-stack" autocomplete="on">
+    <form action="<?= e(app_url('/install')) ?>" method="post" class="form-stack" autocomplete="on">
         <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
         <fieldset>
             <legend>Application</legend>
@@ -40,5 +40,5 @@
         </fieldset>
         <button class="button button-primary button-wide" type="submit">Install and lock setup</button>
     </form>
-    <p class="security-note"><strong>Before exposing the site:</strong> point Apache's document root at the <code>public</code> directory and keep <code>config</code>, <code>data</code>, <code>logs</code>, and <code>storage</code> outside it.</p>
+    <p class="security-note"><strong>Before exposing the site:</strong> configure Apache to serve only the <code>public</code> directory (as a document root or a subdirectory Alias). Do not expose the project root or its private <code>config</code>, <code>data</code>, <code>logs</code>, and <code>storage</code> folders.</p>
 </section>

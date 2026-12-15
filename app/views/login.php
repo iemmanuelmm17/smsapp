@@ -7,7 +7,7 @@
         <div class="notice notice-error" role="alert" aria-live="assertive"><?= e($loginError) ?></div>
     <?php endif; ?>
 
-    <form action="/login" method="post" class="form-stack" autocomplete="on">
+    <form action="<?= e(app_url('/login')) ?>" method="post" class="form-stack" autocomplete="on">
         <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
         <label for="username">Username</label>
         <input id="username" name="username" type="text" maxlength="64" autocomplete="username" required autofocus>

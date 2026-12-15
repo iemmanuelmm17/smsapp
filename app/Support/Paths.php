@@ -28,6 +28,69 @@ final class Paths
         return self::root() . DIRECTORY_SEPARATOR . implode(DIRECTORY_SEPARATOR, $segments);
     }
 
+    /** URL mount path, e.g. /smsapp, or empty when served at the host root. */
+    public static function basePath(): string
+    {
+        $configured = $_SERVER['SMSAPP_BASE_PATH'] ?? getenv('SMSAPP_BASE_PATH');
+        if (is_string($configured) && trim($configured) !== '') {
+            $normalized = self::normalizeBasePath($configured);
+            if ($normalized !== null) {
+                return $normalized;
+            }
+        }
+
+        $scriptName = $_SERVER['SCRIPT_NAME'] ?? '';
+        $scriptPath = is_string($scriptName) ? parse_url($scriptName, PHP_URL_PATH) : null;
+        if (is_string($scriptPath) && $scriptPath !== '') {
+            if (preg_match('~^(.*?)/public/(?:index|error)\.php$~i', $scriptPath, $matches) === 1) {
+                return self::normalizeBasePath($matches[1]) ?? '';
+            }
+            if (preg_match('~^(.*?)/(?:index|error)\.php$~i', $scriptPath, $matches) === 1) {
+                return self::normalizeBasePath($matches[1]) ?? '';
+            }
+        }
+
+        // Fallback for rewrites that do not preserve SCRIPT_NAME: derive the URL
+        // mount from the physical project directory under Apache's document root.
+        $documentRoot = $_SERVER['DOCUMENT_ROOT'] ?? '';
+        if (is_string($documentRoot) && $documentRoot !== '') {
+            $realDocumentRoot = realpath($documentRoot);
+            $realApplicationRoot = realpath(self::root());
+            if ($realDocumentRoot !== false && $realApplicationRoot !== false) {
+                $document = rtrim(str_replace('\\', '/', $realDocumentRoot), '/');
+                $application = rtrim(str_replace('\\', '/', $realApplicationRoot), '/');
+                if (strcasecmp($application, $document) === 0) {
+                    return '';
+                }
+                $prefix = $document === '' ? '/' : $document . '/';
+                if (strncasecmp($application, $prefix, strlen($prefix)) === 0) {
+                    $relative = substr($application, strlen($prefix));
+                    return self::normalizeBasePath('/' . str_replace('\\', '/', $relative)) ?? '';
+                }
+                if (strncasecmp($document, $application . '/public', strlen($application . '/public')) === 0) {
+                    return '';
+                }
+            }
+        }
+        return '';
+    }
+
+    public static function url(string $path): string
+    {
+        if ($path === '' || $path[0] !== '/') {
+            $path = '/' . $path;
+        }
+        $basePath = self::basePath();
+        $pathOnly = parse_url($path, PHP_URL_PATH);
+        if (!is_string($pathOnly)) {
+            $pathOnly = $path;
+        }
+        if ($basePath === '' || $pathOnly === $basePath || str_starts_with($pathOnly, $basePath . '/')) {
+            return $path;
+        }
+        return $basePath . $path;
+    }
+
     public static function installed(): bool
     {
         return is_file(self::path('config', 'install.lock'))
@@ -53,5 +116,18 @@ final class Paths
                 throw new \RuntimeException('Private application storage could not be initialized.');
             }
         }
+    }
+
+    private static function normalizeBasePath(string $path): ?string
+    {
+        $path = trim(str_replace('\\', '/', $path));
+        if ($path === '' || $path === '/') {
+            return '';
+        }
+        if (!str_starts_with($path, '/') || preg_match('#[^/A-Za-z0-9._~-]#', $path)
+            || str_contains($path, '//') || preg_match('~(?:^|/)\.\.(?:/|$)~', $path)) {
+            return null;
+        }
+        return rtrim($path, '/');
     }
 }

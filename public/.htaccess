@@ -1,13 +1,10 @@
 Options -Indexes -MultiViews
 DirectoryIndex index.php
 
-ErrorDocument 403 /error.php?status=403
-ErrorDocument 404 /error.php?status=404
-ErrorDocument 500 /error.php?status=500
-
 <IfModule mod_rewrite.c>
     RewriteEngine On
     RewriteRule (^|/)\.(?!well-known/) - [F,L]
+    RewriteRule (?:^|/)\.\.(?:/|$) - [F,L]
     RewriteRule \.(sqlite(?:-wal|-shm)?|db|ini|log|bat|enc|key|sql)$ - [F,NC,L]
     RewriteCond %{REQUEST_FILENAME} !-f
     RewriteCond %{REQUEST_FILENAME} !-d

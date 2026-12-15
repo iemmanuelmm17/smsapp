@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace SmsApp\Http;
 
+use SmsApp\Support\Paths;
+
 final class Request
 {
     /** @param array<string, mixed> $query @param array<string, mixed> $form */
@@ -23,6 +25,10 @@ final class Request
         $path = parse_url($requestUri, PHP_URL_PATH);
         if (!is_string($path) || $path === '') {
             $path = '/';
+        }
+        $basePath = Paths::basePath();
+        if ($basePath !== '' && ($path === $basePath || str_starts_with($path, $basePath . '/'))) {
+            $path = substr($path, strlen($basePath)) ?: '/';
         }
         if ($path !== '/') {
             $path = rtrim($path, '/') ?: '/';
