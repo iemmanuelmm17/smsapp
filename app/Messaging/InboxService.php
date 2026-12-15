@@ -1,0 +1,358 @@
+<?php
+declare(strict_types=1);
+
+namespace SmsApp\Messaging;
+
+use PDO;
+use SmsApp\Support\HttpException;
+
+/** Tenant-scoped inbox queries and local folder/read-state actions. */
+final class InboxService
+{
+    private const DEFAULT_PAGE_SIZE = 30;
+    private const MAX_PAGE_SIZE = 50;
+    private const MAX_SEARCH_LENGTH = 128;
+    private const MAX_SEARCH_TERMS = 8;
+    private const SYSTEM_FOLDERS = ['inbox', 'spam', 'deleted'];
+
+    public function __construct(private readonly PDO $pdo)
+    {
+    }
+
+    /** @return list<array{id: int, name: string, folder_key: string, session_count: int}> */
+    public function foldersForOwner(int $ownerId): array
+    {
+        $query = $this->pdo->prepare(
+            "SELECT id, name, folder_key FROM folders
+             WHERE owner_user_id = :owner_id AND is_system = 1 AND folder_key IN ('inbox', 'spam', 'deleted')
+             ORDER BY CASE folder_key WHEN 'inbox' THEN 0 WHEN 'spam' THEN 1 ELSE 2 END"
+        );
+        $query->execute([':owner_id' => $ownerId]);
+        $folders = $query->fetchAll();
+
+        $inboxCount = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM sessions_cache s
+             LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+             LEFT JOIN folders assigned ON assigned.id = sf.folder_id AND assigned.owner_user_id = sf.owner_user_id
+             WHERE s.owner_user_id = :owner_id AND s.local_deleted_at IS NULL AND s.remote_deleted_at IS NULL
+                AND (sf.folder_id IS NULL OR assigned.folder_key = 'inbox')"
+        );
+        $inboxCount->execute([':owner_id' => $ownerId]);
+        $counts = ['inbox' => (int) $inboxCount->fetchColumn()];
+
+        $otherCount = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM sessions_cache s
+             JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+             JOIN folders assigned ON assigned.id = sf.folder_id AND assigned.owner_user_id = sf.owner_user_id
+             WHERE s.owner_user_id = :owner_id AND assigned.folder_key = :folder_key
+                AND s.local_deleted_at IS NULL AND s.remote_deleted_at IS NULL'
+        );
+        foreach (['spam', 'deleted'] as $folderKey) {
+            $otherCount->execute([':owner_id' => $ownerId, ':folder_key' => $folderKey]);
+            $counts[$folderKey] = (int) $otherCount->fetchColumn();
+        }
+
+        foreach ($folders as &$folder) {
+            $folder['id'] = (int) $folder['id'];
+            $folder['session_count'] = $counts[(string) $folder['folder_key']] ?? 0;
+        }
+        unset($folder);
+        return $folders;
+    }
+
+    /** @param array<string, mixed> $input @param list<array<string, mixed>> $folders @return array{folder: string, q: string, status: string, type: string} */
+    public function normalizeFilters(array $input, array $folders): array
+    {
+        $folderKeys = array_map(static fn (array $folder): string => (string) ($folder['folder_key'] ?? ''), $folders);
+        $requestedFolder = is_string($input['folder'] ?? null) ? (string) $input['folder'] : 'inbox';
+        $folder = in_array($requestedFolder, $folderKeys, true) ? $requestedFolder : 'inbox';
+        $query = is_string($input['q'] ?? null) ? trim((string) $input['q']) : '';
+        $query = substr($query, 0, self::MAX_SEARCH_LENGTH);
+        $status = is_string($input['status'] ?? null) ? (string) $input['status'] : 'all';
+        if (!in_array($status, ['all', 'unread', 'read'], true)) {
+            $status = 'all';
+        }
+        $type = is_string($input['type'] ?? null) ? strtolower((string) $input['type']) : 'all';
+        if (!in_array($type, ['all', 'sms', 'mms'], true)) {
+            $type = 'all';
+        }
+        return ['folder' => $folder, 'q' => $query, 'status' => $status, 'type' => $type];
+    }
+
+    /** @param array{folder: string, q: string, status: string, type: string} $filters
+     *  @return array{sessions: list<array<string, mixed>>, has_more: bool, next_cursor: ?string}
+     */
+    public function pageSessions(int $ownerId, array $filters, ?string $cursor = null, int $limit = self::DEFAULT_PAGE_SIZE): array
+    {
+        [$conditions, $parameters] = $this->sessionConditions($ownerId, $filters);
+        $decodedCursor = $this->decodeCursor($cursor);
+        if ($decodedCursor !== null) {
+            $conditions[] = "(COALESCE(s.last_timestamp, '') < :cursor_timestamp_before
+                OR (COALESCE(s.last_timestamp, '') = :cursor_timestamp_equal AND s.session_id < :cursor_session_id))";
+            $parameters[':cursor_timestamp_before'] = $decodedCursor['timestamp'];
+            $parameters[':cursor_timestamp_equal'] = $decodedCursor['timestamp'];
+            $parameters[':cursor_session_id'] = $decodedCursor['id'];
+        }
+
+        $limit = max(1, min(self::MAX_PAGE_SIZE, $limit));
+        $sql = 'SELECT s.session_id, s.ns_domain, s.remote, s.smsani, s.last_timestamp, s.last_mesg,
+                       s.last_sender, COALESCE(s.local_read_status, s.last_status) AS current_status,
+                       s.last_mesg_type, s.last_mesg_media_type,
+                       s.last_mesg_media_size, s.session_name, s.participants,
+                       COALESCE(assigned.folder_key, \'inbox\') AS current_folder_key
+                FROM sessions_cache s
+                LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+                LEFT JOIN folders assigned ON assigned.id = sf.folder_id AND assigned.owner_user_id = sf.owner_user_id
+                WHERE ' . implode(' AND ', $conditions) . '
+                ORDER BY COALESCE(s.last_timestamp, \'\') DESC, s.session_id DESC LIMIT :page_limit';
+        $statement = $this->pdo->prepare($sql);
+        foreach ($parameters as $key => $value) {
+            $statement->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $statement->bindValue(':page_limit', $limit + 1, PDO::PARAM_INT);
+        $statement->execute();
+        $rows = $statement->fetchAll();
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) {
+            $rows = array_slice($rows, 0, $limit);
+        }
+        $nextCursor = null;
+        if ($hasMore && $rows !== []) {
+            $last = $rows[array_key_last($rows)];
+            $nextCursor = $this->encodeCursor((string) ($last['last_timestamp'] ?? ''), (string) $last['session_id']);
+        }
+        return ['sessions' => $rows, 'has_more' => $hasMore, 'next_cursor' => $nextCursor];
+    }
+
+    /** @param array{folder: string, q: string, status: string, type: string} $filters
+     *  @return array{session: ?array<string, mixed>, messages: list<array<string, mixed>>, has_older: bool, older_cursor: ?string, is_latest: bool}
+     */
+    public function thread(int $ownerId, string $sessionId, array $filters, ?string $messageCursor = null, int $limit = 50): array
+    {
+        if ($sessionId === '' || strlen($sessionId) > 255) {
+            return ['session' => null, 'messages' => [], 'has_older' => false, 'older_cursor' => null, 'is_latest' => true];
+        }
+        [$conditions, $parameters] = $this->sessionConditions($ownerId, $filters);
+        $conditions[] = 's.session_id = :selected_session_id';
+        $parameters[':selected_session_id'] = $sessionId;
+        $sessionQuery = $this->pdo->prepare(
+            'SELECT s.session_id, s.ns_domain, s.remote, s.smsani, s.last_timestamp, s.session_name,
+                    s.participants, COALESCE(s.local_read_status, s.last_status) AS current_status,
+                    COALESCE(assigned.folder_key, \'inbox\') AS current_folder_key
+             FROM sessions_cache s
+             LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+             LEFT JOIN folders assigned ON assigned.id = sf.folder_id AND assigned.owner_user_id = sf.owner_user_id
+             WHERE ' . implode(' AND ', $conditions) . ' LIMIT 1'
+        );
+        foreach ($parameters as $key => $value) {
+            $sessionQuery->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $sessionQuery->execute();
+        $session = $sessionQuery->fetch();
+        if (!is_array($session)) {
+            return ['session' => null, 'messages' => [], 'has_older' => false, 'older_cursor' => null, 'is_latest' => $messageCursor === null];
+        }
+
+        $messageConditions = ['owner_user_id = :owner_id', 'session_id = :session_id', 'deleted_at IS NULL'];
+        $messageParameters = [':owner_id' => $ownerId, ':session_id' => $sessionId];
+        $decodedCursor = $this->decodeCursor($messageCursor);
+        if ($decodedCursor !== null) {
+            $messageConditions[] = '(occurred_at < :cursor_timestamp_before OR (occurred_at = :cursor_timestamp_equal AND id < :cursor_message_id))';
+            $messageParameters[':cursor_timestamp_before'] = $decodedCursor['timestamp'];
+            $messageParameters[':cursor_timestamp_equal'] = $decodedCursor['timestamp'];
+            $messageParameters[':cursor_message_id'] = filter_var($decodedCursor['id'], FILTER_VALIDATE_INT);
+            if ($messageParameters[':cursor_message_id'] === false || $messageParameters[':cursor_message_id'] < 1) {
+                throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
+            }
+        }
+        $limit = max(1, min(100, $limit));
+        $messagesQuery = $this->pdo->prepare(
+            'SELECT id, ns_message_id, direction, type, status_raw, status, text, from_num, to_num,
+                    media_type, media_size, occurred_at
+             FROM messages WHERE ' . implode(' AND ', $messageConditions) . '
+             ORDER BY occurred_at DESC, id DESC LIMIT :page_limit'
+        );
+        foreach ($messageParameters as $key => $value) {
+            $messagesQuery->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
+        }
+        $messagesQuery->bindValue(':page_limit', $limit + 1, PDO::PARAM_INT);
+        $messagesQuery->execute();
+        $messages = $messagesQuery->fetchAll();
+        $hasOlder = count($messages) > $limit;
+        if ($hasOlder) {
+            $messages = array_slice($messages, 0, $limit);
+        }
+        $olderCursor = null;
+        if ($hasOlder && $messages !== []) {
+            $oldest = $messages[array_key_last($messages)];
+            $olderCursor = $this->encodeCursor((string) $oldest['occurred_at'], (string) $oldest['id']);
+        }
+        return [
+            'session' => $session,
+            'messages' => array_reverse($messages),
+            'has_older' => $hasOlder,
+            'older_cursor' => $olderCursor,
+            'is_latest' => $messageCursor === null,
+        ];
+    }
+
+    public function moveToFolder(int $ownerId, string $sessionId, string $folderKey): void
+    {
+        if ($sessionId === '' || strlen($sessionId) > 255 || !in_array($folderKey, self::SYSTEM_FOLDERS, true)) {
+            throw new HttpException(422, 'invalid_inbox_action', 'Choose a valid conversation action.');
+        }
+        $folderQuery = $this->pdo->prepare(
+            'SELECT id FROM folders WHERE owner_user_id = :owner_id AND folder_key = :folder_key AND is_system = 1 LIMIT 1'
+        );
+        $folderQuery->execute([':owner_id' => $ownerId, ':folder_key' => $folderKey]);
+        $folderId = $folderQuery->fetchColumn();
+        if ($folderId === false) {
+            throw new HttpException(409, 'folder_unavailable', 'The selected folder is unavailable for this account.');
+        }
+        $sessionQuery = $this->pdo->prepare(
+            'SELECT 1 FROM sessions_cache WHERE owner_user_id = :owner_id AND session_id = :session_id
+                AND local_deleted_at IS NULL AND remote_deleted_at IS NULL LIMIT 1'
+        );
+        $sessionQuery->execute([':owner_id' => $ownerId, ':session_id' => $sessionId]);
+        if ($sessionQuery->fetchColumn() === false) {
+            throw new HttpException(404, 'session_not_found', 'The conversation could not be found.');
+        }
+        $update = $this->pdo->prepare(
+            'INSERT INTO session_folder (owner_user_id, session_id, folder_id, updated_at)
+             VALUES (:owner_id, :session_id, :folder_id, :updated_at)
+             ON CONFLICT(owner_user_id, session_id) DO UPDATE SET folder_id = excluded.folder_id, updated_at = excluded.updated_at'
+        );
+        $update->execute([
+            ':owner_id' => $ownerId,
+            ':session_id' => $sessionId,
+            ':folder_id' => (int) $folderId,
+            ':updated_at' => gmdate('Y-m-d\\TH:i:s\\Z'),
+        ]);
+    }
+
+    public function setReadStatus(int $ownerId, string $sessionId, bool $unread): void
+    {
+        if ($sessionId === '' || strlen($sessionId) > 255) {
+            throw new HttpException(422, 'invalid_inbox_action', 'Choose a valid conversation.');
+        }
+        $update = $this->pdo->prepare(
+            'UPDATE sessions_cache SET local_read_status = :last_status, updated_at = :updated_at
+             WHERE owner_user_id = :owner_id AND session_id = :session_id
+                AND local_deleted_at IS NULL AND remote_deleted_at IS NULL'
+        );
+        $update->execute([
+            ':last_status' => $unread ? 'unread' : 'read',
+            ':updated_at' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            ':owner_id' => $ownerId,
+            ':session_id' => $sessionId,
+        ]);
+        if ($update->rowCount() === 0) {
+            $exists = $this->pdo->prepare(
+                'SELECT 1 FROM sessions_cache WHERE owner_user_id = :owner_id AND session_id = :session_id
+                    AND local_deleted_at IS NULL AND remote_deleted_at IS NULL LIMIT 1'
+            );
+            $exists->execute([':owner_id' => $ownerId, ':session_id' => $sessionId]);
+            if ($exists->fetchColumn() === false) {
+                throw new HttpException(404, 'session_not_found', 'The conversation could not be found.');
+            }
+        }
+    }
+
+    /** @return array{0: list<string>, 1: array<string, int|string>} */
+    private function sessionConditions(int $ownerId, array $filters): array
+    {
+        $folder = in_array((string) ($filters['folder'] ?? 'inbox'), self::SYSTEM_FOLDERS, true)
+            ? (string) $filters['folder']
+            : 'inbox';
+        $conditions = [
+            's.owner_user_id = :owner_id',
+            's.local_deleted_at IS NULL',
+            's.remote_deleted_at IS NULL',
+        ];
+        $parameters = [':owner_id' => $ownerId];
+        if ($folder === 'inbox') {
+            $conditions[] = "(sf.folder_id IS NULL OR assigned.folder_key = 'inbox')";
+        } else {
+            $conditions[] = 'assigned.folder_key = :folder_key';
+            $parameters[':folder_key'] = $folder;
+        }
+        $status = (string) ($filters['status'] ?? 'all');
+        if ($status === 'unread') {
+            $conditions[] = "LOWER(COALESCE(s.local_read_status, s.last_status)) = 'unread'";
+        } elseif ($status === 'read') {
+            $conditions[] = "LOWER(COALESCE(s.local_read_status, s.last_status)) <> 'unread'";
+        }
+        $type = (string) ($filters['type'] ?? 'all');
+        if (in_array($type, ['sms', 'mms'], true)) {
+            $conditions[] = 'LOWER(s.last_mesg_type) = :message_type';
+            $parameters[':message_type'] = $type;
+        }
+        $search = is_string($filters['q'] ?? null) ? trim((string) $filters['q']) : '';
+        if ($search !== '') {
+            $ftsQuery = $this->ftsQuery($search);
+            if ($ftsQuery === null) {
+                $conditions[] = '0 = 1';
+            } else {
+                $conditions[] = "EXISTS (
+                    SELECT 1 FROM message_search
+                    JOIN messages indexed_message ON indexed_message.id = message_search.rowid
+                    WHERE message_search MATCH :fts_query
+                        AND indexed_message.owner_user_id = s.owner_user_id
+                        AND indexed_message.session_id = s.session_id
+                        AND indexed_message.deleted_at IS NULL
+                )";
+                $parameters[':fts_query'] = $ftsQuery;
+            }
+        }
+        return [$conditions, $parameters];
+    }
+
+    private function ftsQuery(string $query): ?string
+    {
+        $matched = preg_match_all('/[\\p{L}\\p{N}]+/u', $query, $matches);
+        if (!is_int($matched) || $matched === 0) {
+            return null;
+        }
+        $tokens = array_slice(array_values(array_unique($matches[0] ?? [])), 0, self::MAX_SEARCH_TERMS);
+        if ($tokens === []) {
+            return null;
+        }
+        return implode(' AND ', array_map(static fn (string $token): string => '"' . str_replace('"', '""', $token) . '"', $tokens));
+    }
+
+    private function encodeCursor(string $timestamp, string $id): string
+    {
+        $json = json_encode(['timestamp' => $timestamp, 'id' => $id], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
+    }
+
+    /** @return array{timestamp: string, id: string}|null */
+    private function decodeCursor(?string $cursor): ?array
+    {
+        if ($cursor === null || $cursor === '') {
+            return null;
+        }
+        if (strlen($cursor) > 512 || preg_match('/^[A-Za-z0-9_-]+$/D', $cursor) !== 1) {
+            throw new HttpException(400, 'invalid_cursor', 'The inbox page cursor is invalid. Return to the first page and try again.');
+        }
+        $encoded = strtr($cursor, '-_', '+/');
+        $encoded .= str_repeat('=', (4 - strlen($encoded) % 4) % 4);
+        $json = base64_decode($encoded, true);
+        if (!is_string($json)) {
+            throw new HttpException(400, 'invalid_cursor', 'The inbox page cursor is invalid. Return to the first page and try again.');
+        }
+        try {
+            $value = json_decode($json, true, 8, JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            throw new HttpException(400, 'invalid_cursor', 'The inbox page cursor is invalid. Return to the first page and try again.');
+        }
+        if (!is_array($value)
+            || !isset($value['timestamp'], $value['id'])
+            || !is_string($value['timestamp']) || strlen($value['timestamp']) > 64
+            || (!is_string($value['id']) && !is_int($value['id']))
+            || strlen((string) $value['id']) > 255) {
+            throw new HttpException(400, 'invalid_cursor', 'The inbox page cursor is invalid. Return to the first page and try again.');
+        }
+        return ['timestamp' => $value['timestamp'], 'id' => (string) $value['id']];
+    }
+}

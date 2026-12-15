@@ -1,0 +1,292 @@
+<?php
+declare(strict_types=1);
+
+namespace SmsApp\Http\Controllers;
+
+use DateTimeZone;
+use PDO;
+use SmsApp\Database\AuditLog;
+use SmsApp\Http\Request;
+use SmsApp\Http\Response;
+use SmsApp\Http\View;
+use SmsApp\Messaging\MediaStorage;
+use SmsApp\Messaging\OutboundService;
+use SmsApp\Messaging\PhoneNumber;
+use SmsApp\Security\Auth;
+use SmsApp\Security\Csrf;
+use SmsApp\Support\Flash;
+use SmsApp\Support\HttpException;
+use Throwable;
+
+final class OutboundController
+{
+    private readonly MediaStorage $media;
+    private readonly OutboundService $outbound;
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly Auth $auth,
+        private readonly View $view,
+        private readonly string $appName
+    ) {
+        $this->media = new MediaStorage($pdo);
+        $this->outbound = new OutboundService($pdo, $this->media);
+    }
+
+    public function index(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        $ownerId = (int) $user['id'];
+        $preferences = $this->outbound->preferences($ownerId);
+        $sessionId = $this->queryString($request, 'session', 255);
+        $composeContext = $sessionId !== '' ? $this->outbound->composeFromSession($ownerId, $sessionId) : null;
+        $recipientText = '';
+        if (is_array($composeContext)) {
+            $recipientText = implode("\n", $composeContext['recipients']);
+        } else {
+            $recipientText = $this->queryString($request, 'to', 1000);
+            $sessionId = '';
+        }
+
+        return $this->view->page('outbound', [
+            'title' => 'Compose and campaigns',
+            'appName' => $this->appName,
+            'currentUser' => $user,
+            'csrfToken' => (new Csrf())->token(),
+            'flash' => Flash::take(),
+            'senders' => $this->outbound->senderNumbers($ownerId),
+            'preferences' => $preferences,
+            'scheduledMessages' => $this->outbound->scheduledMessages($ownerId),
+            'campaigns' => $this->outbound->campaigns($ownerId),
+            'recentConsents' => $this->outbound->recentConsents($ownerId),
+            'timezones' => DateTimeZone::listIdentifiers(),
+            'prefillSessionId' => $sessionId,
+            'prefillRecipients' => $recipientText,
+        ]);
+    }
+
+    public function queueMessage(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        $ownerId = (int) $user['id'];
+        $mediaRecord = null;
+        try {
+            $upload = $request->uploadedFile('attachment');
+            if ($upload !== null) {
+                $mediaRecord = $this->media->storeUploaded($ownerId, $upload);
+            }
+            $recipients = PhoneNumber::parseList($request->postString('recipients', '', 20_001), 100);
+            $result = $this->outbound->createScheduledMessage(
+                $ownerId,
+                $request->postString('sms_number'),
+                $recipients,
+                $request->postString('body', '', 20_001),
+                is_array($mediaRecord) ? (int) $mediaRecord['id'] : null,
+                $request->postString('session_id') !== '' ? $request->postString('session_id') : null,
+                $request->postString('scheduled_local'),
+                $this->outbound->preferences($ownerId)
+            );
+            $this->audit($request, $user, 'outbound.queued', 'scheduled_message', (int) $result['id'], (string) $result['message_type']);
+            $when = $result['scheduled_at'] <= gmdate('Y-m-d\TH:i:s\Z') ? 'now' : $result['local_time'] . ' ' . $result['timezone'];
+            Flash::put('success', sprintf(
+                '%s queued for %d recipient(s), at %s. Quiet hours and recipient consent are checked again by the worker.',
+                strtoupper((string) $result['message_type']),
+                (int) $result['recipient_count'],
+                $when
+            ));
+        } catch (HttpException $exception) {
+            if (is_array($mediaRecord)) {
+                $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);
+            }
+            Flash::put('error', $exception->getMessage());
+        } catch (Throwable $exception) {
+            if (is_array($mediaRecord)) {
+                $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);
+            }
+            throw $exception;
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function createCampaign(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        $ownerId = (int) $user['id'];
+        $mediaRecord = null;
+        try {
+            $upload = $request->uploadedFile('attachment');
+            if ($upload !== null) {
+                $mediaRecord = $this->media->storeUploaded($ownerId, $upload);
+            }
+            $recipients = PhoneNumber::parseList($request->postString('recipients', '', 20_001), 500);
+            $throttle = filter_var($request->postString('throttle_per_minute'), FILTER_VALIDATE_INT);
+            if ($throttle === false) {
+                throw new HttpException(422, 'invalid_campaign_throttle', 'Choose a per-minute throttle between 1 and 60 messages.');
+            }
+            $result = $this->outbound->createCampaign(
+                $ownerId,
+                $request->postString('name'),
+                $request->postString('sms_number'),
+                $recipients,
+                $request->postString('body', '', 20_001),
+                is_array($mediaRecord) ? (int) $mediaRecord['id'] : null,
+                $request->postString('scheduled_local'),
+                (int) $throttle,
+                $request->postString('confirm_consent') === '1',
+                $this->outbound->preferences($ownerId)
+            );
+            $this->audit($request, $user, 'campaign.created', 'campaign', (int) $result['id'], (string) $result['message_type']);
+            Flash::put('success', sprintf(
+                'Campaign queued for %d consented recipient(s), starting %s %s. Per-recipient opt-out and consent checks run again before each send.',
+                (int) $result['recipient_count'],
+                $result['local_time'],
+                $result['timezone']
+            ));
+        } catch (HttpException $exception) {
+            if (is_array($mediaRecord)) {
+                $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);
+            }
+            Flash::put('error', $exception->getMessage());
+        } catch (Throwable $exception) {
+            if (is_array($mediaRecord)) {
+                $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);
+            }
+            throw $exception;
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function recordConsent(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        try {
+            $this->outbound->recordConsent(
+                (int) $user['id'],
+                $request->postString('sms_number'),
+                $request->postString('remote_number'),
+                $request->postString('consent_status'),
+                $request->postString('source'),
+                $request->postString('consent_text'),
+                $request->remoteAddress
+            );
+            $this->audit($request, $user, 'consent.recorded', 'consent', null, $request->postString('consent_status'));
+            Flash::put('success', 'The recipient consent preference was recorded. Opt-out records block queued and future sends unless valid later opt-in evidence is recorded.');
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function savePreferences(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        try {
+            $this->outbound->savePreferences(
+                (int) $user['id'],
+                $request->postString('quiet_hours_enabled') === '1',
+                $request->postString('quiet_hours_start'),
+                $request->postString('quiet_hours_end'),
+                $request->postString('timezone')
+            );
+            $this->audit($request, $user, 'messaging.preferences_updated', 'messaging_preferences', null, 'quiet_hours');
+            Flash::put('success', 'Quiet-hours preferences saved. Already queued messages will be deferred if they are due during quiet hours.');
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function controlScheduled(Request $request, array $params): Response
+    {
+        $user = $this->auth->requireUser();
+        $id = $this->localId($params);
+        try {
+            if ($id === null) {
+                throw new HttpException(404, 'scheduled_message_not_found', 'That queued message could not be found.');
+            }
+            $action = $request->postString('action');
+            $this->outbound->controlScheduledMessage(
+                (int) $user['id'],
+                $id,
+                $action,
+                $request->postString('confirm_not_delivered') === '1'
+            );
+            $this->audit($request, $user, 'outbound.' . $action, 'scheduled_message', $id, null);
+            Flash::put('success', $action === 'cancel'
+                ? 'The queued message was cancelled.'
+                : 'The explicitly confirmed uncertain message was returned to the queue.');
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function controlCampaign(Request $request, array $params): Response
+    {
+        $user = $this->auth->requireUser();
+        $id = $this->localId($params);
+        try {
+            if ($id === null) {
+                throw new HttpException(404, 'campaign_not_found', 'That campaign could not be found.');
+            }
+            $action = $request->postString('action');
+            $this->outbound->controlCampaign(
+                (int) $user['id'],
+                $id,
+                $action,
+                $request->postString('confirm_not_delivered') === '1'
+            );
+            $this->audit($request, $user, 'campaign.' . $action, 'campaign', $id, null);
+            Flash::put('success', match ($action) {
+                'pause' => 'Campaign sending was paused.',
+                'resume' => 'Campaign sending was resumed.',
+                'cancel' => 'The campaign and its unsent recipients were cancelled.',
+                default => 'The explicitly confirmed uncertain campaign recipients were returned to the queue.',
+            });
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect('/app/outbound');
+    }
+
+    public function mediaPreview(array $params): Response
+    {
+        $user = $this->auth->requireUser();
+        $id = $this->localId($params);
+        $image = $id !== null ? $this->media->preview((int) $user['id'], $id) : null;
+        if ($image === null) {
+            throw new HttpException(404, 'media_not_found', 'That image preview could not be found.');
+        }
+        return new Response(200, $image['bytes'], [
+            'Content-Type' => $image['mime_type'],
+            'Content-Length' => (string) strlen($image['bytes']),
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
+    private function audit(Request $request, array $user, string $action, string $entity, ?int $id, ?string $field): void
+    {
+        (new AuditLog($this->pdo))->record(
+            (int) $user['id'],
+            $action,
+            $entity,
+            $id !== null ? (string) $id : null,
+            $field,
+            $request->remoteAddress,
+            $request->userAgent
+        );
+    }
+
+    private function localId(array $params): ?int
+    {
+        $id = filter_var($params['id'] ?? null, FILTER_VALIDATE_INT);
+        return $id !== false && $id > 0 ? (int) $id : null;
+    }
+
+    private function queryString(Request $request, string $key, int $maximum): string
+    {
+        $value = $request->query[$key] ?? '';
+        return is_string($value) && strlen($value) <= $maximum ? $value : '';
+    }
+}

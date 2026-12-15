@@ -1,0 +1,611 @@
+<?php
+declare(strict_types=1);
+
+namespace SmsApp\Messaging;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use SmsApp\NetSapiens\MessagingProviderInterface;
+use SmsApp\NetSapiens\NetSapiensException;
+use Throwable;
+
+final class OutboundWorker
+{
+    private readonly OutboundService $outbound;
+    private readonly QuietHours $quietHours;
+
+    public function __construct(
+        private readonly PDO $pdo,
+        private readonly MessagingProviderInterface $provider,
+        private readonly MediaStorage $media,
+        ?QuietHours $quietHours = null
+    ) {
+        $this->quietHours = $quietHours ?? new QuietHours();
+        $this->outbound = new OutboundService($pdo, $media, $this->quietHours);
+    }
+
+    /** @return array{scheduled: int, campaign_recipients: int, sent: int, retried: int, deferred: int, failed: int, uncertain: int} */
+    public function run(int $maximum = 50, ?DateTimeImmutable $now = null): array
+    {
+        $maximum = max(1, min(250, $maximum));
+        $now ??= new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $now = $now->setTimezone(new DateTimeZone('UTC'));
+        $nowSql = $now->format('Y-m-d\TH:i:s\Z');
+        $this->expireStaleClaims($now);
+        $result = [
+            'scheduled' => 0,
+            'campaign_recipients' => 0,
+            'sent' => 0,
+            'retried' => 0,
+            'deferred' => 0,
+            'failed' => 0,
+            'uncertain' => 0,
+        ];
+
+        for ($processed = 0; $processed < $maximum; $processed++) {
+            $job = $this->claimScheduled($nowSql);
+            if ($job !== null) {
+                $outcome = $this->sendScheduled($job, $now);
+                $result['scheduled']++;
+                $this->countOutcome($result, $outcome);
+                continue;
+            }
+            $campaign = $this->claimCampaignRecipient($nowSql);
+            if ($campaign !== null) {
+                $outcome = $this->sendCampaignRecipient($campaign, $now);
+                $result['campaign_recipients']++;
+                $this->countOutcome($result, $outcome);
+                continue;
+            }
+            break;
+        }
+        return $result;
+    }
+
+    private function claimScheduled(string $now): ?array
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $select = $this->pdo->prepare(
+                'SELECT * FROM scheduled_messages WHERE status = \'queued\' AND scheduled_at <= :now
+                 ORDER BY scheduled_at, id LIMIT 1'
+            );
+            $select->execute([':now' => $now]);
+            $row = $select->fetch();
+            if (!is_array($row)) {
+                $this->pdo->commit();
+                return null;
+            }
+            $token = bin2hex(random_bytes(24));
+            $update = $this->pdo->prepare(
+                'UPDATE scheduled_messages SET status = \'claimed\', attempts = attempts + 1,
+                    claimed_at = :claimed_at, claim_token = :claim_token, updated_at = :updated_at
+                 WHERE id = :id AND status = \'queued\''
+            );
+            $update->execute([
+                ':claimed_at' => $now,
+                ':claim_token' => $token,
+                ':updated_at' => $now,
+                ':id' => (int) $row['id'],
+            ]);
+            if ($update->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return null;
+            }
+            $this->pdo->commit();
+            $row['attempts'] = (int) $row['attempts'] + 1;
+            $row['claim_token'] = $token;
+            return $row;
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    private function claimCampaignRecipient(string $now): ?array
+    {
+        $this->pdo->beginTransaction();
+        try {
+            $select = $this->pdo->prepare(
+                'SELECT c.id AS campaign_id, c.owner_user_id, c.name AS campaign_name, c.sms_number, c.body,
+                        c.attachment_ids_json, c.status AS campaign_status, c.consent_confirmed_at,
+                        c.scheduled_at AS campaign_scheduled_at, c.timezone, c.throttle_per_minute,
+                        r.id AS recipient_id, r.recipient_number, r.attempts AS recipient_attempts,
+                        r.max_attempts, r.idempotency_key
+                 FROM campaigns c
+                 JOIN campaign_recipients r ON r.campaign_id = c.id
+                 WHERE c.status IN (\'queued\', \'running\') AND c.claim_token IS NULL
+                    AND c.consent_confirmed_at IS NOT NULL
+                    AND c.scheduled_at <= :now AND COALESCE(c.next_send_at, c.scheduled_at) <= :now
+                    AND r.status = \'queued\' AND COALESCE(r.next_attempt_at, c.scheduled_at) <= :now
+                 ORDER BY COALESCE(c.next_send_at, c.scheduled_at), c.id, r.id LIMIT 1'
+            );
+            $select->execute([':now' => $now]);
+            $row = $select->fetch();
+            if (!is_array($row)) {
+                $this->pdo->commit();
+                return null;
+            }
+            $token = bin2hex(random_bytes(24));
+            $claimCampaign = $this->pdo->prepare(
+                'UPDATE campaigns SET status = CASE WHEN status = \'queued\' THEN \'running\' ELSE status END,
+                    claim_token = :token, updated_at = :now
+                 WHERE id = :id AND status IN (\'queued\', \'running\') AND claim_token IS NULL'
+            );
+            $claimCampaign->execute([':token' => $token, ':now' => $now, ':id' => (int) $row['campaign_id']]);
+            if ($claimCampaign->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return null;
+            }
+            $claimRecipient = $this->pdo->prepare(
+                'UPDATE campaign_recipients SET status = \'sending\', attempts = attempts + 1,
+                    claimed_at = :now, claim_token = :token, updated_at = :now
+                 WHERE id = :id AND status = \'queued\''
+            );
+            $claimRecipient->execute([':now' => $now, ':token' => $token, ':id' => (int) $row['recipient_id']]);
+            if ($claimRecipient->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return null;
+            }
+            $this->pdo->commit();
+            $row['claim_token'] = $token;
+            $row['recipient_attempts'] = (int) $row['recipient_attempts'] + 1;
+            return $row;
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    private function sendScheduled(array $job, DateTimeImmutable $now): string
+    {
+        $ownerId = (int) $job['owner_user_id'];
+        $recipients = $this->decodeRecipients((string) $job['recipients_json']);
+        if ($recipients === []) {
+            $this->finishScheduled($job, 'failed', 'invalid_recipients', null, $now);
+            return 'failed';
+        }
+        $lateSeconds = max(0, (int) $job['max_lateness_seconds']);
+        try {
+            $scheduledAt = new DateTimeImmutable((string) $job['scheduled_at'], new DateTimeZone('UTC'));
+        } catch (Throwable) {
+            $this->finishScheduled($job, 'failed', 'invalid_schedule_time', null, $now);
+            return 'failed';
+        }
+        if ($scheduledAt < $now->modify('-' . $lateSeconds . ' seconds')) {
+            $this->finishScheduled($job, 'failed', 'message_too_late', null, $now);
+            return 'failed';
+        }
+
+        try {
+            $sender = $this->senderForOwner($ownerId, (string) $job['sms_number']);
+            $eligibility = $this->eligibility($ownerId, (string) $job['sms_number'], $recipients);
+            if ($eligibility !== 'eligible') {
+                $this->finishScheduled($job, 'failed', $eligibility, null, $now);
+                return 'failed';
+            }
+            $preferences = $this->outbound->preferences($ownerId);
+            $allowed = $this->quietHours->nextAllowedAt($now, $preferences);
+            if ($allowed > $now) {
+                $this->deferScheduled($job, $allowed, $now);
+                return 'deferred';
+            }
+            $payload = $this->messagePayload($ownerId, $job, $recipients);
+        } catch (Throwable) {
+            $this->finishScheduled($job, 'failed', 'message_preflight_failed', null, $now);
+            return 'failed';
+        }
+
+        try {
+            $this->provider->sendMessage(
+                (string) $sender['ns_domain'],
+                (string) $sender['owner_ns_user'],
+                is_string($job['session_id'] ?? null) && $job['session_id'] !== '' ? (string) $job['session_id'] : null,
+                $payload
+            );
+            $this->finishScheduled($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now);
+            return 'sent';
+        } catch (NetSapiensException $exception) {
+            return $this->handleScheduledProviderFailure($job, $exception, $now);
+        } catch (Throwable) {
+            $this->finishScheduled($job, 'failed', 'delivery_uncertain', null, $now);
+            return 'uncertain';
+        }
+    }
+
+    private function sendCampaignRecipient(array $job, DateTimeImmutable $now): string
+    {
+        $ownerId = (int) $job['owner_user_id'];
+        $recipient = (string) $job['recipient_number'];
+        $smsNumber = (string) $job['sms_number'];
+        $campaignId = (int) $job['campaign_id'];
+        $token = (string) $job['claim_token'];
+        $recipientId = (int) $job['recipient_id'];
+
+        try {
+            $sender = $this->senderForOwner($ownerId, $smsNumber);
+            $eligibility = $this->eligibility($ownerId, $smsNumber, [$recipient]);
+            if ($eligibility !== 'eligible') {
+                $status = $eligibility === 'recipient_opted_out' ? 'opted_out' : 'invalid';
+                $this->finishCampaignRecipient($job, $status, $eligibility, null, $now, false);
+                return 'failed';
+            }
+            $preferences = $this->outbound->preferences($ownerId);
+            $allowed = $this->quietHours->nextAllowedAt($now, $preferences);
+            if ($allowed > $now) {
+                $this->deferCampaignRecipient($job, $allowed, $now);
+                return 'deferred';
+            }
+            $attachments = $this->decodeAttachments((string) $job['attachment_ids_json']);
+            if (count($attachments) > 1) {
+                $this->finishCampaignRecipient($job, 'failed', 'invalid_attachment', null, $now, false);
+                return 'failed';
+            }
+            $payload = [
+                'type' => $attachments === [] ? 'sms' : 'mms',
+                'message' => (string) $job['body'],
+                'destination' => $recipient,
+                'from-number' => $smsNumber,
+            ];
+            if ($attachments !== []) {
+                $attachment = $this->media->attachmentForSend($ownerId, $attachments[0]);
+                if ($attachment === null) {
+                    $this->finishCampaignRecipient($job, 'failed', 'invalid_attachment', null, $now, false);
+                    return 'failed';
+                }
+                $payload['data'] = base64_encode($attachment['bytes']);
+                $payload['mime-type'] = $attachment['mime_type'];
+                $payload['size'] = strlen($attachment['bytes']);
+            }
+        } catch (Throwable) {
+            $this->finishCampaignRecipient($job, 'failed', 'message_preflight_failed', null, $now, false);
+            return 'failed';
+        }
+
+        try {
+            $this->provider->sendMessage((string) $sender['ns_domain'], (string) $sender['owner_ns_user'], null, $payload);
+            $this->finishCampaignRecipient($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, false);
+            return 'sent';
+        } catch (NetSapiensException $exception) {
+            return $this->handleCampaignProviderFailure($job, $exception, $now);
+        } catch (Throwable) {
+            $this->finishCampaignRecipient($job, 'failed', 'delivery_uncertain', null, $now, true);
+            return 'uncertain';
+        }
+    }
+
+    private function messagePayload(int $ownerId, array $job, array $recipients): array
+    {
+        $attachments = $this->decodeAttachments((string) $job['attachment_ids_json']);
+        if (count($attachments) > 1) {
+            throw new \RuntimeException('Multiple image attachments are unsupported.');
+        }
+        $payload = [
+            'type' => (string) $job['message_type'],
+            'message' => (string) $job['body'],
+            'destination' => count($recipients) === 1 ? $recipients[0] : $recipients,
+            'from-number' => (string) $job['sms_number'],
+        ];
+        if ($attachments !== []) {
+            $attachment = $this->media->attachmentForSend($ownerId, $attachments[0]);
+            if ($attachment === null) {
+                throw new \RuntimeException('The private image attachment is unavailable.');
+            }
+            $payload['data'] = base64_encode($attachment['bytes']);
+            $payload['mime-type'] = $attachment['mime_type'];
+            $payload['size'] = strlen($attachment['bytes']);
+        }
+        return $payload;
+    }
+
+    private function handleScheduledProviderFailure(array $job, NetSapiensException $exception, DateTimeImmutable $now): string
+    {
+        $attempts = (int) $job['attempts'];
+        $maximum = max(1, (int) $job['max_attempts']);
+        if ($exception->httpStatus === 429) {
+            if ($attempts < $maximum) {
+                $retryAt = $now->modify('+' . $this->retryDelay($attempts) . ' seconds');
+                $this->finishScheduled($job, 'queued', 'rate_limited', null, $now, $retryAt);
+                return 'retried';
+            }
+            $this->finishScheduled($job, 'failed', 'rate_limited', null, $now);
+            return 'failed';
+        }
+        if ($exception->httpStatus !== null && $exception->httpStatus >= 400 && $exception->httpStatus < 500) {
+            $this->finishScheduled($job, 'failed', 'provider_rejected', null, $now);
+            return 'failed';
+        }
+        $this->finishScheduled($job, 'failed', 'delivery_uncertain', null, $now);
+        return 'uncertain';
+    }
+
+    private function handleCampaignProviderFailure(array $job, NetSapiensException $exception, DateTimeImmutable $now): string
+    {
+        $attempts = (int) $job['recipient_attempts'];
+        $maximum = max(1, (int) $job['max_attempts']);
+        if ($exception->httpStatus === 429) {
+            if ($attempts < $maximum) {
+                $retryAt = $now->modify('+' . $this->retryDelay($attempts) . ' seconds');
+                $this->finishCampaignRecipient($job, 'queued', 'rate_limited', null, $now, false, $retryAt);
+                return 'retried';
+            }
+            $this->finishCampaignRecipient($job, 'failed', 'rate_limited', null, $now, false);
+            return 'failed';
+        }
+        if ($exception->httpStatus !== null && $exception->httpStatus >= 400 && $exception->httpStatus < 500) {
+            $this->finishCampaignRecipient($job, 'failed', 'provider_rejected', null, $now, false);
+            return 'failed';
+        }
+        $this->finishCampaignRecipient($job, 'failed', 'delivery_uncertain', null, $now, true);
+        return 'uncertain';
+    }
+
+    private function finishScheduled(
+        array $job,
+        string $status,
+        ?string $error,
+        ?string $sentAt,
+        DateTimeImmutable $now,
+        ?DateTimeImmutable $retryAt = null
+    ): void {
+        $schedule = $status === 'queued' && $retryAt !== null ? $retryAt->format('Y-m-d\TH:i:s\Z') : (string) $job['scheduled_at'];
+        $statement = $this->pdo->prepare(
+            'UPDATE scheduled_messages SET status = :status, scheduled_at = :scheduled_at, sent_at = :sent_at,
+                last_error_code = :error, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
+             WHERE id = :id AND status = \'claimed\' AND claim_token = :claim_token'
+        );
+        $statement->execute([
+            ':status' => $status,
+            ':scheduled_at' => $schedule,
+            ':sent_at' => $sentAt,
+            ':error' => $error,
+            ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+            ':id' => (int) $job['id'],
+            ':claim_token' => (string) $job['claim_token'],
+        ]);
+    }
+
+    private function deferScheduled(array $job, DateTimeImmutable $allowed, DateTimeImmutable $now): void
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE scheduled_messages SET status = \'queued\', scheduled_at = :scheduled_at,
+                attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                last_error_code = NULL, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
+             WHERE id = :id AND status = \'claimed\' AND claim_token = :claim_token'
+        );
+        $statement->execute([
+            ':scheduled_at' => $allowed->format('Y-m-d\TH:i:s\Z'),
+            ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+            ':id' => (int) $job['id'],
+            ':claim_token' => (string) $job['claim_token'],
+        ]);
+    }
+
+    private function finishCampaignRecipient(
+        array $job,
+        string $recipientStatus,
+        ?string $error,
+        ?string $sentAt,
+        DateTimeImmutable $now,
+        bool $pauseCampaign,
+        ?DateTimeImmutable $retryAt = null
+    ): void {
+        $nowSql = $now->format('Y-m-d\TH:i:s\Z');
+        $this->pdo->beginTransaction();
+        try {
+            $recipient = $this->pdo->prepare(
+                'UPDATE campaign_recipients SET status = :status, sent_at = :sent_at, last_error_code = :error,
+                    next_attempt_at = :next_attempt_at, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
+                 WHERE id = :id AND status = \'sending\' AND claim_token = :claim_token'
+            );
+            $recipient->execute([
+                ':status' => $recipientStatus,
+                ':sent_at' => $sentAt,
+                ':error' => $error,
+                ':next_attempt_at' => $retryAt?->format('Y-m-d\TH:i:s\Z'),
+                ':updated_at' => $nowSql,
+                ':id' => (int) $job['recipient_id'],
+                ':claim_token' => (string) $job['claim_token'],
+            ]);
+            if ($recipient->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return;
+            }
+            $campaignId = (int) $job['campaign_id'];
+            $campaignQuery = $this->pdo->prepare('SELECT status, throttle_per_minute FROM campaigns WHERE id = :id LIMIT 1');
+            $campaignQuery->execute([':id' => $campaignId]);
+            $campaign = $campaignQuery->fetch();
+            if (!is_array($campaign)) {
+                $this->pdo->commit();
+                return;
+            }
+            $remaining = $this->pdo->prepare(
+                'SELECT COUNT(*) FROM campaign_recipients WHERE campaign_id = :id AND status IN (\'queued\', \'sending\')'
+            );
+            $remaining->execute([':id' => $campaignId]);
+            $hasPending = (int) $remaining->fetchColumn() > 0;
+            $currentStatus = (string) $campaign['status'];
+            if ($pauseCampaign && !in_array($currentStatus, ['paused', 'cancelled'], true)) {
+                $newStatus = 'paused';
+                $nextSend = null;
+            } elseif (in_array($currentStatus, ['paused', 'cancelled'], true)) {
+                $newStatus = $currentStatus;
+                $nextSend = null;
+            } elseif (!$hasPending) {
+                $newStatus = 'completed';
+                $nextSend = null;
+            } else {
+                $newStatus = 'running';
+                if ($retryAt !== null) {
+                    $nextSend = $retryAt->format('Y-m-d\TH:i:s\Z');
+                } else {
+                    $interval = max(1, (int) ceil(60 / max(1, min(60, (int) $campaign['throttle_per_minute']))));
+                    $nextSend = $now->modify('+' . $interval . ' seconds')->format('Y-m-d\TH:i:s\Z');
+                }
+            }
+            $update = $this->pdo->prepare(
+                'UPDATE campaigns SET status = :status, next_send_at = :next_send_at,
+                    claim_token = NULL, updated_at = :updated_at WHERE id = :id AND claim_token = :claim_token'
+            );
+            $update->execute([
+                ':status' => $newStatus,
+                ':next_send_at' => $nextSend,
+                ':updated_at' => $nowSql,
+                ':id' => $campaignId,
+                ':claim_token' => (string) $job['claim_token'],
+            ]);
+            $this->pdo->commit();
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    private function deferCampaignRecipient(array $job, DateTimeImmutable $allowed, DateTimeImmutable $now): void
+    {
+        $nowSql = $now->format('Y-m-d\TH:i:s\Z');
+        $this->pdo->beginTransaction();
+        try {
+            $recipient = $this->pdo->prepare(
+                'UPDATE campaign_recipients SET status = \'queued\', attempts = CASE WHEN attempts > 0 THEN attempts - 1 ELSE 0 END,
+                    next_attempt_at = :next_at, last_error_code = NULL, claimed_at = NULL, claim_token = NULL, updated_at = :now
+                 WHERE id = :id AND status = \'sending\' AND claim_token = :claim_token'
+            );
+            $recipient->execute([
+                ':next_at' => $allowed->format('Y-m-d\TH:i:s\Z'),
+                ':now' => $nowSql,
+                ':id' => (int) $job['recipient_id'],
+                ':claim_token' => (string) $job['claim_token'],
+            ]);
+            if ($recipient->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return;
+            }
+            $campaign = $this->pdo->prepare(
+                'UPDATE campaigns SET status = CASE WHEN status IN (\'paused\', \'cancelled\') THEN status ELSE \'running\' END,
+                    next_send_at = CASE WHEN status IN (\'paused\', \'cancelled\') THEN next_send_at ELSE :next_at END,
+                    claim_token = NULL, updated_at = :now WHERE id = :id AND claim_token = :claim_token'
+            );
+            $campaign->execute([
+                ':next_at' => $allowed->format('Y-m-d\TH:i:s\Z'),
+                ':now' => $nowSql,
+                ':id' => (int) $job['campaign_id'],
+                ':claim_token' => (string) $job['claim_token'],
+            ]);
+            $this->pdo->commit();
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
+    private function expireStaleClaims(DateTimeImmutable $now): void
+    {
+        $cutoff = $now->modify('-10 minutes')->format('Y-m-d\TH:i:s\Z');
+        $nowSql = $now->format('Y-m-d\TH:i:s\Z');
+        $scheduled = $this->pdo->prepare(
+            'UPDATE scheduled_messages SET status = \'failed\', last_error_code = \'delivery_uncertain\',
+                claim_token = NULL, updated_at = :now
+             WHERE status = \'claimed\' AND claimed_at < :cutoff'
+        );
+        $scheduled->execute([':now' => $nowSql, ':cutoff' => $cutoff]);
+        $campaignIds = $this->pdo->prepare(
+            'SELECT DISTINCT campaign_id FROM campaign_recipients WHERE status = \'sending\' AND claimed_at < :cutoff'
+        );
+        $campaignIds->execute([':cutoff' => $cutoff]);
+        $ids = array_map('intval', $campaignIds->fetchAll(PDO::FETCH_COLUMN));
+        if ($ids === []) {
+            return;
+        }
+        $recipients = $this->pdo->prepare(
+            'UPDATE campaign_recipients SET status = \'failed\', last_error_code = \'delivery_uncertain\',
+                claim_token = NULL, updated_at = :now WHERE status = \'sending\' AND claimed_at < :cutoff'
+        );
+        $recipients->execute([':now' => $nowSql, ':cutoff' => $cutoff]);
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $pause = $this->pdo->prepare(
+            'UPDATE campaigns SET status = CASE WHEN status IN (\'cancelled\') THEN status ELSE \'paused\' END,
+                claim_token = NULL, next_send_at = NULL, updated_at = ? WHERE id IN (' . $placeholders . ')'
+        );
+        $pause->execute(array_merge([$nowSql], $ids));
+    }
+
+    private function senderForOwner(int $ownerId, string $smsNumber): array
+    {
+        foreach ($this->outbound->senderNumbers($ownerId) as $sender) {
+            if ((string) $sender['ns_number'] === $smsNumber) {
+                return $sender;
+            }
+        }
+        throw new \RuntimeException('The sender number is not currently assigned to the provider identity.');
+    }
+
+    /** @param list<string> $recipients */
+    private function eligibility(int $ownerId, string $smsNumber, array $recipients): string
+    {
+        foreach ($recipients as $recipient) {
+            $state = $this->outbound->consentState($ownerId, $smsNumber, $recipient);
+            if ($state['opted_in']) {
+                continue;
+            }
+            return in_array($state['status'], ['opted_out', 'revoked'], true) ? 'recipient_opted_out' : 'consent_required';
+        }
+        return 'eligible';
+    }
+
+    /** @return list<string> */
+    private function decodeRecipients(string $json): array
+    {
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded) || !array_is_list($decoded)) {
+            return [];
+        }
+        $valid = [];
+        foreach ($decoded as $number) {
+            if (!is_string($number) || preg_match('/^\d{7,15}$/D', $number) !== 1) {
+                return [];
+            }
+            $valid[] = $number;
+        }
+        return $valid;
+    }
+
+    /** @return list<int> */
+    private function decodeAttachments(string $json): array
+    {
+        $decoded = json_decode($json, true);
+        if (!is_array($decoded) || !array_is_list($decoded)) {
+            return [];
+        }
+        $ids = [];
+        foreach ($decoded as $id) {
+            $valid = filter_var($id, FILTER_VALIDATE_INT);
+            if ($valid === false || $valid < 1) {
+                return [];
+            }
+            $ids[] = (int) $valid;
+        }
+        return $ids;
+    }
+
+    private function retryDelay(int $attempt): int
+    {
+        return min(900, 30 * (2 ** max(0, min(5, $attempt - 1))));
+    }
+
+    private function countOutcome(array &$result, string $outcome): void
+    {
+        if (isset($result[$outcome])) {
+            $result[$outcome]++;
+        }
+    }
+}

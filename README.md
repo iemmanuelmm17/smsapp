@@ -1,1 +1,129 @@
-# smsapp
+# SMSApp — Phases 1–4
+
+A plain-PHP, XAMPP-oriented SMS/MMS application using SQLite (PDO) and a provider boundary for NetSapiens. Phases 1–3 cover secure setup, scoped provider synchronization, and a keyset-paginated inbox. Phase 4 adds consent-gated outbound SMS/MMS/group messaging, scheduling, quiet hours, campaigns, private image processing, and a Windows CLI worker; its implementation is still awaiting native XAMPP and staging acceptance validation.
+
+The UI/server target PHP 8.5. No PHP framework or Composer packages are used. NetSapiens writes were checked against v44.4 references before implementation. See [Phase 1 details](docs/PHASE-1.md), [Phase 2 details](docs/PHASE-2.md), [Phase 3 details](docs/PHASE-3.md), and [Phase 4 behavior and worker instructions](docs/PHASE-4.md).
+
+## Phase 1 includes
+
+- First-run installer that creates the initial `super_admin`, Argon2id password hash, private SQLite database, encrypted settings store, system folders, and installer lock.
+- Login/logout, idle timeout, strict/HttpOnly/SameSite cookies, session ID regeneration, CSRF validation on every browser POST, login throttling, server-side roles, user creation/disable/password reset, and NetSapiens user/domain links.
+- SQLite WAL, foreign keys, busy timeout, prepared queries, indexes, full initial schema, and FTS5 message/contact indexes.
+- libsodium `secretbox` encryption for settings and cached OAuth service tokens. The encryption key is generated on first install and stays in private `config/master.key`, which is not exposed by the public-only Apache mapping.
+- NetSapiens provider interface and typed client. It supports API-key bearer auth; OAuth password and refresh-token grants; API version testing; API-key verification; bounded timeout, retry/backoff, 429 handling, OAuth refresh after 401, TLS verification, encrypted token caching, and SQLite-backed request pacing.
+- Safe generic error pages and reference IDs, response security headers, private logs, public-only Apache routing rules, and XAMPP hardening examples.
+- No app secrets, database, logs, media, or runtime token data are committed.
+
+## Phase 2 includes
+
+- NetSapiens v2 event-subscription list/create/read/update/delete operations and user/domain-scoped `message` and `messagesession` subscriptions.
+- HTTPS callback URLs built from the configured canonical app URL. Each subscription uses a random 256-bit path secret, an encrypted stored callback, a hashed lookup key, and the provider `X-Correlation-ID` subscription check.
+- JSON-array webhook ingestion with body/event limits, encrypted event queue storage, idempotent event handling, message ID uniqueness, message status refresh, inbound SMS/MMS metadata, session read/unread changes, and remote session deletion tracking.
+- Per-user session/message cache synchronization and a manual reconciliation that pulls up to 25 recent sessions and 100 messages per session to repair missed events; browse the cache in the Phase 3 Inbox.
+- Existing browser POSTs remain CSRF-protected; only the explicit machine webhook route bypasses CSRF. Existing installations apply pending SQL migrations from the installed application before serving routes.
+
+## Phase 3 includes
+
+- Authenticated `/app/inbox` with stable keyset pagination, one latest cached message row per session, and folder, FTS text/number, read-state, and SMS/MMS filters.
+- Per-user Inbox, Spam, and Deleted mappings. Delete/spam/restore actions move the mapping without erasing local message history or issuing provider deletion.
+- Chronological cached thread history with older-message keyset pages; all messages already in the cache are browsable rather than capped by the old 100-message view.
+- Explicit local read/unread overrides, provider status refresh from events/reconciliation, `j`/`k`, arrow-key and `/` shortcuts, and responsive inbox/thread layouts.
+- Additive migration `005_phase3_inbox.sql` stores local read-state overrides separately from the provider's `last_status`; inbox/folder/search/thread behavior still builds on existing tables. The v44.4 API reference does not document a remote read/unread write endpoint; see [Phase 3 notes](docs/PHASE-3.md).
+
+## Phase 4 includes
+
+- Authenticated SMS/MMS/group compose and Inbox reply links, with Super Admin-managed sender assignments scoped to the linked NetSapiens identity.
+- Explicit consent evidence per sender/recipient, campaign permission confirmation, per-recipient opt-out checks at enqueue and immediately before send, and all-or-nothing eligibility for group sends.
+- Local-time scheduling, overnight quiet-hour deferral, per-recipient campaign throttle, safe 429 retry/backoff, and campaign pause/resume/cancel controls.
+- Client preview/downscaling and server image validation/re-encoding to private JPEG storage; image upload requires PHP GD.
+- `cli/worker.php` and `scripts/run-outbound-worker.bat` for bounded Task Scheduler cycles. Provider POSTs are never automatically replayed after an ambiguous response; because the documented API has no idempotency key, `delivery_uncertain` needs human verification before retry. `sent` means provider accepted, not carrier delivered.
+- See [Phase 4 notes](docs/PHASE-4.md) for provider references, delivery semantics, Windows Task Scheduler setup, and manual test steps.
+
+## Folder tree and purposes
+
+```text
+app/
+  Application.php                    Front controller route registration and safe error mapping
+  bootstrap.php                      Small autoloader, runtime directory and session startup
+  Config/                             Encrypted settings repository and validation
+  Database/                           PDO connection, migration runner, seed, audit, token cache, rate limiter
+  Http/                               Request, response, router, view, and controllers
+  Messaging/                           Inbox, sync, consent, quiet hours, private media, outbound queue, and worker
+  NetSapiens/                         Provider interface, API adapter, DTOs, HTTP transport and exceptions
+  Security/                            Argon2id, CSRF, session, login throttle, auth and installer services
+  Support/                             Paths, libsodium wrapper, private logger, flash and HTML helpers
+  views/                               Escaped server-rendered pages
+public/
+  index.php                           Single web front controller
+  error.php                           Apache error document with private reference logging
+  .htaccess                           Deny rules, front-controller rewrites, and response security headers
+  assets/css/app.css                  Responsive accessible light/dark styling
+  assets/js/app.js                    Theme toggle, inbox shortcuts, provider checks, image previews/compression
+app/views/
+  installer.php, login.php            First-run and sign-in pages
+  admin-config.php, admin-users.php   Super Admin configuration and account management
+  inbox.php                            Folders, filters, keyset-paged list, cached thread, reply action
+  outbound.php                         Compose, consent evidence, quiet hours, outbox, campaigns
+  messages.php                         Subscription controls and synchronization status
+  home.php, error.php, layout.php     Account overview, safe error page and shared layout
+config/                               Runtime-only master.key, settings.enc and install.lock (not committed)
+data/                                 Runtime-only app.sqlite plus SQLite WAL files (not committed)
+logs/                                 Runtime-only private application/PHP/Apache logs
+storage/                              Private original/compressed/preview media and backups
+cli/                                  CLI-only bounded outbound worker (not web-routable)
+scripts/run-outbound-worker.bat       Windows Task Scheduler launcher for XAMPP PHP
+database/migrations/                  Ordered, tracked SQLite schema migrations
+database/seed/                        Seed behavior documentation; seeder creates user system folders
+tests/                                Dependency-free test harness and fake API transport
+apache/                               XAMPP vhost, subdirectory Alias, and hardening snippets
+php.ini.example                       PHP hardening settings to merge into XAMPP's php.ini
+```
+
+Phases 2–4 consume session/message, webhook, inbox, consent, outbound-queue, campaign, and media tables from the planned schema. Automatic STOP/START handling, auto-replies, contacts, notifications, downloads, dashboards, and reports remain later work. See the [complete file index](docs/FILE-INDEX.md) for per-file purposes.
+
+## XAMPP setup (Windows)
+
+This deployment keeps the project at `D:/www/smsapp` and mounts only `public/` at the existing `/smsapp/` URL. It does not require changing the other sites' document root or adding a hosts-file entry.
+
+1. Place the complete repository at `D:/www/smsapp` (so `D:/www/smsapp/public` exists). In the existing Apache virtual host that serves the other sites, add [`apache/xampp-subdirectory.conf`](apache/xampp-subdirectory.conf). It maps `/smsapp/` to `D:/www/smsapp/public/`, sets the app's URL base path, and leaves the existing `DocumentRoot` unchanged. Do not add aliases for `app`, `config`, `data`, `database`, `logs`, or `storage`. If `/smsapp/` is already mapped to the project directory, the tracked root `.htaccess` also forwards requests through `public/` and blocks direct project-file access; the explicit public-only Alias is preferred.
+2. Enable Apache's `mod_alias`, `mod_rewrite`, and `mod_headers` (and `mod_env` for the explicit base-path setting). Ensure `AllowOverride All` is effective for `D:/www/smsapp/public`. Enable PDO SQLite, Sodium, cURL, and GD in both the Apache and CLI PHP configuration. SQLite must include FTS5. The installer fails closed if PDO SQLite, Sodium, or Argon2id is unavailable; GD is required for image upload/compression.
+3. Merge the safe directives in [`php.ini.example`](php.ini.example) into the active XAMPP `php.ini`. Configure Apache/PHP error logs in a private location, restart Apache, and do not enable `display_errors`.
+4. Give the Apache service identity the minimum required modify permissions on `D:/www/smsapp/config`, `data`, `logs`, and `storage`. Do not grant broad write permissions to `public/`.
+5. Restart Apache and open **`http://112.198.136.174/smsapp/install`**. The app prefixes forms, assets, API calls, and redirects with `/smsapp`, so installation and later sign-in remain under the existing subpath. Create the first Super Admin; the installer creates `config/master.key`, encrypted `config/settings.enc`, `data/app.sqlite`, system folders, and `config/install.lock`. It cannot run again after the lock is written.
+6. Sign in, open **Configuration**, and enter the NetSapiens server base URL, API path (`/ns-api/v2` by default), auth mode, and credentials. Set the canonical public app URL to the HTTPS installation URL, including `/smsapp` when mounted there (for example `https://sms.example.com/smsapp`). Save, then use **Test API connection** and **Test token**. Keep TLS verification enabled.
+
+Use HTTPS for real users because the installer and sign-in credentials must not traverse a public connection in clear text. The HTTP URL above is the requested existing IP/subpath; these steps need no local hostname or hosts-file setup. `SMSAPP_HOME` can override the application root only when the complete code tree is deployed elsewhere; it must contain `app`, `public`, `config`, and `data`.
+
+Back up the database, `config/settings.enc`, and `config/master.key` together using a protected, encrypted backup. Loss of `master.key` makes encrypted settings and cached tokens unrecoverable. Never copy the key into the public directory or a web-accessible backup.
+
+## NetSapiens v44.4 API references
+
+The adapter and Phase 2 workflows were checked against the v44.4 docs:
+
+- [Get Access Token From User/Pass](https://docs.ns-api.com/v44.4/reference/post_tokens.md) — POST `/tokens`, JSON `grant_type=password`, `client_id`, `client_secret`, `username`, and `password`.
+- [Get Access Token From Refresh](https://docs.ns-api.com/v44.4/reference/post_tokens-1.md) — POST `/tokens`, JSON `grant_type=refresh_token`, `client_id`, `client_secret`, and `refresh_token`.
+- [Read API Version](https://docs.ns-api.com/v44.4/reference/get_version.md) — GET `/version`, response `apiversion` and `hostname`.
+- [Read API Key info on your API Key](https://docs.ns-api.com/v44.4/reference/readmyapikey.md) — GET `/apikeys/~`; used by the API-key authentication check.
+- [Event subscription guide](https://docs.ns-api.com/v44.4/docs/event-subscriptions-1.md) and [subscription endpoints](https://docs.ns-api.com/v44.4/reference/createsubscription.md) — user/domain filters, JSON-array delivery, and `X-Correlation-ID` validation.
+- [Get Messagesessions for User](https://docs.ns-api.com/v44.4/reference/getmessagesessionsforuser.md) and [Get Messages for Messagesession](https://docs.ns-api.com/v44.4/reference/getmessagesformessagesession.md) — session and message reads used by synchronization.
+- [Start a new Message Session](https://docs.ns-api.com/v44.4/reference/startsession.md), [Send SMS](https://docs.ns-api.com/v44.4/reference/sendmessagesms.md), [Send Group SMS](https://docs.ns-api.com/v44.4/reference/sendmessagegroupsms.md), and [Send MMS](https://docs.ns-api.com/v44.4/reference/sendmessagemms.md) — documented Phase 4 write contracts for new sessions, existing sessions, group destinations, and base64 image payloads.
+- [Pagination guide](https://docs.ns-api.com/v44.4/docs/pagination-and-api-data.md) — provider list endpoints support `start` and `limit`; SMSApp uses local keyset cursors for its inbox.
+- [Messagesession update (participants)](https://docs.ns-api.com/v44.4/reference/updatemessagesessionparticipants.md) and [session-name update](https://docs.ns-api.com/v44.4/reference/updatemessagesessionsessionname.md) — documented writes do not include a read/unread operation; app-side read state is therefore local.
+
+The adapter intentionally does not log request/response bodies, full provider errors, credentials, access tokens, refresh tokens, or message content. Browser responses contain generic errors and a reference ID.
+
+## Migrations and tests
+
+Migrations run in filename order and are recorded in `schema_migrations`; installed applications apply pending migrations before routing requests. `001_core.sql` creates accounts and audit/config tables; `002_messaging.sql` defines messaging tables; `003_search.sql` creates FTS5 indexes and triggers; `004_phase2_webhooks.sql` adds callback ownership/secrets, event state, remote-delete tracking, and reconciliation metadata; `005_phase3_inbox.sql` separates local read overrides; `006_phase4_outbound.sql` adds quiet-hours preferences, queue claims, idempotency keys, and campaign scheduling state. First-run seeding creates the system `Inbox`, `Spam`, and `Deleted` folders.
+
+Run the dependency-free checks from the project root:
+
+```bat
+C:\xampp\php\php.exe tests\run.php
+```
+
+The checks cover fresh and upgraded migrations, FTS5, encrypted settings/token behavior, auth/config validation, provider subscription/session/message/send routes, non-replay of ambiguous POSTs, webhook correlation/deduplication, inbox pagination/owner isolation, phone/quiet-hour rules, consent/opt-out gating, group queue delivery, bounded 429 retry, uncertain-send handling, campaign throttle/pause/resume, and worker-cycle idempotence. Native XAMPP PHP is still required for production validation. See [the test checklist](docs/TESTING.md) and [Phase 4 deployment notes](docs/PHASE-4.md).
+
+## Phase boundaries
+
+Phases 1–3 (secure setup, provider synchronization, and inbox) are implemented. Phase 4 outbound code is integrated but is **not complete or production-ready** until the native XAMPP automated suite and every applicable staging/manual check in [`docs/TESTING.md`](docs/TESTING.md) pass. Remaining planned increments are Phase 5 automatic compliance/auto-reply, Phase 6 contacts/sharing, Phase 7 notifications/downloads, and Phase 8 dashboards/reports/final hardening. Provider reconciliation still bounds historical reads to 100 messages per session, and app-side read/unread controls are local because the checked v44.4 reference does not document a remote write operation. The send API has no documented idempotency key, so ambiguous delivery is held for manual review rather than automatically replayed; see [Phase 3 notes](docs/PHASE-3.md) and [Phase 4 notes](docs/PHASE-4.md).
