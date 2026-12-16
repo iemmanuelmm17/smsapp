@@ -1,0 +1,789 @@
+/* Super Admin settings: secure configuration, provider checks, and audit history. */
+.admin-config-page {
+    display: grid;
+    gap: 18px;
+}
+
+.admin-config-hero {
+    min-width: 0;
+    padding: clamp(22px, 3.2vw, 34px);
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(300px, .9fr);
+    align-items: center;
+    gap: clamp(22px, 4vw, 46px);
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--hero-ink) 14%, transparent);
+    border-radius: var(--radius-lg);
+    color: var(--hero-ink);
+    background: linear-gradient(118deg, var(--hero-start), var(--hero-end));
+    box-shadow: var(--shadow);
+}
+
+.admin-config-hero-copy {
+    min-width: 0;
+}
+
+.admin-config-hero .eyebrow {
+    margin-bottom: 11px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    color: var(--hero-accent);
+    letter-spacing: .1em;
+}
+
+.admin-config-hero-dot {
+    width: 8px;
+    height: 8px;
+    flex: 0 0 8px;
+    border-radius: 50%;
+    background: var(--status-live);
+    box-shadow: 0 0 0 4px var(--status-live-glow);
+}
+
+.admin-config-hero h1 {
+    margin-bottom: 10px;
+    color: var(--hero-ink);
+    font-size: clamp(2rem, 3.3vw, 2.75rem);
+}
+
+.admin-config-hero .muted {
+    max-width: 650px;
+    color: var(--hero-muted);
+    font-size: .96rem;
+    line-height: 1.55;
+}
+
+.admin-config-hero-actions {
+    margin-top: 21px;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 9px;
+}
+
+.admin-config-hero-actions .button-quiet {
+    color: var(--hero-ink);
+    border-color: color-mix(in srgb, var(--hero-ink) 24%, transparent);
+    background: color-mix(in srgb, var(--hero-ink) 8%, transparent);
+}
+
+.admin-config-hero-actions .button-quiet:hover {
+    color: var(--hero-ink);
+    background: color-mix(in srgb, var(--hero-ink) 15%, transparent);
+}
+
+.admin-config-security-card {
+    min-width: 0;
+    padding: 18px;
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    align-items: start;
+    gap: 12px;
+    border: 1px solid color-mix(in srgb, var(--hero-bubble-ink) 10%, transparent);
+    border-radius: var(--radius-card);
+    color: var(--hero-bubble-ink);
+    background: var(--hero-bubble);
+    box-shadow: var(--shadow-sm);
+}
+
+.admin-config-security-icon {
+    width: 40px;
+    height: 40px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 12px;
+    color: var(--success);
+    background: var(--success-bg);
+}
+
+.admin-config-security-icon svg {
+    width: 21px;
+    height: 21px;
+}
+
+.admin-config-security-copy {
+    min-width: 0;
+    display: grid;
+    gap: 3px;
+}
+
+.admin-config-security-copy > span {
+    color: var(--hero-bubble-muted);
+    font-size: .64rem;
+    font-weight: 800;
+    letter-spacing: .08em;
+    text-transform: uppercase;
+}
+
+.admin-config-security-copy strong {
+    font-size: .95rem;
+}
+
+.admin-config-security-copy p {
+    margin: 1px 0 0;
+    color: var(--hero-bubble-muted);
+    font-size: .75rem;
+    line-height: 1.4;
+}
+
+.admin-config-security-foot {
+    grid-column: 1 / -1;
+    margin-top: 1px;
+    padding-top: 11px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--hero-bubble-ink) 12%, transparent);
+    color: var(--hero-bubble-muted);
+    font-size: .72rem;
+    font-weight: 700;
+}
+
+.admin-config-security-dot {
+    width: 7px;
+    height: 7px;
+    flex: 0 0 7px;
+    border-radius: 50%;
+    background: var(--status-live);
+}
+
+.admin-config-errors,
+.admin-config-http-warning {
+    margin: 0;
+}
+
+.admin-config-errors > p {
+    margin: 5px 0 0;
+    font-size: .83rem;
+}
+
+.admin-config-http-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px;
+}
+
+.admin-config-http-warning span {
+    font-size: .84rem;
+    line-height: 1.4;
+}
+
+.admin-config-workspace {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 205px minmax(0, 1fr);
+    align-items: start;
+    gap: 17px;
+}
+
+.admin-config-nav {
+    position: sticky;
+    top: 88px;
+    min-width: 0;
+    padding: 10px;
+    display: grid;
+    gap: 4px;
+    border: 1px solid var(--line);
+    border-radius: 13px;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.admin-config-nav-title {
+    padding: 7px 9px 8px;
+    color: var(--muted-soft);
+    font-size: .64rem;
+    font-weight: 820;
+    letter-spacing: .1em;
+    text-transform: uppercase;
+}
+
+.admin-config-nav > a {
+    min-height: 39px;
+    padding: 7px 9px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    border-radius: 8px;
+    color: var(--muted);
+    font-size: .78rem;
+    font-weight: 720;
+    text-decoration: none;
+    transition: color .15s ease, background-color .15s ease;
+}
+
+.admin-config-nav > a:hover,
+.admin-config-nav > a:focus-visible {
+    color: var(--primary-strong);
+    background: var(--primary-soft);
+}
+
+.admin-config-nav-index {
+    color: var(--muted-soft);
+    font-size: .63rem;
+    font-variant-numeric: tabular-nums;
+    font-weight: 800;
+}
+
+.admin-config-nav-note {
+    margin-top: 9px;
+    padding: 11px 9px 3px;
+    display: grid;
+    gap: 3px;
+    border-top: 1px solid var(--line);
+}
+
+.admin-config-nav-note strong {
+    color: var(--text);
+    font-size: .72rem;
+}
+
+.admin-config-nav-note span {
+    color: var(--muted);
+    font-size: .67rem;
+    line-height: 1.4;
+}
+
+.admin-config-form {
+    min-width: 0;
+    gap: 14px;
+}
+
+.admin-config-form > .admin-config-panel {
+    min-width: 0;
+    margin: 0;
+    padding: clamp(18px, 2.4vw, 25px);
+    scroll-margin-top: 16px;
+}
+
+.admin-config-panel-heading {
+    min-width: 0;
+    margin-bottom: 19px;
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 11px;
+}
+
+.admin-config-section-icon {
+    width: 38px;
+    height: 38px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: 11px;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+}
+
+.admin-config-section-icon.is-teal {
+    color: var(--teal-600);
+    background: color-mix(in srgb, var(--teal-600) 11%, var(--surface));
+}
+
+.admin-config-section-icon.is-indigo {
+    color: var(--info);
+    background: var(--info-bg);
+}
+
+.admin-config-section-icon svg {
+    width: 20px;
+    height: 20px;
+}
+
+.admin-config-panel-heading .eyebrow {
+    margin-bottom: 3px;
+    font-size: .64rem;
+}
+
+.admin-config-panel-heading h2 {
+    margin: 0;
+    font-size: 1.18rem;
+}
+
+.admin-config-panel-heading p {
+    margin: 3px 0 0;
+    color: var(--muted);
+    font-size: .75rem;
+    line-height: 1.35;
+}
+
+.admin-config-section-tag {
+    min-height: 25px;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface-alt);
+    font-size: .66rem;
+    font-weight: 740;
+    white-space: nowrap;
+}
+
+.admin-config-field-grid {
+    gap: 16px 18px;
+}
+
+.admin-config-field-grid .field {
+    min-width: 0;
+    gap: 6px;
+}
+
+.admin-config-field-grid .field > label,
+.admin-config-secret-field > label {
+    font-size: .8rem;
+}
+
+.admin-config-field-grid .field > input,
+.admin-config-field-grid .field > select,
+.admin-config-secret-field > input {
+    min-height: 43px;
+    font-size: .84rem;
+}
+
+.admin-config-field-grid .field-help,
+.admin-config-secret-field .field-help {
+    margin-top: 0;
+    color: var(--muted);
+    font-size: .72rem;
+    line-height: 1.4;
+}
+
+.admin-config-unit {
+    margin-left: 3px;
+    color: var(--muted);
+    font-size: .72rem;
+    font-weight: 500;
+}
+
+.admin-config-optional {
+    margin-left: 3px;
+    color: var(--muted);
+    font-size: .7rem;
+    font-weight: 500;
+}
+
+.admin-config-section-intro {
+    max-width: 900px;
+    margin: -4px 0 15px;
+    color: var(--muted);
+    font-size: .79rem;
+    line-height: 1.5;
+}
+
+.admin-config-subsection {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+}
+
+.admin-config-subsection-heading {
+    margin-bottom: 12px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+}
+
+.admin-config-subsection-heading h3 {
+    margin: 0;
+    color: var(--text);
+    font-size: .87rem;
+}
+
+.admin-config-subsection-heading > span {
+    color: var(--muted);
+    font-size: .67rem;
+}
+
+.admin-config-secret-card {
+    min-width: 0;
+    padding: 12px;
+    display: grid;
+    grid-template-columns: 34px minmax(130px, .7fr) minmax(180px, 1.3fr);
+    align-items: start;
+    gap: 10px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface-alt);
+}
+
+.admin-config-secret-icon {
+    width: 34px;
+    height: 34px;
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--success) 18%, var(--line));
+    border-radius: 10px;
+    color: var(--success);
+    background: var(--success-bg);
+}
+
+.admin-config-secret-icon svg {
+    width: 17px;
+    height: 17px;
+}
+
+.admin-config-secret-copy {
+    min-width: 0;
+    padding-top: 2px;
+    display: grid;
+    gap: 3px;
+}
+
+.admin-config-secret-copy strong {
+    color: var(--text);
+    font-size: .79rem;
+}
+
+.admin-config-secret-copy span {
+    color: var(--muted);
+    font-size: .68rem;
+    line-height: 1.35;
+}
+
+.admin-config-secret-field {
+    min-width: 0;
+}
+
+.admin-config-secret-field input {
+    min-width: 0;
+}
+
+.admin-config-secret-field input::placeholder {
+    font-size: .75rem;
+}
+
+.admin-config-secret-field .field-help {
+    overflow-wrap: anywhere;
+}
+
+.admin-config-provider-password {
+    grid-column: 1 / -1;
+}
+
+.admin-config-save-bar {
+    position: sticky;
+    bottom: 10px;
+    z-index: 4;
+    min-width: 0;
+    padding: 13px 15px;
+    display: grid;
+    grid-template-columns: minmax(160px, .8fr) minmax(0, 1.2fr);
+    align-items: center;
+    gap: 9px 14px;
+    border: 1px solid var(--line-strong);
+    border-radius: 13px;
+    background: color-mix(in srgb, var(--surface) 94%, transparent);
+    box-shadow: var(--shadow);
+    backdrop-filter: blur(12px);
+}
+
+.admin-config-save-copy {
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+}
+
+.admin-config-save-copy strong {
+    color: var(--text);
+    font-size: .79rem;
+}
+
+.admin-config-save-copy span {
+    color: var(--muted);
+    font-size: .68rem;
+    line-height: 1.35;
+}
+
+.admin-config-save-actions {
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 7px;
+}
+
+.admin-config-save-actions .button {
+    min-height: 38px;
+    padding: 7px 10px;
+    font-size: .74rem;
+}
+
+.admin-config-save-actions .button[aria-busy="true"] {
+    cursor: progress;
+}
+
+.admin-config-results {
+    grid-column: 1 / -1;
+}
+
+.admin-config-results .api-result:not(:empty) {
+    margin-top: 0;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    font-size: .75rem;
+    line-height: 1.4;
+}
+
+.admin-config-results .api-result[data-state="pending"] {
+    color: var(--info);
+    background: var(--info-bg);
+}
+
+.admin-config-results .api-result[data-state="success"] {
+    color: var(--success);
+    background: var(--success-bg);
+}
+
+.admin-config-results .api-result[data-state="error"] {
+    color: var(--danger);
+    background: var(--danger-bg);
+}
+
+.admin-config-test-note {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--muted);
+    font-size: .68rem;
+    line-height: 1.35;
+}
+
+.admin-config-audit {
+    min-width: 0;
+    margin: 0;
+    padding: clamp(18px, 2.5vw, 26px);
+    display: grid;
+    grid-template-columns: minmax(190px, .5fr) minmax(0, 1.5fr);
+    align-items: start;
+    gap: 20px;
+    scroll-margin-top: 16px;
+}
+
+.admin-config-audit-intro .eyebrow {
+    margin-bottom: 4px;
+}
+
+.admin-config-audit-intro h2 {
+    margin-bottom: 7px;
+    font-size: 1.15rem;
+}
+
+.admin-config-audit-intro p {
+    margin: 0;
+    color: var(--muted);
+    font-size: .75rem;
+    line-height: 1.45;
+}
+
+.admin-config-audit-limit {
+    margin-top: 12px;
+    padding: 5px 8px;
+    display: inline-flex;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface-alt);
+    font-size: .66rem;
+    font-weight: 730;
+}
+
+.admin-config-empty {
+    min-height: 90px;
+    padding: 16px;
+    display: grid;
+    align-content: center;
+    gap: 3px;
+    border: 1px dashed var(--line-strong);
+    border-radius: 11px;
+    background: var(--surface-alt);
+}
+
+.admin-config-empty strong {
+    color: var(--text);
+    font-size: .82rem;
+}
+
+.admin-config-empty span {
+    color: var(--muted);
+    font-size: .72rem;
+    line-height: 1.4;
+}
+
+.admin-config-audit-table-wrap {
+    min-width: 0;
+    overflow: hidden;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+}
+
+.admin-config-audit-table {
+    font-size: .76rem;
+}
+
+.admin-config-audit-table th,
+.admin-config-audit-table td {
+    padding: 10px 11px;
+}
+
+.admin-config-audit-table th {
+    background: var(--surface-alt);
+    font-size: .65rem;
+}
+
+.admin-config-audit-table tbody tr:last-child td {
+    border-bottom: 0;
+}
+
+@media (max-width: 1120px) {
+    .admin-config-workspace {
+        grid-template-columns: 178px minmax(0, 1fr);
+        gap: 12px;
+    }
+
+    .admin-config-save-bar {
+        grid-template-columns: 1fr;
+    }
+
+    .admin-config-save-actions {
+        justify-content: flex-start;
+    }
+}
+
+@media (max-width: 900px) {
+    .admin-config-hero {
+        grid-template-columns: minmax(0, 1fr) minmax(270px, .8fr);
+    }
+
+    .admin-config-audit {
+        grid-template-columns: 1fr;
+        gap: 14px;
+    }
+}
+
+@media (max-width: 820px) {
+    .admin-config-hero {
+        grid-template-columns: 1fr;
+    }
+
+    .admin-config-security-card {
+        width: 100%;
+    }
+
+    .admin-config-workspace {
+        grid-template-columns: 1fr;
+    }
+
+    .admin-config-nav {
+        position: static;
+        padding: 7px;
+        display: flex;
+        align-items: center;
+        gap: 4px;
+        overflow-x: auto;
+        scrollbar-width: thin;
+    }
+
+    .admin-config-nav-title,
+    .admin-config-nav-note {
+        display: none;
+    }
+
+    .admin-config-nav > a {
+        min-width: max-content;
+        min-height: 35px;
+        padding: 6px 9px;
+    }
+}
+
+@media (max-width: 640px) {
+    .admin-config-hero {
+        padding: 21px 18px;
+    }
+
+    .admin-config-hero-actions {
+        align-items: stretch;
+    }
+
+    .admin-config-hero-actions .button {
+        width: 100%;
+    }
+
+    .admin-config-panel-heading {
+        grid-template-columns: 36px minmax(0, 1fr);
+        align-items: start;
+        gap: 9px;
+    }
+
+    .admin-config-section-icon {
+        width: 36px;
+        height: 36px;
+    }
+
+    .admin-config-section-tag {
+        grid-column: 2;
+        justify-self: start;
+    }
+
+    .admin-config-form > .admin-config-panel,
+    .admin-config-audit {
+        padding: 16px 13px;
+    }
+
+    .admin-config-field-grid {
+        grid-template-columns: 1fr;
+        gap: 13px;
+    }
+
+    .admin-config-field-grid .field-wide {
+        grid-column: auto;
+    }
+
+    .admin-config-secret-card {
+        grid-template-columns: 34px minmax(0, 1fr);
+    }
+
+    .admin-config-secret-field {
+        grid-column: 1 / -1;
+    }
+
+    .admin-config-save-bar {
+        bottom: 6px;
+        padding: 11px;
+    }
+
+    .admin-config-save-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .admin-config-save-actions .button:first-child {
+        grid-column: 1 / -1;
+    }
+
+    .admin-config-save-actions .button {
+        width: 100%;
+        min-height: 39px;
+    }
+
+    .admin-config-subsection-heading {
+        align-items: flex-start;
+        flex-direction: column;
+        gap: 3px;
+    }
+
+    .admin-config-audit-table {
+        min-width: 0;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .admin-config-nav > a {
+        transition: none;
+    }
+}

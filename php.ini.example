@@ -1,0 +1,29 @@
+; Merge these settings into C:\xampp\php\php.ini, then restart Apache.
+; Keep PHP's log outside the public document root.
+expose_php = Off
+display_errors = Off
+display_startup_errors = Off
+log_errors = On
+error_log = "C:/smsapp-private/logs/php-error.log"
+zend.exception_ignore_args = On
+
+session.use_strict_mode = 1
+session.use_only_cookies = 1
+session.use_trans_sid = 0
+session.cookie_httponly = 1
+session.cookie_samesite = "Strict"
+session.gc_maxlifetime = 1800
+
+; Phase 4 accepts one bounded image upload per message or campaign.
+file_uploads = On
+upload_max_filesize = 10M
+post_max_size = 12M
+max_execution_time = 60
+max_input_time = 60
+memory_limit = 256M
+
+; Required application extensions. GD is needed to enable server-side image compression/previews.
+extension=pdo_sqlite
+extension=sodium
+extension=curl
+extension=gd
