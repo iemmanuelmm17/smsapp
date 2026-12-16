@@ -10,7 +10,7 @@ C:\xampp\php\php.exe tests\run.php
 
 The no-framework harness verifies:
 
-- [ ] all ten SQLite migrations apply on a fresh database, FTS5 triggers work, and earlier-version databases—including Phase 4/5 upgrade fixtures—apply pending migrations through Phase 8;
+- [ ] all eleven SQLite migrations apply on a fresh database, FTS5 triggers work, and earlier-version databases—including Phase 4/5 upgrade fixtures—apply pending migrations through Phase 9; owner-scoped outbound media links pass foreign-key checks;
 - [ ] libsodium encryption round-trips, tampered ciphertext is rejected, and cached access/refresh tokens remain encrypted in SQLite;
 - [ ] settings validation accepts valid HTTPS callback/public URLs and timezones, rejects insecure or malformed URLs/SMTP hosts/ports, and blank secret inputs preserve saved NetSapiens and SMTP credentials;
 - [ ] SQLite request pacing reserves a shared outbound API slot, the router captures named path parameters, and `/smsapp` URL generation/request-path normalization works;
@@ -40,7 +40,7 @@ The no-framework harness verifies:
 - [ ] Phase 8 maintenance tests cover dry-run counts, exact retention cutoffs, preservation of queued/recent webhook payloads and deduplication metadata, expiry-aware consent deletion, aged auth/rate-limit cleanup, and transaction rollback if one purge step fails.
 - [ ] Phase 8 SQLite connection tests assert `secure_delete`; encrypted-backup tests exercise `VACUUM INTO`, separate 32-byte key enforcement, authenticated encryption, checksums, settings decrypt, SQLite integrity/foreign keys/migrations, tamper/wrong-key rejection, and extraction into a new restore directory without overwriting an existing destination.
 
-Native PHP execution is required for final acceptance. After the expanded owner/admin CSV assertions, PHP-WASM 8.5.13 completed the full suite on 2026-12-15 with 48 passed, 0 failed. This compatibility run used temporary OpenSSL-backed secretbox substitutes and a bcrypt fallback for the Argon2id constant, plus a test-only bootstrap-gate bypass; the bootstrap was restored and the shim removed. PHP-WASM syntax checks and `git diff --check` also passed. Native XAMPP `tests/run.php`, real SMTP/TLS delivery, and staging/manual acceptance have not been run. This compatibility result does not validate native sodium/Argon2id behavior or replace the target XAMPP suite.
+Native PHP execution is required for final acceptance. After the expanded owner/admin CSV and outbound MMS association assertions, PHP-WASM 8.5.13 completed the full suite on 2026-12-15 with 49 passed, 0 failed. This compatibility run used temporary OpenSSL-backed secretbox substitutes and a bcrypt fallback for the Argon2id constant, plus a test-only bootstrap-gate bypass; the bootstrap was restored and the shim removed. PHP-WASM syntax checks and `git diff --check` also passed. Native XAMPP `tests/run.php`, real SMTP/TLS delivery, visual browser review, and staging/manual acceptance have not been run. This compatibility result does not validate native sodium/Argon2id behavior or replace the target XAMPP suite.
 
 ## Phase 1 manual XAMPP checks
 
@@ -170,7 +170,7 @@ Phase 7 code is integrated but is not marked production-ready until the native X
 
 Use a non-production XAMPP install with at least two owners and one Super Admin. Back up the private database/config before applying migration `010_phase8_operations.sql`. Compatibility-suite results below are not native XAMPP or staging acceptance.
 
-- [ ] Run `C:\xampp\php\php.exe tests\run.php` in the target XAMPP CLI and record it separately from PHP-WASM compatibility results. Confirm migration count 10, `payload_purged_at`, `idx_webhook_payload_retention`, and `PRAGMA foreign_key_check` are clean.
+- [ ] Run `C:\xampp\php\php.exe tests\run.php` in the target XAMPP CLI and record it separately from PHP-WASM compatibility results. Confirm the current migration count is 11, `payload_purged_at`, `idx_webhook_payload_retention`, and `PRAGMA foreign_key_check` are clean.
 - [ ] Sign in as two owners. Confirm dashboard conversations, unread, 30-day inbound/outbound, pending sends, campaigns, contacts, and queued notifications reflect only each signed-in owner. Mark sessions locally read/unread and confirm dashboard counts follow the Inbox override/folder rules.
 - [ ] Open each owner's 7/30/90-day report and CSV. Compare message status/type/direction and delivery totals to staging rows; verify periods are UTC, local cached statuses are not represented as carrier-delivery proof, and CSV contains no message bodies, recipient numbers, email addresses, attachment paths, or filenames. Check values beginning with whitespace/control characters followed by `=`, `+`, `-`, or `@` stay inert in spreadsheet software.
 - [ ] Sign in as `user`, `admin`, and `super_admin`. Confirm only an authenticated owner can view their own report/export and only `super_admin` can access `/admin/operations` or `/admin/reports.csv`; other roles and signed-out sessions receive generic 401/403 responses. Confirm disabled accounts cannot use old sessions.
@@ -185,3 +185,15 @@ Use a non-production XAMPP install with at least two owners and one Super Admin.
 - [ ] Configure Task Scheduler for `scripts\run-backup.bat` and `scripts\run-maintenance-apply.bat` only after dry-run review. Use least privilege, private logs, no overlapping instances, protected key access, and a documented retention/offsite schedule. Simulate a missing/unreadable key and a full/locked backup directory; failures must be generic and must not delete the last good backup.
 
 Phase 8 code and compatibility tests are integrated, but final acceptance still requires the native XAMPP suite, the manual checks above, and applicable staging review. Compatibility results must remain separately identified from native XAMPP and staging acceptance.
+
+## Phase 9 outbound workspace and MMS media acceptance checks
+
+Use a non-production XAMPP install, two owners, and provider-approved test destinations. Back up the private database/config before applying `011_message_media_links.sql`. Compatibility-suite results below are not native XAMPP, visual, or staging acceptance.
+
+- [ ] Apply migration `011_message_media_links.sql`; confirm the current migration count is 11, `PRAGMA foreign_key_check` is clean, and `message_media` enforces owner-scoped foreign keys.
+- [ ] Send one scheduled MMS and one campaign MMS from private stored images. Confirm successful provider IDs are recorded, later provider events link only the matching outbound message and media, and ambiguous or cross-owner candidates are not linked.
+- [ ] Open each owner's Inbox. Confirm available private images show an authenticated preview and download, another owner cannot access the file, and provider-only MMS metadata without an available private image is labeled “Media metadata only” with no fabricated preview or download.
+- [ ] Check `/app/outbound` at desktop, tablet, and mobile widths. Verify section navigation and summary counts, then submit the existing compose, campaign, consent, quiet-hours, auto-reply, schedule, and delivery-control forms; routes, field names, CSRF checks, and server-side enforcement must remain unchanged.
+- [ ] Confirm missing private files and mismatched sizes fail closed for preview/download, no storage path is exposed, and no outbound provider POST is automatically replayed after an ambiguous response.
+
+Phase 9 compatibility coverage is integrated, but native XAMPP, browser visual review, provider/staging, and applicable manual acceptance remain pending.

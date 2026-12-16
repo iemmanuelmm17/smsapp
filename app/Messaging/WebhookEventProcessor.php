@@ -11,10 +11,13 @@ use Throwable;
 /** Stores encrypted webhook events and applies them idempotently to the local cache. */
 final class WebhookEventProcessor
 {
+    private readonly OutboundMediaLinker $outboundMediaLinker;
+
     public function __construct(
         private readonly PDO $pdo,
         private readonly Crypto $crypto
     ) {
+        $this->outboundMediaLinker = new OutboundMediaLinker($pdo);
     }
 
     /** @param list<array<string, mixed>> $events @return array{accepted: int, duplicates: int} */
@@ -444,6 +447,26 @@ final class WebhookEventProcessor
             ':created_at' => $timestampNow,
             ':updated_at' => $timestampNow,
         ]);
+        if ($direction === 'outbound' && (strtolower($type) === 'mms' || $mediaType !== '')) {
+            $localMessage = $this->pdo->prepare(
+                'SELECT id FROM messages WHERE owner_user_id = :owner AND ns_message_id = :message AND session_id = :session LIMIT 1'
+            );
+            $localMessage->execute([':owner' => $ownerId, ':message' => $messageId, ':session' => $sessionId]);
+            $localMessageId = $localMessage->fetchColumn();
+            if ($localMessageId !== false) {
+                $this->outboundMediaLinker->linkFromWebhook(
+                    $ownerId,
+                    (int) $localMessageId,
+                    $messageId,
+                    $sessionId,
+                    $fromNumber,
+                    $toNumber,
+                    $text,
+                    $occurredAt,
+                    $receivedAt
+                );
+            }
+        }
         if ($source === 'netsapiens') {
             $inbound = $this->pdo->prepare(
                 "SELECT id FROM messages WHERE owner_user_id = :owner AND ns_message_id = :message AND direction = 'inbound' LIMIT 1"

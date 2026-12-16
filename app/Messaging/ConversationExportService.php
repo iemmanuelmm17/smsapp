@@ -258,13 +258,28 @@ final class ConversationExportService
             ];
         }
         if ($messageIndexes !== []) {
-            foreach (array_chunk(array_keys($messageIndexes), 500) as $batch) {
+            // The owner-scoped UNION binds each message ID twice; stay below SQLite's classic 999-parameter limit.
+            foreach (array_chunk(array_keys($messageIndexes), 450) as $batch) {
                 $placeholders = implode(',', array_fill(0, count($batch), '?'));
                 $mediaQuery = $this->pdo->prepare(
-                    'SELECT id, message_id, original_name, mime_type, compressed_size
-                     FROM media WHERE owner_user_id = ? AND message_id IN (' . $placeholders . ') ORDER BY id'
+                    'SELECT id, message_id, original_name, mime_type, compressed_size FROM (
+                        SELECT media.id AS id, mm.message_id AS message_id, media.original_name AS original_name,
+                               media.mime_type AS mime_type, media.compressed_size AS compressed_size
+                        FROM message_media mm
+                        JOIN messages linked_message ON linked_message.id = mm.message_id
+                            AND linked_message.owner_user_id = mm.owner_user_id
+                        JOIN media ON media.id = mm.media_id AND media.owner_user_id = mm.owner_user_id
+                        WHERE mm.owner_user_id = ? AND mm.message_id IN (' . $placeholders . ')
+                        UNION
+                        SELECT media.id AS id, media.message_id AS message_id, media.original_name AS original_name,
+                               media.mime_type AS mime_type, media.compressed_size AS compressed_size
+                        FROM media
+                        JOIN messages legacy_message ON legacy_message.id = media.message_id
+                            AND legacy_message.owner_user_id = media.owner_user_id
+                        WHERE media.owner_user_id = ? AND media.message_id IN (' . $placeholders . ')
+                     ) ORDER BY message_id, id'
                 );
-                $mediaQuery->execute(array_merge([$ownerId], $batch));
+                $mediaQuery->execute(array_merge([$ownerId], $batch, [$ownerId], $batch));
                 foreach ($mediaQuery->fetchAll(PDO::FETCH_ASSOC) as $media) {
                     $index = $messageIndexes[(int) $media['message_id']] ?? null;
                     if ($index === null) {

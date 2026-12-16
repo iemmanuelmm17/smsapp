@@ -61,6 +61,7 @@ if ($current !== null && ($current['role'] ?? '') === 'super_admin') {
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/components.css')) ?>">
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/app.css')) ?>">
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/inbox.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/outbound.css')) ?>">
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/shell.css')) ?>">
     <script src="<?= e(app_url('/assets/js/app.js')) ?>" defer></script>
 </head>

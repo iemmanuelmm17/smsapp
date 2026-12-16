@@ -1,4 +1,4 @@
-# Phase 1–8 file index
+# Phase 1–9 file index
 
 ```text
 .gitignore                         Excludes keys, encrypted config, SQLite state, logs, and generated storage
@@ -48,8 +48,8 @@ app/
       contacts.php                 Owner-scoped contact search, CRUD, import/export, groups and shares
       error.php                    Generic reference-ID error screen
       home.php                     Signed-in account summary
-      inbox.php                    Folder/filter controls, keyset-paged session list, cached thread, reply link
-      outbound.php                 Composer, consent records, auto-reply editor, quiet hours, queue and campaigns
+      inbox.php                    Folder/filter controls, cached thread, reply link, and private media previews/downloads
+      outbound.php                 Composition, campaigns, consent, auto-replies, quiet hours, queue, and delivery controls
       messages.php                 Subscription controls and synchronization status
       notifications.php            Opt-in preference, recent SMTP queue, and retry controls
       reports.php                  Owner-scoped delivery and usage reports/CSV
@@ -66,9 +66,10 @@ app/
   Messaging/
     AutoReplyRulesService.php      Owner-scoped auto-reply CRUD, keyword, date, and weekly-window validation
     ConversationExportService.php  Owner-scoped chronological text/CSV/PDF snapshots and bounded ZIP creation
-    InboxService.php               Tenant-scoped inbox, FTS search, cursors, folder/read-state actions
+    InboxService.php               Tenant-scoped inbox, FTS search, cursors, local actions, and cached private media links
     InboundAutomationService.php   Idempotent STOP/START/HELP and scheduled, scoped auto-reply processing
-    MediaStorage.php               Image verification/compression, private storage, owner previews, and secure downloads
+    MediaStorage.php               Image verification/compression, private storage, owner-scoped message links, previews, and downloads
+    OutboundMediaLinker.php         Provider ID and unique recent-send correlation for outbound MMS media
     MessageSyncService.php         Bounded per-user provider reconciliation
     NativeSmtpTransport.php        STARTTLS/implicit-TLS SMTP, certificate validation, MIME and bounded timeouts
     NotificationService.php        Owner opt-in, deduplicated queue, delivery status, and manual retry limits
@@ -79,7 +80,7 @@ app/
     QuietHours.php                 IANA-timezone deferral including overnight windows
     SmtpTransport.php              Injectable SMTP delivery boundary for tests
     SubscriptionManager.php        User-scoped subscription CRUD and encrypted callback credentials
-    WebhookEventProcessor.php      Encrypted event queue, deduplication, tenant-scoped cache updates, opt-in notification queueing
+    WebhookEventProcessor.php      Encrypted event queue, tenant-scoped cache updates, outbound media correlation, and notification queueing
   NetSapiens/
     MessagingProviderInterface.php Provider contract for auth, subscriptions, reads, and documented sends
     NetSapiensClient.php           v44.4 auth, subscription, session/message, send, and retry implementation
@@ -126,12 +127,15 @@ database/
   migrations/008_phase6_contacts.sql Contact cache, private groups, app-level grants, and tenant triggers
   migrations/009_phase7_notifications.sql Opt-in SMTP notification preferences, queue, indexes, and owner triggers
   migrations/010_phase8_operations.sql Webhook payload-purge timestamp and retention index
+  migrations/011_message_media_links.sql Provider-message correlation and owner-scoped outbound media links
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers
   index.php                         Public front controller and bootstrap failure handler
   error.php                         Generic Apache 403/404/500 page plus private reference log
-  assets/css/app.css                Responsive accessible light/dark design system
+  assets/css/app.css                Shared page-specific layouts and admin/report styling
+  assets/css/inbox.css              Responsive mailbox, message thread, and media attachment UI
+  assets/css/outbound.css           Compose/campaign workspace, consent, scheduling, and delivery controls
   assets/js/app.js                  Theme persistence, inbox shortcuts, provider checks, and image preview/compression
 cli/worker.php                    CLI-only bounded outbound and auto-reply worker entry point
 cli/notification-worker.php        CLI-only bounded SMTP notification worker with safe disabled-mode exit
@@ -151,7 +155,7 @@ storage/backups/.htaccess          Denies HTTP access to backups
 storage/media/.htaccess            Denies HTTP access to media
 
 tests/
-  run.php                           Dependency-free Phase 1–8 regression suite (CLI only)
+  run.php                           Dependency-free Phase 1–9 regression suite (CLI only)
   Fakes/FakeHttpTransport.php       In-memory HTTP response driver for API contract tests
   Fakes/FakeMessagingProvider.php   In-memory provider fake for subscription, sync, and send tests
   Fakes/FakeSmtpTransport.php       In-memory SMTP fake with programmable retry/uncertain failures

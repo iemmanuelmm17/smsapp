@@ -15,8 +15,11 @@ final class InboxService
     private const MAX_SEARCH_TERMS = 8;
     private const SYSTEM_FOLDERS = ['inbox', 'spam', 'deleted'];
 
-    public function __construct(private readonly PDO $pdo)
+    private readonly MediaStorage $media;
+
+    public function __construct(private readonly PDO $pdo, ?MediaStorage $media = null)
     {
+        $this->media = $media ?? new MediaStorage($pdo);
     }
 
     /** @return list<array{id: int, name: string, folder_key: string, session_count: int}> */
@@ -187,9 +190,10 @@ final class InboxService
             $oldest = $messages[array_key_last($messages)];
             $olderCursor = $this->encodeCursor((string) $oldest['occurred_at'], (string) $oldest['id']);
         }
+        $messages = $this->attachMediaFiles($ownerId, array_reverse($messages));
         return [
             'session' => $session,
-            'messages' => array_reverse($messages),
+            'messages' => $messages,
             'has_older' => $hasOlder,
             'older_cursor' => $olderCursor,
             'is_latest' => $messageCursor === null,
@@ -256,6 +260,71 @@ final class InboxService
                 throw new HttpException(404, 'session_not_found', 'The conversation could not be found.');
             }
         }
+    }
+
+    /** @param list<array<string, mixed>> $messages @return list<array<string, mixed>> */
+    private function attachMediaFiles(int $ownerId, array $messages): array
+    {
+        if ($messages === []) {
+            return [];
+        }
+        $messageIndexes = [];
+        foreach ($messages as $index => &$message) {
+            $message['media_files'] = [];
+            $messageId = filter_var($message['id'] ?? null, FILTER_VALIDATE_INT);
+            if ($messageId !== false && $messageId > 0) {
+                $messageIndexes[(int) $messageId] = $index;
+            }
+        }
+        unset($message);
+        if ($messageIndexes === []) {
+            return $messages;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($messageIndexes), '?'));
+        $query = $this->pdo->prepare(
+            'SELECT message_id, id, original_name, mime_type, size, width, height FROM (
+                SELECT mm.message_id AS message_id, media.id AS id, media.original_name AS original_name,
+                       media.mime_type AS mime_type, COALESCE(media.compressed_size, media.original_size, 0) AS size,
+                       media.width AS width, media.height AS height
+                FROM message_media mm
+                JOIN messages linked_message ON linked_message.id = mm.message_id
+                    AND linked_message.owner_user_id = mm.owner_user_id
+                JOIN media ON media.id = mm.media_id AND media.owner_user_id = mm.owner_user_id
+                WHERE mm.owner_user_id = ? AND mm.message_id IN (' . $placeholders . ')
+                UNION
+                SELECT media.message_id AS message_id, media.id AS id, media.original_name AS original_name,
+                       media.mime_type AS mime_type, COALESCE(media.compressed_size, media.original_size, 0) AS size,
+                       media.width AS width, media.height AS height
+                FROM media
+                JOIN messages legacy_message ON legacy_message.id = media.message_id
+                    AND legacy_message.owner_user_id = media.owner_user_id
+                WHERE media.owner_user_id = ? AND media.message_id IN (' . $placeholders . ')
+             ) ORDER BY message_id, id'
+        );
+        $messageIds = array_keys($messageIndexes);
+        $query->execute(array_merge([$ownerId], $messageIds, [$ownerId], $messageIds));
+        $availability = [];
+        foreach ($query->fetchAll(PDO::FETCH_ASSOC) as $file) {
+            $messageIndex = $messageIndexes[(int) $file['message_id']] ?? null;
+            if ($messageIndex === null) {
+                continue;
+            }
+            $mediaId = (int) $file['id'];
+            $availability[$mediaId] ??= $this->media->isAvailablePrivateImage($ownerId, $mediaId);
+            if (!$availability[$mediaId]) {
+                continue;
+            }
+            $messages[$messageIndex]['media_files'][] = [
+                'id' => $mediaId,
+                'original_name' => (string) $file['original_name'],
+                'mime_type' => (string) $file['mime_type'],
+                'size' => max(0, (int) $file['size']),
+                'width' => $file['width'] !== null ? (int) $file['width'] : null,
+                'height' => $file['height'] !== null ? (int) $file['height'] : null,
+            ];
+        }
+        return $messages;
     }
 
     /** @return array{0: list<string>, 1: array<string, int|string>} */

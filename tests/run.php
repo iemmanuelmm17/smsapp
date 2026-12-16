@@ -20,6 +20,7 @@ use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
 use SmsApp\Messaging\NotificationService;
 use SmsApp\Messaging\NotificationWorker;
+use SmsApp\Messaging\OutboundMediaLinker;
 use SmsApp\Messaging\InboundAutomationService;
 use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\MediaStorage;
@@ -339,7 +340,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts'
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(10, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(11, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $webhookColumns = array_column($pdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_payload_retention'")->fetchColumn());
@@ -369,8 +370,9 @@ $suite->run('later migrations upgrade a database that already applied Phase 1', 
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(10, count($versions));
+    $suite->same(11, count($versions));
     $suite->true(in_array('010_phase8_operations.sql', $versions, true));
+    $suite->true(in_array('011_message_media_links.sql', $versions, true));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
     $webhookColumns = array_column($upgradePdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
@@ -402,7 +404,7 @@ $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued
         VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
 
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
-    $suite->same(10, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(11, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $suite->same('queued', $upgradePdo->query('SELECT status FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $columns = array_column($upgradePdo->query('PRAGMA table_info(scheduled_messages)')->fetchAll(), 'name');
@@ -978,6 +980,7 @@ $suite->run('scheduled group SMS rechecks every recipient opt-out and is idempot
     ));
 
     $provider = new FakeMessagingProvider();
+    $provider->sendOutcomes = [['message-id' => 'provider-scheduled-group']];
     $worker = new OutboundWorker($outboundPdo, $provider, $media);
     $due = (new DateTimeImmutable($queued['scheduled_at'], new DateTimeZone('UTC')))->modify('+2 seconds');
     $result = $worker->run(10, $due);
@@ -985,8 +988,9 @@ $suite->run('scheduled group SMS rechecks every recipient opt-out and is idempot
     $suite->same(['15551234567', '15557654322'], $provider->calls[0]['payload']['destination'] ?? null);
     $worker->run(10, $due);
     $suite->same(1, count($provider->calls));
-    $status = $outboundPdo->query('SELECT status FROM scheduled_messages WHERE id = ' . (int) $queued['id'])->fetchColumn();
-    $suite->same('sent', $status);
+    $status = $outboundPdo->query('SELECT status, provider_message_id FROM scheduled_messages WHERE id = ' . (int) $queued['id'])->fetch();
+    $suite->same('sent', $status['status'] ?? null);
+    $suite->same('provider-scheduled-group', $status['provider_message_id'] ?? null);
 
     $next = $service->createScheduledMessage(1, '15557654321', ['15551234567', '15557654322'], 'Check group opt-out at send time', null, null, '', $preferences);
     $service->recordConsent(1, '15557654321', '15551234567', 'opted_out', 'STOP reply', 'Recipient asked not to receive messages.', '192.0.2.20');
@@ -1018,11 +1022,16 @@ $suite->run('campaign sends are throttled per recipient and support pause and re
         1, 'Launch notice', '15557654321', ['15551234567', '15557654322'], 'Campaign update', null, '', 30, true, $preferences
     );
     $provider = new FakeMessagingProvider();
+    $provider->sendOutcomes = [['id' => 'provider-campaign-recipient']];
     $worker = new OutboundWorker($outboundPdo, $provider, $media);
     $firstDue = (new DateTimeImmutable($campaign['scheduled_at'], new DateTimeZone('UTC')))->modify('+2 seconds');
     $first = $worker->run(10, $firstDue);
     $suite->same(1, $first['sent']);
     $suite->same(1, count($provider->calls));
+    $campaignRecipientProviderId = $outboundPdo->query(
+        'SELECT provider_message_id FROM campaign_recipients WHERE campaign_id = ' . (int) $campaign['id'] . " AND status = 'sent'"
+    )->fetchColumn();
+    $suite->same('provider-campaign-recipient', $campaignRecipientProviderId);
     $worker->run(10, $firstDue);
     $suite->same(1, count($provider->calls));
     $service->recordConsent(1, '15557654321', '15557654322', 'opted_out', 'STOP reply', 'Recipient asked not to receive messages.', '192.0.2.20');
@@ -1203,6 +1212,259 @@ $suite->run('uploaded images are re-encoded privately and previews are owner-sco
     $deleteMessage->execute([':id' => (int) $queued['id']]);
     $media->removeIfUnattached(1, (int) $record['id']);
     $suite->same(0, (int) $imagePdo->query('SELECT COUNT(*) FROM media WHERE id = ' . (int) $record['id'])->fetchColumn());
+});
+
+$suite->run('outbound MMS media is linked to owner-scoped conversation records for schedules and campaigns', function () use ($suite): void {
+    $pdo = phase4Database();
+    $now = '2026-12-15T12:00:00Z';
+    $mediaToken = bin2hex(random_bytes(16));
+    $mediaDirectory = Paths::path('storage', 'media', '1');
+    $createdMediaDirectory = !is_dir($mediaDirectory);
+    if ($createdMediaDirectory && !mkdir($mediaDirectory, 0700, true) && !is_dir($mediaDirectory)) {
+        throw new RuntimeException('Private test media directory could not be created.');
+    }
+    $originalRelative = 'storage/media/1/' . $mediaToken . '-original.jpg';
+    $compressedRelative = 'storage/media/1/' . $mediaToken . '-compressed.jpg';
+    $thumbnailRelative = 'storage/media/1/' . $mediaToken . '-thumb.jpg';
+    $compressedPath = Paths::path('storage', 'media', '1', $mediaToken . '-compressed.jpg');
+    $thumbnailPath = Paths::path('storage', 'media', '1', $mediaToken . '-thumb.jpg');
+    $compressedBytes = 'compressed-image';
+    $thumbnailBytes = 'thumbnail-image';
+    if (file_put_contents($compressedPath, $compressedBytes, LOCK_EX) !== strlen($compressedBytes)
+        || file_put_contents($thumbnailPath, $thumbnailBytes, LOCK_EX) !== strlen($thumbnailBytes)) {
+        @unlink($compressedPath);
+        @unlink($thumbnailPath);
+        throw new RuntimeException('Private test media files could not be written.');
+    }
+    register_shutdown_function(static function () use ($compressedPath, $thumbnailPath, $mediaDirectory, $createdMediaDirectory): void {
+        @unlink($compressedPath);
+        @unlink($thumbnailPath);
+        if ($createdMediaDirectory) {
+            @rmdir($mediaDirectory);
+        }
+    });
+
+    $mediaInsert = $pdo->prepare(
+        'INSERT INTO media (owner_user_id, original_name, mime_type, extension, original_path, compressed_path,
+            thumbnail_path, original_size, compressed_size, width, height, sha256, created_at)
+         VALUES (1, \'private-update.jpg\', \'image/jpeg\', \'jpg\', :original_path, :compressed_path,
+            :thumbnail_path, 128, :compressed_size, 320, 240, :hash, :created_at)'
+    );
+    $mediaInsert->execute([
+        ':original_path' => $originalRelative,
+        ':compressed_path' => $compressedRelative,
+        ':thumbnail_path' => $thumbnailRelative,
+        ':compressed_size' => strlen($compressedBytes),
+        ':hash' => hash('sha256', $compressedBytes),
+        ':created_at' => $now,
+    ]);
+    $mediaId = (int) $pdo->lastInsertId();
+
+    $insertSession = $pdo->prepare(
+        'INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, created_at, updated_at)
+         VALUES (1, \'example.invalid\', :session_id, :remote, \'15557654321\', :created_at, :updated_at)'
+    );
+    $insertMessage = $pdo->prepare(
+        'INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text,
+            from_num, to_num, media_type, media_size, occurred_at, created_at, updated_at)
+         VALUES (1, :session_id, :provider_id, \'outbound\', \'mms\', \'sent\', :body,
+            \'15557654321\', :recipient, \'image/jpeg\', 64, :occurred_at, :created_at, :updated_at)'
+    );
+    $insertScheduled = $pdo->prepare(
+        'INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, attachment_ids_json,
+            scheduled_at, timezone, status, claimed_at, sent_at, message_type, recipients_json, session_id,
+            created_at, updated_at)
+         VALUES (1, \'15557654321\', :recipient, :body, :attachments, :scheduled_at, \'UTC\', :status,
+            :claimed_at, :sent_at, \'mms\', :recipients, :session_id, :created_at, :updated_at)'
+    );
+    $scheduledSession = 'outbound-media-scheduled';
+    $insertSession->execute([':session_id' => $scheduledSession, ':remote' => '15551234567', ':created_at' => $now, ':updated_at' => $now]);
+    $scheduledBody = 'Your requested image update';
+    $insertMessage->execute([
+        ':session_id' => $scheduledSession,
+        ':provider_id' => 'provider-scheduled-media',
+        ':body' => $scheduledBody,
+        ':recipient' => '15551234567',
+        ':occurred_at' => $now,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $scheduledMessageId = (int) $pdo->lastInsertId();
+    $insertScheduled->execute([
+        ':recipient' => '15551234567',
+        ':body' => $scheduledBody,
+        ':attachments' => json_encode([$mediaId], JSON_THROW_ON_ERROR),
+        ':scheduled_at' => $now,
+        ':status' => 'sent',
+        ':claimed_at' => $now,
+        ':sent_at' => $now,
+        ':recipients' => json_encode(['15551234567'], JSON_THROW_ON_ERROR),
+        ':session_id' => $scheduledSession,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $scheduledId = (int) $pdo->lastInsertId();
+    $pdo->prepare('UPDATE scheduled_messages SET provider_message_id = :provider_id WHERE id = :id')
+        ->execute([':provider_id' => 'provider-scheduled-media', ':id' => $scheduledId]);
+    $linker = new OutboundMediaLinker($pdo, new MediaStorage($pdo));
+    $suite->same(1, $linker->linkFromWebhook(
+        1, $scheduledMessageId, 'provider-scheduled-media', $scheduledSession,
+        '15557654321', '15551234567', '', $now, $now
+    ));
+    $scheduledLink = $pdo->prepare('SELECT message_id, provider_message_id FROM scheduled_messages WHERE id = :id AND owner_user_id = 1');
+    $scheduledLink->execute([':id' => $scheduledId]);
+    $suite->same($scheduledMessageId, (int) ($scheduledLink->fetch()['message_id'] ?? 0));
+
+    $pdo->exec("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+        VALUES ('second-outbound-owner', 'second-outbound-owner@example.invalid', 'hash', 'user', 'active', 'UTC', '{$now}', '{$now}')");
+    $secondOwnerId = (int) $pdo->lastInsertId();
+    $secondSession = 'outbound-media-second-owner';
+    $otherSessionInsert = $pdo->prepare(
+        'INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, created_at, updated_at)
+         VALUES (:owner, \'example.invalid\', :session_id, \'15551234567\', \'15557654321\', :created_at, :updated_at)'
+    );
+    $otherSessionInsert->execute([
+        ':owner' => $secondOwnerId,
+        ':session_id' => $secondSession,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $otherMessageInsert = $pdo->prepare(
+        'INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text,
+            from_num, to_num, occurred_at, created_at, updated_at)
+         VALUES (:owner, :session_id, \'provider-second-owner-message\', \'outbound\', \'mms\', \'sent\', :body,
+            \'15557654321\', \'15551234567\', :occurred_at, :created_at, :updated_at)'
+    );
+    $otherMessageInsert->execute([
+        ':owner' => $secondOwnerId,
+        ':session_id' => $secondSession,
+        ':body' => $scheduledBody,
+        ':occurred_at' => $now,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $otherOwnerMessageId = (int) $pdo->lastInsertId();
+    $suite->same(0, $linker->linkFromWebhook(
+        1, $otherOwnerMessageId, 'provider-scheduled-media', $secondSession,
+        '15557654321', '15551234567', $scheduledBody, $now, $now
+    ));
+    $scheduledLink->execute([':id' => $scheduledId]);
+    $suite->same($scheduledMessageId, (int) ($scheduledLink->fetch()['message_id'] ?? 0));
+
+    $campaignInsert = $pdo->prepare(
+        'INSERT INTO campaigns (owner_user_id, name, sms_number, body, attachment_ids_json, status,
+            consent_confirmed_at, scheduled_at, timezone, throttle_per_minute, created_at, updated_at)
+         VALUES (1, \'Private campaign\', \'15557654321\', \'Campaign image update\', :attachments,
+            \'completed\', :consented_at, :scheduled_at, \'UTC\', 30, :created_at, :updated_at)'
+    );
+    $campaignInsert->execute([
+        ':attachments' => json_encode([$mediaId], JSON_THROW_ON_ERROR),
+        ':consented_at' => $now,
+        ':scheduled_at' => $now,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $campaignId = (int) $pdo->lastInsertId();
+    $campaignRecipientInsert = $pdo->prepare(
+        'INSERT INTO campaign_recipients (campaign_id, recipient_number, status, attempts, claimed_at,
+            sent_at, provider_message_id, created_at, updated_at)
+         VALUES (:campaign_id, \'15557654322\', \'sent\', 1, :claimed_at, :sent_at, \'provider-campaign-media\', :created_at, :updated_at)'
+    );
+    $campaignRecipientInsert->execute([
+        ':campaign_id' => $campaignId,
+        ':claimed_at' => $now,
+        ':sent_at' => $now,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $campaignRecipientId = (int) $pdo->lastInsertId();
+    $campaignSession = 'outbound-media-campaign';
+    $insertSession->execute([':session_id' => $campaignSession, ':remote' => '15557654322', ':created_at' => $now, ':updated_at' => $now]);
+    $insertMessage->execute([
+        ':session_id' => $campaignSession,
+        ':provider_id' => 'provider-campaign-media',
+        ':body' => 'Campaign image update',
+        ':recipient' => '15557654322',
+        ':occurred_at' => $now,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $campaignMessageId = (int) $pdo->lastInsertId();
+    $suite->same(1, $linker->linkFromWebhook(
+        1, $campaignMessageId, 'provider-campaign-media', $campaignSession,
+        '15557654321', '15557654322', 'Campaign image update', $now, $now
+    ));
+    $campaignLink = $pdo->prepare('SELECT message_id FROM campaign_recipients WHERE id = :id AND campaign_id = :campaign_id');
+    $campaignLink->execute([':id' => $campaignRecipientId, ':campaign_id' => $campaignId]);
+    $suite->same($campaignMessageId, (int) ($campaignLink->fetchColumn() ?: 0));
+
+    $webhookSession = 'outbound-media-webhook';
+    $webhookBody = 'Image linked by the message event';
+    $insertScheduled->execute([
+        ':recipient' => '15551234567',
+        ':body' => $webhookBody,
+        ':attachments' => json_encode([$mediaId], JSON_THROW_ON_ERROR),
+        ':scheduled_at' => $now,
+        ':status' => 'claimed',
+        ':claimed_at' => $now,
+        ':sent_at' => null,
+        ':recipients' => json_encode(['15551234567'], JSON_THROW_ON_ERROR),
+        ':session_id' => null,
+        ':created_at' => $now,
+        ':updated_at' => $now,
+    ]);
+    $webhookScheduledId = (int) $pdo->lastInsertId();
+    $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $processor = new WebhookEventProcessor($pdo, $crypto);
+    $providerEvent = [
+        'id' => 'provider-webhook-media',
+        'messagesession-id' => $webhookSession,
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'outbound',
+        'type' => 'mms',
+        'status' => 'sent',
+        'text' => $webhookBody,
+        'from-number' => '15557654321',
+        'terminating-number' => '15551234567',
+        'messagesession-remote' => '15551234567',
+        'messagesession-sms-number' => '15557654321',
+        'timestamp' => $now,
+    ];
+    $suite->true($processor->applyReconciledMessage(1, ['ns_domain' => 'example.invalid', 'ns_user' => 'alice'], $providerEvent, $now));
+    $webhookMessage = $pdo->prepare('SELECT id FROM messages WHERE owner_user_id = 1 AND ns_message_id = :id');
+    $webhookMessage->execute([':id' => 'provider-webhook-media']);
+    $webhookMessageId = (int) $webhookMessage->fetchColumn();
+    $webhookLink = $pdo->prepare('SELECT message_id, provider_message_id FROM scheduled_messages WHERE id = :id AND owner_user_id = 1');
+    $webhookLink->execute([':id' => $webhookScheduledId]);
+    $webhookLinkRow = $webhookLink->fetch();
+    $suite->same($webhookMessageId, (int) ($webhookLinkRow['message_id'] ?? 0));
+    $suite->same('provider-webhook-media', $webhookLinkRow['provider_message_id'] ?? null);
+
+    $metadataEvent = array_replace($providerEvent, [
+        'id' => 'provider-metadata-only',
+        'text' => 'MMS metadata without a private file',
+    ]);
+    $suite->true($processor->applyReconciledMessage(
+        1, ['ns_domain' => 'example.invalid', 'ns_user' => 'alice'], $metadataEvent, $now
+    ));
+
+    $thread = (new InboxService($pdo))->thread(1, $webhookSession, [
+        'folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all',
+    ]);
+    $suite->same($mediaId, (int) ($thread['messages'][0]['media_files'][0]['id'] ?? 0));
+    $suite->same('private-update.jpg', $thread['messages'][0]['media_files'][0]['original_name'] ?? null);
+    $suite->same('mms', strtolower((string) ($thread['messages'][1]['type'] ?? '')));
+    $suite->same([], $thread['messages'][1]['media_files'] ?? null);
+    $suite->same(0, (new MediaStorage($pdo))->linkToMessage(2, $webhookMessageId, [$mediaId]));
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM message_media WHERE owner_user_id = 1 AND media_id = ' . $mediaId)->fetchColumn());
+    @unlink($compressedPath);
+    @unlink($thumbnailPath);
+    $suite->same(false, (new MediaStorage($pdo))->isAvailablePrivateImage(1, $mediaId));
+    $threadWithoutPrivateImage = (new InboxService($pdo))->thread(1, $webhookSession, [
+        'folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all',
+    ]);
+    $suite->same([], $threadWithoutPrivateImage['messages'][0]['media_files'] ?? null);
 });
 
 $suite->run('libsodium encryption round-trip and tamper rejection', function () use ($suite): void {
@@ -2631,11 +2893,11 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $suite->same('smsapp-backup-v1', $verified['format']);
         $suite->same('ok', $verified['database_integrity']);
         $suite->same(0, $verified['foreign_key_errors']);
-        $suite->same(10, $verified['migrations']);
+        $suite->same(11, $verified['migrations']);
         $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
         $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
         $suite->same($restoredDirectory, $restored['path']);
-        $suite->same(10, $restored['migrations']);
+        $suite->same(11, $restored['migrations']);
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key'));

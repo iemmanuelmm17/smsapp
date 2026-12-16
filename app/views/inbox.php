@@ -284,9 +284,12 @@ $backToListUrl = $inboxUrl();
                         $direction = (string) ($message['direction'] ?? 'inbound');
                         $messageText = (string) ($message['text'] ?? '');
                         $mediaType = (string) ($message['media_type'] ?? '');
+                        $mediaSize = max(0, (int) ($message['media_size'] ?? 0));
+                        $hasMediaMetadata = strtolower((string) ($message['type'] ?? '')) === 'mms' || $mediaType !== '' || $mediaSize > 0;
+                        $mediaFiles = is_array($message['media_files'] ?? null) ? $message['media_files'] : [];
                         $messageStatus = (string) ($message['status'] ?? '');
                         if ($messageText === '') {
-                            $messageText = $mediaType !== '' ? '[Media attachment]' : '[No text content]';
+                            $messageText = $hasMediaMetadata ? '[Media attachment]' : '[No text content]';
                         }
                         ?>
                         <li class="message-item message-<?= e($direction) ?>">
@@ -297,10 +300,31 @@ $backToListUrl = $inboxUrl();
                                     <time class="message-time"><?= e($message['occurred_at'] ?? 'Time unavailable') ?></time>
                                 </header>
                                 <p class="message-body"><?= e($messageText) ?></p>
-                                <?php if ($mediaType !== ''): ?>
-                                    <div class="message-attachment">
+                                <?php if ($mediaFiles !== []): ?>
+                                    <div class="message-attachments" role="group" aria-label="Stored message attachments">
+                                        <?php foreach ($mediaFiles as $mediaFile): ?>
+                                            <?php
+                                            $mediaId = filter_var($mediaFile['id'] ?? null, FILTER_VALIDATE_INT);
+                                            if ($mediaId === false || $mediaId < 1) {
+                                                continue;
+                                            }
+                                            $mediaName = (string) ($mediaFile['original_name'] ?? 'Image attachment');
+                                            ?>
+                                            <figure class="message-attachment-card">
+                                                <a class="message-attachment-preview" href="<?= e(app_url('/app/media/' . (int) $mediaId . '/preview')) ?>" target="_blank" rel="noopener noreferrer" aria-label="Open preview of <?= e($mediaName) ?>">
+                                                    <img src="<?= e(app_url('/app/media/' . (int) $mediaId . '/preview')) ?>" alt="Preview of <?= e($mediaName) ?>" loading="lazy" decoding="async">
+                                                </a>
+                                                <figcaption>
+                                                    <span><strong><?= e($mediaName) ?></strong><small><?= e((string) ($mediaFile['mime_type'] ?? 'image/jpeg')) ?><?php if ((int) ($mediaFile['size'] ?? 0) > 0): ?> · <?= e((string) (int) $mediaFile['size']) ?> bytes<?php endif; ?></small></span>
+                                                    <a class="button button-small button-secondary" href="<?= e(app_url('/app/media/' . (int) $mediaId . '/download')) ?>">Download</a>
+                                                </figcaption>
+                                            </figure>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php elseif ($hasMediaMetadata): ?>
+                                    <div class="message-attachment message-attachment-metadata">
                                         <span class="message-attachment-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.3"/><path d="m4 17 5-5 3 3 2-2 6 5"/></svg></span>
-                                        <span><strong>Media attachment</strong><small><?= e($mediaType) ?><?php if (!empty($message['media_size'])): ?> · <?= e((string) $message['media_size']) ?> bytes<?php endif; ?></small></span>
+                                        <span><strong>Media metadata only</strong><small><?= e($mediaType !== '' ? $mediaType : 'MMS event') ?><?php if ($mediaSize > 0): ?> · <?= e((string) $mediaSize) ?> bytes<?php endif; ?> · No private image file is available for this provider event.</small></span>
                                     </div>
                                 <?php endif; ?>
                                 <footer class="message-bubble-footer">
@@ -320,7 +344,7 @@ $backToListUrl = $inboxUrl();
                     <a class="button button-quiet button-small" href="<?= e($inboxUrl(['session' => $selectedSessionId])) ?>">Latest messages</a>
                 <?php endif; ?>
             </div>
-            <p class="thread-note">History is cached oldest-to-newest. Media details appear when attachment metadata is available.</p>
+            <p class="thread-note">History is cached oldest-to-newest. Privately stored images include preview and download controls; provider-only metadata is shown without exposing unavailable files.</p>
         <?php else: ?>
             <div class="thread-placeholder">
                 <span class="thread-placeholder-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v13H4z"/><path d="m4 7 8 6 8-6"/><path d="M8 15h3"/></svg></span>

@@ -234,12 +234,88 @@ final class MediaStorage
         return ['mime_type' => 'image/jpeg', 'bytes' => $bytes];
     }
 
+    public function isAvailablePrivateImage(int $ownerId, int $mediaId): bool
+    {
+        if ($ownerId < 1 || $mediaId < 1) {
+            return false;
+        }
+        $query = $this->pdo->prepare(
+            'SELECT mime_type, compressed_path, compressed_size, thumbnail_path
+             FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1'
+        );
+        $query->execute([':id' => $mediaId, ':owner_id' => $ownerId]);
+        $media = $query->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($media) || ($media['mime_type'] ?? null) !== 'image/jpeg'
+            || !is_string($media['compressed_path'] ?? null) || !is_string($media['thumbnail_path'] ?? null)) {
+            return false;
+        }
+
+        $compressed = $this->resolvePrivatePath($media['compressed_path'], $ownerId);
+        $thumbnail = $this->resolvePrivatePath($media['thumbnail_path'], $ownerId);
+        if ($compressed === null || $thumbnail === null || !is_readable($compressed) || !is_readable($thumbnail)) {
+            return false;
+        }
+        $compressedSize = @filesize($compressed);
+        $thumbnailSize = @filesize($thumbnail);
+        return is_int($compressedSize) && $compressedSize > 0 && $compressedSize <= self::MAX_COMPRESSED_BYTES
+            && (int) $media['compressed_size'] === $compressedSize
+            && is_int($thumbnailSize) && $thumbnailSize > 0 && $thumbnailSize <= self::MAX_COMPRESSED_BYTES;
+    }
+
+    /** @param list<int> $mediaIds */
+    public function linkToMessage(int $ownerId, int $messageId, array $mediaIds): int
+    {
+        if ($ownerId < 1 || $messageId < 1 || $mediaIds === []) {
+            return 0;
+        }
+        $message = $this->pdo->prepare(
+            "SELECT 1 FROM messages WHERE id = :message_id AND owner_user_id = :owner_id
+                AND direction = 'outbound' LIMIT 1"
+        );
+        $message->execute([':message_id' => $messageId, ':owner_id' => $ownerId]);
+        if ($message->fetchColumn() === false) {
+            return 0;
+        }
+
+        $insert = $this->pdo->prepare(
+            'INSERT OR IGNORE INTO message_media (owner_user_id, message_id, media_id, created_at)
+             SELECT :owner_id, :message_id, id, :created_at FROM media
+             WHERE id = :media_id AND owner_user_id = :owner_id AND mime_type = \'image/jpeg\'
+                AND compressed_path IS NOT NULL'
+        );
+        $linked = 0;
+        $validIds = [];
+        foreach ($mediaIds as $candidate) {
+            $validId = filter_var($candidate, FILTER_VALIDATE_INT);
+            if ($validId !== false && $validId > 0) {
+                $validIds[] = (int) $validId;
+            }
+        }
+        foreach (array_values(array_unique($validIds)) as $mediaId) {
+            $insert->execute([
+                ':owner_id' => $ownerId,
+                ':message_id' => $messageId,
+                ':media_id' => $mediaId,
+                ':created_at' => gmdate('Y-m-d\TH:i:s\Z'),
+            ]);
+            $linked += $insert->rowCount();
+        }
+        return $linked;
+    }
+
     public function removeIfUnattached(int $ownerId, int $mediaId): void
     {
         $statement = $this->pdo->prepare('SELECT * FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1');
         $statement->execute([':id' => $mediaId, ':owner_id' => $ownerId]);
         $media = $statement->fetch();
         if (!is_array($media) || $media['message_id'] !== null) {
+            return;
+        }
+        $messageReference = $this->pdo->prepare(
+            'SELECT 1 FROM message_media WHERE owner_user_id = :owner_id AND media_id = :media_id LIMIT 1'
+        );
+        $messageReference->execute([':owner_id' => $ownerId, ':media_id' => $mediaId]);
+        if ($messageReference->fetchColumn() !== false) {
             return;
         }
         foreach (['scheduled_messages' => 'attachment_ids_json', 'campaigns' => 'attachment_ids_json'] as $table => $column) {

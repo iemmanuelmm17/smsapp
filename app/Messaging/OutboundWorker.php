@@ -113,7 +113,7 @@ final class OutboundWorker
                 'SELECT c.id AS campaign_id, c.owner_user_id, c.name AS campaign_name, c.sms_number, c.body,
                         c.attachment_ids_json, c.status AS campaign_status, c.consent_confirmed_at,
                         c.scheduled_at AS campaign_scheduled_at, c.timezone, c.throttle_per_minute,
-                        r.id AS recipient_id, r.recipient_number, r.attempts AS recipient_attempts,
+                        r.id AS recipient_id, r.message_id, r.recipient_number, r.attempts AS recipient_attempts,
                         r.max_attempts, r.idempotency_key
                  FROM campaigns c
                  JOIN campaign_recipients r ON r.campaign_id = c.id
@@ -215,13 +215,14 @@ final class OutboundWorker
         }
 
         try {
-            $this->provider->sendMessage(
+            $response = $this->provider->sendMessage(
                 (string) $sender['ns_domain'],
                 (string) $sender['owner_ns_user'],
                 is_string($job['session_id'] ?? null) && $job['session_id'] !== '' ? (string) $job['session_id'] : null,
                 $payload
             );
-            $this->finishScheduled($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now);
+            $providerMessageId = $this->responseMessageId($response);
+            $this->finishScheduled($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, null, $providerMessageId);
             return 'sent';
         } catch (NetSapiensException $exception) {
             return $this->handleScheduledProviderFailure($job, $exception, $now);
@@ -394,8 +395,9 @@ final class OutboundWorker
         }
 
         try {
-            $this->provider->sendMessage((string) $sender['ns_domain'], (string) $sender['owner_ns_user'], null, $payload);
-            $this->finishCampaignRecipient($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, false);
+            $response = $this->provider->sendMessage((string) $sender['ns_domain'], (string) $sender['owner_ns_user'], null, $payload);
+            $providerMessageId = $this->responseMessageId($response);
+            $this->finishCampaignRecipient($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, false, null, $providerMessageId);
             return 'sent';
         } catch (NetSapiensException $exception) {
             return $this->handleCampaignProviderFailure($job, $exception, $now);
@@ -477,12 +479,15 @@ final class OutboundWorker
         ?string $error,
         ?string $sentAt,
         DateTimeImmutable $now,
-        ?DateTimeImmutable $retryAt = null
+        ?DateTimeImmutable $retryAt = null,
+        ?string $providerMessageId = null
     ): void {
         $schedule = $status === 'queued' && $retryAt !== null ? $retryAt->format('Y-m-d\TH:i:s\Z') : (string) $job['scheduled_at'];
         $statement = $this->pdo->prepare(
             'UPDATE scheduled_messages SET status = :status, scheduled_at = :scheduled_at, sent_at = :sent_at,
-                last_error_code = :error, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
+                last_error_code = :error, provider_message_id = COALESCE(:provider_message_id, provider_message_id),
+                claimed_at = CASE WHEN :clear_claimed = 1 THEN NULL ELSE claimed_at END,
+                claim_token = NULL, updated_at = :updated_at
              WHERE id = :id AND status = \'claimed\' AND claim_token = :claim_token'
         );
         $nowSql = $now->format('Y-m-d\TH:i:s\Z');
@@ -491,6 +496,8 @@ final class OutboundWorker
             ':scheduled_at' => $schedule,
             ':sent_at' => $sentAt,
             ':error' => $error,
+            ':provider_message_id' => $providerMessageId,
+            ':clear_claimed' => $status === 'queued' ? 1 : 0,
             ':updated_at' => $nowSql,
             ':id' => (int) $job['id'],
             ':claim_token' => (string) $job['claim_token'],
@@ -513,6 +520,9 @@ final class OutboundWorker
                 ':owner' => (int) $job['owner_user_id'],
                 ':scheduled' => (int) $job['id'],
             ]);
+            if ($providerMessageId !== null && $providerMessageId !== '') {
+                $this->linkScheduledProviderMessage($job, $providerMessageId);
+            }
         }
     }
 
@@ -539,21 +549,27 @@ final class OutboundWorker
         ?string $sentAt,
         DateTimeImmutable $now,
         bool $pauseCampaign,
-        ?DateTimeImmutable $retryAt = null
+        ?DateTimeImmutable $retryAt = null,
+        ?string $providerMessageId = null
     ): void {
         $nowSql = $now->format('Y-m-d\TH:i:s\Z');
         $this->pdo->beginTransaction();
         try {
             $recipient = $this->pdo->prepare(
                 'UPDATE campaign_recipients SET status = :status, sent_at = :sent_at, last_error_code = :error,
-                    next_attempt_at = :next_attempt_at, claimed_at = NULL, claim_token = NULL, updated_at = :updated_at
+                    provider_message_id = COALESCE(:provider_message_id, provider_message_id),
+                    next_attempt_at = :next_attempt_at,
+                    claimed_at = CASE WHEN :clear_claimed = 1 THEN NULL ELSE claimed_at END,
+                    claim_token = NULL, updated_at = :updated_at
                  WHERE id = :id AND status = \'sending\' AND claim_token = :claim_token'
             );
             $recipient->execute([
                 ':status' => $recipientStatus,
                 ':sent_at' => $sentAt,
                 ':error' => $error,
+                ':provider_message_id' => $providerMessageId,
                 ':next_attempt_at' => $retryAt?->format('Y-m-d\TH:i:s\Z'),
+                ':clear_claimed' => $recipientStatus === 'queued' ? 1 : 0,
                 ':updated_at' => $nowSql,
                 ':id' => (int) $job['recipient_id'],
                 ':claim_token' => (string) $job['claim_token'],
@@ -605,6 +621,9 @@ final class OutboundWorker
                 ':id' => $campaignId,
                 ':claim_token' => (string) $job['claim_token'],
             ]);
+            if ($providerMessageId !== null && $providerMessageId !== '') {
+                $this->linkCampaignProviderMessage($job, $providerMessageId);
+            }
             $this->pdo->commit();
         } catch (Throwable $exception) {
             if ($this->pdo->inTransaction()) {
@@ -714,6 +733,87 @@ final class OutboundWorker
             return in_array($state['status'], ['opted_out', 'revoked'], true) ? 'recipient_opted_out' : 'consent_required';
         }
         return 'eligible';
+    }
+
+    private function responseMessageId(array $response): ?string
+    {
+        foreach (['id', 'message-id', 'message_id'] as $key) {
+            $value = $response[$key] ?? null;
+            if (!is_string($value) && !is_int($value)) {
+                continue;
+            }
+            $messageId = trim((string) $value);
+            if ($messageId !== '' && strlen($messageId) <= 255) {
+                return $messageId;
+            }
+        }
+        return null;
+    }
+
+    private function cachedOutboundMessageId(int $ownerId, string $providerMessageId, ?string $sessionId = null): ?int
+    {
+        $query = $this->pdo->prepare(
+            "SELECT id, session_id FROM messages
+             WHERE owner_user_id = :owner_id AND ns_message_id = :provider_message_id
+                AND direction = 'outbound' LIMIT 1"
+        );
+        $query->execute([':owner_id' => $ownerId, ':provider_message_id' => $providerMessageId]);
+        $message = $query->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($message)
+            || ($sessionId !== null && $sessionId !== '' && (string) $message['session_id'] !== $sessionId)) {
+            return null;
+        }
+        $messageId = filter_var($message['id'] ?? null, FILTER_VALIDATE_INT);
+        return $messageId !== false && $messageId > 0 ? (int) $messageId : null;
+    }
+
+    private function linkScheduledProviderMessage(array $job, string $providerMessageId): void
+    {
+        $ownerId = (int) $job['owner_user_id'];
+        $sessionId = is_string($job['session_id'] ?? null) && $job['session_id'] !== '' ? (string) $job['session_id'] : null;
+        $messageId = $this->cachedOutboundMessageId($ownerId, $providerMessageId, $sessionId);
+        if ($messageId === null) {
+            return;
+        }
+        $update = $this->pdo->prepare(
+            'UPDATE scheduled_messages SET message_id = :message_id
+             WHERE id = :id AND owner_user_id = :owner_id
+                AND (message_id IS NULL OR message_id = :expected_message_id)'
+        );
+        $update->execute([
+            ':message_id' => $messageId,
+            ':expected_message_id' => $messageId,
+            ':id' => (int) $job['id'],
+            ':owner_id' => $ownerId,
+        ]);
+        if ($update->rowCount() === 1 || (int) ($job['message_id'] ?? 0) === $messageId) {
+            $this->media->linkToMessage($ownerId, $messageId, $this->decodeAttachments((string) ($job['attachment_ids_json'] ?? '[]')));
+        }
+    }
+
+    private function linkCampaignProviderMessage(array $job, string $providerMessageId): void
+    {
+        $ownerId = (int) $job['owner_user_id'];
+        $messageId = $this->cachedOutboundMessageId($ownerId, $providerMessageId);
+        if ($messageId === null) {
+            return;
+        }
+        $update = $this->pdo->prepare(
+            'UPDATE campaign_recipients SET message_id = :message_id
+             WHERE id = :recipient_id AND campaign_id = :campaign_id
+                AND (message_id IS NULL OR message_id = :expected_message_id)
+                AND EXISTS (SELECT 1 FROM campaigns c WHERE c.id = campaign_recipients.campaign_id AND c.owner_user_id = :owner_id)'
+        );
+        $update->execute([
+            ':message_id' => $messageId,
+            ':expected_message_id' => $messageId,
+            ':recipient_id' => (int) $job['recipient_id'],
+            ':campaign_id' => (int) $job['campaign_id'],
+            ':owner_id' => $ownerId,
+        ]);
+        if ($update->rowCount() === 1 || (int) ($job['message_id'] ?? 0) === $messageId) {
+            $this->media->linkToMessage($ownerId, $messageId, $this->decodeAttachments((string) ($job['attachment_ids_json'] ?? '[]')));
+        }
     }
 
     /** @return list<string> */
