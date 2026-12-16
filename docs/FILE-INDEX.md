@@ -128,6 +128,7 @@ database/
   migrations/009_phase7_notifications.sql Opt-in SMTP notification preferences, queue, indexes, and owner triggers
   migrations/010_phase8_operations.sql Webhook payload-purge timestamp and retention index
   migrations/011_message_media_links.sql Provider-message correlation and owner-scoped outbound media links
+  migrations/012_outbound_message_dependencies.sql MMS-before-SMS dependency for image-plus-text sends
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers

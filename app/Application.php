@@ -124,7 +124,7 @@ final class Application
         $operationsController = new OperationsController($operationsReports, $auth, $this->view, $appName);
         $conversationExportController = new ConversationExportController($auth, $conversationExports, $settings);
         $contactsController = new ContactsController($pdo, new ContactsService($pdo, $provider), $auth, $this->view, $this->logger, $appName);
-        $outboundController = new OutboundController($pdo, $auth, $this->view, $appName);
+        $outboundController = new OutboundController($pdo, $auth, $this->view, $appName, $provider);
         $messagingController = new MessagingController($pdo, $auth, $provider, $crypto, $settings, $this->view, $this->logger, $appName);
         $webhookController = new WebhookController($pdo, new WebhookEventProcessor($pdo, $crypto));
 

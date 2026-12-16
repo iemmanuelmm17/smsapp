@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace SmsApp\Http\Controllers;
 
+use DateTimeImmutable;
 use DateTimeZone;
 use PDO;
 use SmsApp\Database\AuditLog;
@@ -12,7 +13,9 @@ use SmsApp\Http\View;
 use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\MediaStorage;
 use SmsApp\Messaging\OutboundService;
+use SmsApp\Messaging\OutboundWorker;
 use SmsApp\Messaging\PhoneNumber;
+use SmsApp\NetSapiens\MessagingProviderInterface;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Support\Flash;
@@ -23,16 +26,19 @@ final class OutboundController
 {
     private readonly MediaStorage $media;
     private readonly OutboundService $outbound;
+    private readonly OutboundWorker $outboundWorker;
     private readonly AutoReplyRulesService $autoReplyRules;
 
     public function __construct(
         private readonly PDO $pdo,
         private readonly Auth $auth,
         private readonly View $view,
-        private readonly string $appName
+        private readonly string $appName,
+        MessagingProviderInterface $provider
     ) {
         $this->media = new MediaStorage($pdo);
         $this->outbound = new OutboundService($pdo, $this->media);
+        $this->outboundWorker = new OutboundWorker($pdo, $provider, $this->media);
         $this->autoReplyRules = new AutoReplyRulesService($pdo, $this->outbound);
     }
 
@@ -97,14 +103,72 @@ final class OutboundController
                 $request->postString('scheduled_local'),
                 $this->outbound->preferences($ownerId)
             );
-            $this->audit($request, $user, 'outbound.queued', 'scheduled_message', (int) $result['id'], (string) $result['message_type']);
-            $when = $result['scheduled_at'] <= gmdate('Y-m-d\TH:i:s\Z') ? 'now' : $result['local_time'] . ' ' . $result['timezone'];
-            Flash::put('success', sprintf(
-                '%s queued for %d recipient(s), at %s. Sender assignment, opt-out status, and quiet hours are checked again by the worker.',
-                strtoupper((string) $result['message_type']),
-                (int) $result['recipient_count'],
-                $when
-            ));
+            $parts = is_array($result['parts'] ?? null) ? $result['parts'] : [$result];
+            $partTypes = array_values(array_unique(array_map(
+                static fn (array $part): string => strtoupper((string) ($part['message_type'] ?? 'sms')),
+                $parts
+            )));
+            $messageDescription = count($parts) > 1 ? 'MMS image and text SMS' : (string) ($partTypes[0] ?? 'SMS');
+            $scheduleTime = new DateTimeImmutable((string) $result['scheduled_at'], new DateTimeZone('UTC'));
+            $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+            $sendImmediately = $scheduleTime <= $now;
+            $outcomes = [];
+            if ($sendImmediately) {
+                foreach ($parts as $part) {
+                    $outcomes[] = $this->outboundWorker->sendScheduledMessageImmediately(
+                        $ownerId,
+                        (int) $part['id']
+                    );
+                }
+            }
+
+            $auditAction = $sendImmediately ? 'outbound.send_attempted' : 'outbound.scheduled';
+            if ($sendImmediately && $outcomes !== []
+                && count(array_filter($outcomes, static fn (array $outcome): bool => ($outcome['status'] ?? '') === 'sent')) === count($outcomes)) {
+                $auditAction = 'outbound.sent';
+            }
+            $this->audit(
+                $request,
+                $user,
+                $auditAction,
+                'scheduled_message',
+                (int) $result['id'],
+                strtolower(implode('+', $partTypes))
+            );
+
+            if (!$sendImmediately) {
+                Flash::put('success', sprintf(
+                    '%s scheduled for %d recipient(s), at %s %s. Sender assignment, active opt-outs, and quiet hours are checked before delivery.',
+                    $messageDescription,
+                    (int) $result['recipient_count'],
+                    $result['local_time'],
+                    $result['timezone']
+                ));
+            } else {
+                $sentCount = count(array_filter($outcomes, static fn (array $outcome): bool => ($outcome['status'] ?? '') === 'sent'));
+                $uncertain = count(array_filter($outcomes, static fn (array $outcome): bool => ($outcome['error_code'] ?? null) === 'delivery_uncertain')) > 0;
+                $failed = count(array_filter($outcomes, static fn (array $outcome): bool => in_array(($outcome['status'] ?? ''), ['failed', 'cancelled'], true)));
+                $waiting = count($outcomes) - $sentCount - $failed;
+
+                if ($sentCount === count($outcomes)) {
+                    Flash::put('success', sprintf(
+                        '%s sent immediately to %d recipient(s). Sender assignment and active opt-outs were checked before delivery.',
+                        $messageDescription,
+                        (int) $result['recipient_count']
+                    ));
+                } elseif ($uncertain) {
+                    Flash::put('error', 'The provider response was uncertain for one or more message parts. Do not resend until you verify whether they were accepted; check the Outbound delivery list for each part.');
+                } elseif ($failed > 0 && $sentCount > 0) {
+                    Flash::put('error', 'Some message parts were accepted and others failed. Check the Outbound delivery list before retrying to avoid duplicates.');
+                } elseif ($failed > 0) {
+                    Flash::put('error', 'The message could not be sent. Review the Outbound delivery list for the delivery status before trying again.');
+                } elseif ($waiting > 0) {
+                    Flash::put('success', sprintf(
+                        '%s is still scheduled or already being processed. Quiet hours and delivery safeguards remain in effect.',
+                        $messageDescription
+                    ));
+                }
+            }
         } catch (HttpException $exception) {
             if (is_array($mediaRecord)) {
                 $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);

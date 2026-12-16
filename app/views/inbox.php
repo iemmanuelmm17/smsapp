@@ -495,7 +495,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                         <?php endforeach; ?>
                     </select>
                     <label class="sr-only" for="inbox-reply-body">Write a reply</label>
-                    <textarea id="inbox-reply-body" name="body" rows="2" maxlength="5000" required placeholder="Write a reply…" data-reply-body></textarea>
+                    <textarea id="inbox-reply-body" name="body" rows="2" maxlength="5000" placeholder="Write a reply or attach an image…" data-reply-body></textarea>
                     <div class="image-preview inbox-reply-image-preview" data-image-preview-container hidden>
                         <img id="inbox-reply-image" alt="Selected image attachment preview">
                         <span data-image-preview-status></span>
@@ -517,11 +517,11 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                             <span class="inbox-reply-counter" data-reply-counter>0 / 5,000</span>
                         </div>
                         <details class="inbox-send-info">
-                            <summary aria-label="Delivery and opt-out information" title="Sender assignment, active opt-outs, and quiet hours are checked before sending.">
+                            <summary aria-label="Delivery and opt-out information" title="Replies send immediately unless quiet hours defer them; active opt-outs are checked before delivery.">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
                                 <span class="sr-only">Delivery information</span>
                             </summary>
-                            <div class="inbox-send-info-popover" role="note">Replies queue immediately. Sender assignment, active recipient opt-outs, and quiet hours are checked before delivery.</div>
+                            <div class="inbox-send-info-popover" role="note">Replies send immediately unless quiet hours defer them. Sender assignment and active recipient opt-outs are checked before delivery. If you attach an image with text, the image-only MMS and text SMS are sent separately.</div>
                         </details>
                         <button class="button button-primary inbox-reply-send" type="submit">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10.8 13.2"/><path d="m21 3-6.5 18-3.7-7.8L3 9.5 21 3Z"/></svg><span>Send reply</span>

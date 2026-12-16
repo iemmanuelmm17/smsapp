@@ -173,7 +173,11 @@ final class OutboundService
         }
     }
 
-    /** @param list<string> $recipients */
+    /** @param list<string> $recipients
+     *  @return array{id:int, scheduled_at:string, local_time:string, timezone:string,
+     *      message_type:string, recipient_count:int, depends_on_id:?int, parts:list<array{id:int, scheduled_at:string,
+     *      local_time:string, timezone:string, message_type:string, recipient_count:int, depends_on_id:?int}>}
+     */
     public function createScheduledMessage(
         int $ownerId,
         string $smsNumber,
@@ -187,48 +191,89 @@ final class OutboundService
         $smsNumber = PhoneNumber::normalize($smsNumber);
         $sender = $this->assertSender($ownerId, $smsNumber);
         $recipients = $this->normalizeRecipients($recipients, 100);
-        $body = $this->validateBody($body);
+        $body = trim($body);
+        if ($body !== '' || $mediaId === null) {
+            $body = $this->validateBody($body);
+        }
         $this->assertNotOptedOut($ownerId, $smsNumber, $recipients);
         $this->validateAttachment($ownerId, $mediaId);
         $sessionId = $this->validateSession($ownerId, $sender, $recipients, $sessionId);
-        $type = $mediaId === null ? 'sms' : 'mms';
-        $scheduled = $this->resolveSchedule($scheduledLocal, $preferences);
 
+        // NetSapiens accepts media-only MMS requests. If the composer also has text,
+        // persist two independently claimable jobs so neither provider POST combines it.
+        $parts = [];
+        if ($mediaId !== null) {
+            $parts[] = ['body' => '', 'media_id' => $mediaId, 'depends_on_part' => null];
+            if ($body !== '') {
+                // The SMS must not be claimed until the MMS request has reached a
+                // terminal state, even if the browser and queue worker race.
+                $parts[] = ['body' => $body, 'media_id' => null, 'depends_on_part' => 0];
+            }
+        } else {
+            $parts[] = ['body' => $body, 'media_id' => null, 'depends_on_part' => null];
+        }
+
+        $scheduled = $this->resolveSchedule($scheduledLocal, $preferences);
         $now = self::utcNow();
         $recipientsJson = json_encode($recipients, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $attachmentsJson = json_encode($mediaId === null ? [] : [$mediaId], JSON_THROW_ON_ERROR);
-        $idempotencyKey = bin2hex(random_bytes(32));
         $insert = $this->pdo->prepare(
             'INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, attachment_ids_json,
                 scheduled_at, timezone, status, attempts, max_lateness_seconds, created_at, updated_at,
-                message_type, recipients_json, session_id, idempotency_key, max_attempts)
+                message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id)
              VALUES (:owner_id, :sms_number, :recipient_number, :body, :attachment_ids, :scheduled_at, :timezone,
                 \'queued\', 0, 86400, :created_at, :updated_at, :message_type, :recipients_json, :session_id,
-                :idempotency_key, 5)'
+                :idempotency_key, 5, :depends_on_id)'
         );
-        $insert->execute([
-            ':owner_id' => $ownerId,
-            ':sms_number' => $smsNumber,
-            ':recipient_number' => $recipients[0],
-            ':body' => $body,
-            ':attachment_ids' => $attachmentsJson,
-            ':scheduled_at' => $scheduled['utc'],
-            ':timezone' => (string) $preferences['timezone'],
-            ':created_at' => $now,
-            ':updated_at' => $now,
-            ':message_type' => $type,
-            ':recipients_json' => $recipientsJson,
-            ':session_id' => $sessionId,
-            ':idempotency_key' => $idempotencyKey,
-        ]);
-        return [
-            'id' => (int) $this->pdo->lastInsertId(),
-            'scheduled_at' => $scheduled['utc'],
-            'local_time' => $scheduled['local'],
-            'timezone' => $scheduled['timezone'],
-            'message_type' => $type,
-            'recipient_count' => count($recipients),
-        ];
+        $createdParts = [];
+        $ownsTransaction = !$this->pdo->inTransaction();
+        if ($ownsTransaction) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            foreach ($parts as $part) {
+                $partMediaId = $part['media_id'];
+                $messageType = $partMediaId === null ? 'sms' : 'mms';
+                $dependencyPart = $part['depends_on_part'];
+                $dependsOnId = $dependencyPart === null ? null : (int) $createdParts[(int) $dependencyPart]['id'];
+                $insert->execute([
+                    ':owner_id' => $ownerId,
+                    ':sms_number' => $smsNumber,
+                    ':recipient_number' => $recipients[0],
+                    ':body' => $part['body'],
+                    ':attachment_ids' => json_encode($partMediaId === null ? [] : [$partMediaId], JSON_THROW_ON_ERROR),
+                    ':scheduled_at' => $scheduled['utc'],
+                    ':timezone' => (string) $preferences['timezone'],
+                    ':created_at' => $now,
+                    ':updated_at' => $now,
+                    ':message_type' => $messageType,
+                    ':recipients_json' => $recipientsJson,
+                    ':session_id' => $sessionId,
+                    ':idempotency_key' => bin2hex(random_bytes(32)),
+                    ':depends_on_id' => $dependsOnId,
+                ]);
+                $createdParts[] = [
+                    'id' => (int) $this->pdo->lastInsertId(),
+                    'scheduled_at' => $scheduled['utc'],
+                    'local_time' => $scheduled['local'],
+                    'timezone' => $scheduled['timezone'],
+                    'message_type' => $messageType,
+                    'recipient_count' => count($recipients),
+                    'depends_on_id' => $dependsOnId,
+                ];
+            }
+            if ($ownsTransaction) {
+                $this->pdo->commit();
+            }
+        } catch (Throwable $exception) {
+            if ($ownsTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+
+        $summary = $createdParts[0];
+        $summary['parts'] = $createdParts;
+        return $summary;
     }
 
     /** @param list<string> $recipients */
@@ -321,26 +366,35 @@ final class OutboundService
 
     public function controlScheduledMessage(int $ownerId, int $messageId, string $action, bool $confirmNotDelivered = false): void
     {
-        if ($action === 'cancel') {
-            $update = $this->pdo->prepare(
-                'UPDATE scheduled_messages SET status = \'cancelled\', updated_at = :now
-                 WHERE id = :id AND owner_user_id = :owner_id AND status = \'queued\''
-            );
-            $update->execute([':now' => self::utcNow(), ':id' => $messageId, ':owner_id' => $ownerId]);
-        } elseif ($action === 'retry_uncertain' && $confirmNotDelivered) {
-            $update = $this->pdo->prepare(
-                'UPDATE scheduled_messages SET status = \'queued\', attempts = 0, scheduled_at = :now,
-                    last_error_code = NULL, claimed_at = NULL, claim_token = NULL, updated_at = :now
-                 WHERE id = :id AND owner_user_id = :owner_id AND status = \'failed\' AND last_error_code = \'delivery_uncertain\''
-            );
-            $update->execute([':now' => self::utcNow(), ':id' => $messageId, ':owner_id' => $ownerId]);
-        } else {
-            throw new HttpException(422, 'invalid_schedule_action', 'Choose a valid scheduled-message action and confirm any uncertain retry.');
-        }
-        if ($update->rowCount() !== 1) {
-            throw new HttpException(409, 'scheduled_message_not_actionable', 'That queued message could not be changed. Refresh the page and review its current status.');
-        }
-        if (in_array($action, ['cancel', 'retry_uncertain'], true)) {
+        $now = self::utcNow();
+        $this->pdo->beginTransaction();
+        try {
+            if ($action === 'cancel') {
+                $update = $this->pdo->prepare(
+                    'UPDATE scheduled_messages SET status = \'cancelled\', updated_at = :now
+                     WHERE id = :id AND owner_user_id = :owner_id AND status = \'queued\''
+                );
+                $update->execute([':now' => $now, ':id' => $messageId, ':owner_id' => $ownerId]);
+            } elseif ($action === 'retry_uncertain' && $confirmNotDelivered) {
+                $update = $this->pdo->prepare(
+                    'UPDATE scheduled_messages SET status = \'queued\', attempts = 0, scheduled_at = :now,
+                        last_error_code = NULL, claimed_at = NULL, claim_token = NULL, updated_at = :now
+                     WHERE id = :id AND owner_user_id = :owner_id AND status = \'failed\' AND last_error_code = \'delivery_uncertain\''
+                );
+                $update->execute([':now' => $now, ':id' => $messageId, ':owner_id' => $ownerId]);
+            } else {
+                throw new HttpException(422, 'invalid_schedule_action', 'Choose a valid scheduled-message action and confirm any uncertain retry.');
+            }
+            if ($update->rowCount() !== 1) {
+                throw new HttpException(409, 'scheduled_message_not_actionable', 'That queued message could not be changed. Refresh the page and review its current status.');
+            }
+            if ($action === 'cancel') {
+                $cancelDependent = $this->pdo->prepare(
+                    'UPDATE scheduled_messages SET status = \'cancelled\', updated_at = :now
+                     WHERE owner_user_id = :owner_id AND depends_on_id = :message_id AND status = \'queued\''
+                );
+                $cancelDependent->execute([':now' => $now, ':owner_id' => $ownerId, ':message_id' => $messageId]);
+            }
             $eventStatus = $action === 'cancel' ? 'cancelled' : 'queued';
             $detail = $action === 'cancel' ? 'cancelled_by_owner' : null;
             $event = $this->pdo->prepare(
@@ -350,10 +404,16 @@ final class OutboundService
             $event->execute([
                 ':status' => $eventStatus,
                 ':detail' => $detail,
-                ':now' => self::utcNow(),
+                ':now' => $now,
                 ':owner_id' => $ownerId,
                 ':scheduled_id' => $messageId,
             ]);
+            $this->pdo->commit();
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
         }
     }
 

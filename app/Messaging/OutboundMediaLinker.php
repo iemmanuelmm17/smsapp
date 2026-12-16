@@ -150,23 +150,28 @@ final class OutboundMediaLinker
     private function recentScheduledCandidates(int $ownerId, string $body, array $windows): array
     {
         [$timeConditions, $timeParameters] = $this->timeConditions('claimed_at', 'sent_at', $windows, 'scheduled');
+        // Empty-body MMS events must still match stored image jobs, even when a
+        // scheduled legacy row or campaign retains separate typed text.
+        $bodyCondition = trim($body) === '' ? "attachment_ids_json <> '[]'" : 'body = :body';
         $query = $this->pdo->prepare(
             'SELECT id AS job_id, NULL AS campaign_id, owner_user_id, sms_number, body, session_id,
                     recipients_json, attachment_ids_json, status, last_error_code, claimed_at, sent_at,
                     provider_message_id, message_id
              FROM scheduled_messages
-             WHERE owner_user_id = :owner_id AND body = :body AND attachment_ids_json <> \'[]\'
+             WHERE owner_user_id = :owner_id
+                AND ' . $bodyCondition . '
+                AND attachment_ids_json <> \'[]\'
                 AND (provider_message_id IS NULL OR provider_message_id = \'\')
                 AND (message_id IS NULL OR message_id = :message_id)
                 AND (status IN (\'claimed\', \'sent\') OR (status = \'failed\' AND last_error_code = \'delivery_uncertain\'))
                 AND ' . $timeConditions . '
              ORDER BY COALESCE(sent_at, claimed_at) DESC, id DESC LIMIT ' . (self::MAX_CANDIDATES + 1)
         );
-        $query->execute(array_merge([
-            ':owner_id' => $ownerId,
-            ':body' => $body,
-            ':message_id' => 0,
-        ], $timeParameters));
+        $parameters = array_merge([':owner_id' => $ownerId, ':message_id' => 0], $timeParameters);
+        if (trim($body) !== '') {
+            $parameters[':body'] = $body;
+        }
+        $query->execute($parameters);
         $rows = $query->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$row) {
             $row['kind'] = 'scheduled';
@@ -184,24 +189,27 @@ final class OutboundMediaLinker
     private function recentCampaignCandidates(int $ownerId, string $body, array $windows): array
     {
         [$timeConditions, $timeParameters] = $this->timeConditions('r.claimed_at', 'r.sent_at', $windows, 'campaign');
+        $bodyCondition = trim($body) === '' ? "c.attachment_ids_json <> '[]'" : 'c.body = :body';
         $query = $this->pdo->prepare(
             'SELECT r.id AS job_id, r.campaign_id, c.owner_user_id, c.sms_number, c.body,
                     NULL AS session_id, r.recipient_number, c.attachment_ids_json,
                     r.status, r.last_error_code, r.claimed_at, r.sent_at, r.provider_message_id, r.message_id
              FROM campaign_recipients r
              JOIN campaigns c ON c.id = r.campaign_id
-             WHERE c.owner_user_id = :owner_id AND c.body = :body AND c.attachment_ids_json <> \'[]\'
+             WHERE c.owner_user_id = :owner_id
+                AND ' . $bodyCondition . '
+                AND c.attachment_ids_json <> \'[]\'
                 AND (r.provider_message_id IS NULL OR r.provider_message_id = \'\')
                 AND (r.message_id IS NULL OR r.message_id = :message_id)
                 AND (r.status IN (\'sending\', \'sent\', \'delivered\') OR (r.status = \'failed\' AND r.last_error_code = \'delivery_uncertain\'))
                 AND ' . $timeConditions . '
              ORDER BY COALESCE(r.sent_at, r.claimed_at) DESC, r.id DESC LIMIT ' . (self::MAX_CANDIDATES + 1)
         );
-        $query->execute(array_merge([
-            ':owner_id' => $ownerId,
-            ':body' => $body,
-            ':message_id' => 0,
-        ], $timeParameters));
+        $parameters = array_merge([':owner_id' => $ownerId, ':message_id' => 0], $timeParameters);
+        if (trim($body) !== '') {
+            $parameters[':body'] = $body;
+        }
+        $query->execute($parameters);
         $rows = $query->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as &$row) {
             $row['kind'] = 'campaign';
@@ -246,10 +254,17 @@ final class OutboundMediaLinker
         string $occurredAt,
         string $receivedAt
     ): bool {
+        $mediaIds = $this->decodeMediaIds((string) ($candidate['attachment_ids_json'] ?? '[]'));
+        $bodyMatches = (string) ($candidate['body'] ?? '') === $body;
+        $mediaOnlyMmsMatches = trim($body) === '' && $mediaIds !== [];
+        // Campaigns now send image and typed text as separate MMS and SMS calls.
+        // Never associate the later text SMS event with the campaign's private image.
+        $campaignTextEvent = ($candidate['kind'] ?? '') === 'campaign' && trim($body) !== '';
         if ((int) ($candidate['owner_user_id'] ?? 0) !== $ownerId
-            || (string) ($candidate['body'] ?? '') !== $body
+            || $campaignTextEvent
+            || (!$bodyMatches && !$mediaOnlyMmsMatches)
             || (int) ($candidate['message_id'] ?? 0) > 0
-            || $this->decodeMediaIds((string) ($candidate['attachment_ids_json'] ?? '[]')) === []) {
+            || $mediaIds === []) {
             return false;
         }
         if (($candidate['status'] ?? '') === 'failed' && ($candidate['last_error_code'] ?? '') !== 'delivery_uncertain') {

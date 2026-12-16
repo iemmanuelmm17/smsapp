@@ -63,12 +63,120 @@ final class OutboundWorker
         return $result;
     }
 
+    /**
+     * Process one due row synchronously from a browser request without draining the
+     * background queue. The same claim token and preflight checks still guard the send.
+     * @return array{status:string, error_code:?string, scheduled_at:string}
+     */
+    public function sendScheduledMessageImmediately(
+        int $ownerId,
+        int $scheduledMessageId,
+        ?DateTimeImmutable $now = null
+    ): array {
+        $now ??= new DateTimeImmutable('now', new DateTimeZone('UTC'));
+        $now = $now->setTimezone(new DateTimeZone('UTC'));
+        $job = $this->claimScheduledById(
+            $ownerId,
+            $scheduledMessageId,
+            $now->format('Y-m-d\TH:i:s\Z')
+        );
+        if ($job !== null) {
+            $this->sendScheduled($job, $now);
+        }
+
+        $state = $this->pdo->prepare(
+            'SELECT status, last_error_code, scheduled_at FROM scheduled_messages
+             WHERE id = :id AND owner_user_id = :owner_id LIMIT 1'
+        );
+        $state->execute([':id' => $scheduledMessageId, ':owner_id' => $ownerId]);
+        $row = $state->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($row)) {
+            return ['status' => 'not_found', 'error_code' => null, 'scheduled_at' => ''];
+        }
+        return [
+            'status' => (string) $row['status'],
+            'error_code' => is_string($row['last_error_code'] ?? null) ? (string) $row['last_error_code'] : null,
+            'scheduled_at' => (string) $row['scheduled_at'],
+        ];
+    }
+
+    private function claimScheduledById(int $ownerId, int $scheduledMessageId, string $now): ?array
+    {
+        if ($ownerId < 1 || $scheduledMessageId < 1) {
+            return null;
+        }
+        $this->pdo->beginTransaction();
+        try {
+            $select = $this->pdo->prepare(
+                'SELECT * FROM scheduled_messages
+                 WHERE id = :id AND owner_user_id = :owner_id AND status = \'queued\' AND scheduled_at <= :now
+                    AND (depends_on_id IS NULL OR EXISTS (
+                        SELECT 1 FROM scheduled_messages dependency
+                        WHERE dependency.id = scheduled_messages.depends_on_id
+                            AND dependency.owner_user_id = scheduled_messages.owner_user_id
+                            AND (dependency.status = \'sent\' OR (dependency.status = \'failed\'
+                                AND COALESCE(dependency.last_error_code, \'\') <> \'delivery_uncertain\'))
+                    ))
+                 LIMIT 1'
+            );
+            $select->execute([':id' => $scheduledMessageId, ':owner_id' => $ownerId, ':now' => $now]);
+            $row = $select->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row)) {
+                $this->pdo->commit();
+                return null;
+            }
+            $token = bin2hex(random_bytes(24));
+            $update = $this->pdo->prepare(
+                'UPDATE scheduled_messages SET status = \'claimed\', attempts = attempts + 1,
+                    claimed_at = :claimed_at, claim_token = :claim_token, updated_at = :updated_at
+                 WHERE id = :id AND owner_user_id = :owner_id AND status = \'queued\' AND scheduled_at <= :now
+                    AND (depends_on_id IS NULL OR EXISTS (
+                        SELECT 1 FROM scheduled_messages dependency
+                        WHERE dependency.id = scheduled_messages.depends_on_id
+                            AND dependency.owner_user_id = scheduled_messages.owner_user_id
+                            AND (dependency.status = \'sent\' OR (dependency.status = \'failed\'
+                                AND COALESCE(dependency.last_error_code, \'\') <> \'delivery_uncertain\'))
+                    ))'
+            );
+            $update->execute([
+                ':claimed_at' => $now,
+                ':claim_token' => $token,
+                ':updated_at' => $now,
+                ':id' => $scheduledMessageId,
+                ':owner_id' => $ownerId,
+                ':now' => $now,
+            ]);
+            if ($update->rowCount() !== 1) {
+                $this->pdo->rollBack();
+                return null;
+            }
+            $this->pdo->commit();
+            $row['status'] = 'claimed';
+            $row['attempts'] = (int) $row['attempts'] + 1;
+            $row['claimed_at'] = $now;
+            $row['claim_token'] = $token;
+            return $row;
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+    }
+
     private function claimScheduled(string $now): ?array
     {
         $this->pdo->beginTransaction();
         try {
             $select = $this->pdo->prepare(
                 'SELECT * FROM scheduled_messages WHERE status = \'queued\' AND scheduled_at <= :now
+                    AND (depends_on_id IS NULL OR EXISTS (
+                        SELECT 1 FROM scheduled_messages dependency
+                        WHERE dependency.id = scheduled_messages.depends_on_id
+                            AND dependency.owner_user_id = scheduled_messages.owner_user_id
+                            AND (dependency.status = \'sent\' OR (dependency.status = \'failed\'
+                                AND COALESCE(dependency.last_error_code, \'\') <> \'delivery_uncertain\'))
+                    ))
                  ORDER BY scheduled_at, id LIMIT 1'
             );
             $select->execute([':now' => $now]);
@@ -81,7 +189,14 @@ final class OutboundWorker
             $update = $this->pdo->prepare(
                 'UPDATE scheduled_messages SET status = \'claimed\', attempts = attempts + 1,
                     claimed_at = :claimed_at, claim_token = :claim_token, updated_at = :updated_at
-                 WHERE id = :id AND status = \'queued\''
+                 WHERE id = :id AND status = \'queued\'
+                    AND (depends_on_id IS NULL OR EXISTS (
+                        SELECT 1 FROM scheduled_messages dependency
+                        WHERE dependency.id = scheduled_messages.depends_on_id
+                            AND dependency.owner_user_id = scheduled_messages.owner_user_id
+                            AND (dependency.status = \'sent\' OR (dependency.status = \'failed\'
+                                AND COALESCE(dependency.last_error_code, \'\') <> \'delivery_uncertain\'))
+                    ))'
             );
             $update->execute([
                 ':claimed_at' => $now,
@@ -162,7 +277,7 @@ final class OutboundWorker
         }
     }
 
-    private function sendScheduled(array $job, DateTimeImmutable $now): string
+    private function sendScheduled(array $job, DateTimeImmutable $now, bool $allowRateLimitRetry = true): string
     {
         $ownerId = (int) $job['owner_user_id'];
         $recipients = $this->decodeRecipients((string) $job['recipients_json']);
@@ -199,6 +314,9 @@ final class OutboundWorker
                     return 'deferred';
                 }
             }
+            // Split a legacy text-plus-image row before media preflight so that a
+            // missing/corrupt image cannot discard its separately deliverable text.
+            $job = $this->separateLegacyScheduledMmsText($job, $now);
             $payload = $this->messagePayload($ownerId, $job, $recipients);
 
             // Active opt-out and sender assignment are checked again immediately before the
@@ -225,7 +343,7 @@ final class OutboundWorker
             $this->finishScheduled($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, null, $providerMessageId);
             return 'sent';
         } catch (NetSapiensException $exception) {
-            return $this->handleScheduledProviderFailure($job, $exception, $now);
+            return $this->handleScheduledProviderFailure($job, $exception, $now, $allowRateLimitRetry);
         } catch (Throwable) {
             $this->finishScheduled($job, 'failed', 'delivery_uncertain', null, $now);
             return 'uncertain';
@@ -341,9 +459,6 @@ final class OutboundWorker
         $ownerId = (int) $job['owner_user_id'];
         $recipient = (string) $job['recipient_number'];
         $smsNumber = (string) $job['sms_number'];
-        $campaignId = (int) $job['campaign_id'];
-        $token = (string) $job['claim_token'];
-        $recipientId = (int) $job['recipient_id'];
 
         try {
             $sender = $this->senderForOwner($ownerId, $smsNumber);
@@ -364,24 +479,25 @@ final class OutboundWorker
                 $this->finishCampaignRecipient($job, 'failed', 'invalid_attachment', null, $now, false);
                 return 'failed';
             }
-            $payload = [
-                'type' => $attachments === [] ? 'sms' : 'mms',
-                'message' => (string) $job['body'],
-                'destination' => $recipient,
-                'from-number' => $smsNumber,
-            ];
+
+            $payloads = [];
             if ($attachments !== []) {
-                $attachment = $this->media->attachmentForSend($ownerId, $attachments[0]);
-                if ($attachment === null) {
-                    $this->finishCampaignRecipient($job, 'failed', 'invalid_attachment', null, $now, false);
-                    return 'failed';
-                }
-                $payload['data'] = base64_encode($attachment['bytes']);
-                $payload['mime-type'] = $attachment['mime_type'];
-                $payload['size'] = strlen($attachment['bytes']);
+                $mmsJob = $job;
+                $mmsJob['message_type'] = 'mms';
+                $payloads[] = ['type' => 'mms', 'payload' => $this->messagePayload($ownerId, $mmsJob, [$recipient])];
+            }
+            if (trim((string) $job['body']) !== '') {
+                $smsJob = $job;
+                $smsJob['message_type'] = 'sms';
+                $smsJob['attachment_ids_json'] = '[]';
+                $payloads[] = ['type' => 'sms', 'payload' => $this->messagePayload($ownerId, $smsJob, [$recipient])];
+            }
+            if ($payloads === []) {
+                $this->finishCampaignRecipient($job, 'failed', 'invalid_message', null, $now, false);
+                return 'failed';
             }
 
-            // Campaign recipients can opt out while media and provider payloads are prepared.
+            // Recheck sender ownership and active opt-out after media preflight, before any POST.
             $sender = $this->senderForOwner($ownerId, $smsNumber);
             $finalEligibility = $this->eligibility($ownerId, $smsNumber, [$recipient]);
             if ($finalEligibility !== 'eligible') {
@@ -394,8 +510,17 @@ final class OutboundWorker
             return 'failed';
         }
 
+        if (count($payloads) > 1) {
+            return $this->sendSplitCampaignRecipient($job, $payloads, $sender, $now);
+        }
+
         try {
-            $response = $this->provider->sendMessage((string) $sender['ns_domain'], (string) $sender['owner_ns_user'], null, $payload);
+            $response = $this->provider->sendMessage(
+                (string) $sender['ns_domain'],
+                (string) $sender['owner_ns_user'],
+                null,
+                $payloads[0]['payload']
+            );
             $providerMessageId = $this->responseMessageId($response);
             $this->finishCampaignRecipient($job, 'sent', null, $now->format('Y-m-d\TH:i:s\Z'), $now, false, null, $providerMessageId);
             return 'sent';
@@ -407,6 +532,170 @@ final class OutboundWorker
         }
     }
 
+    /** @param list<array{type:string,payload:array<string,mixed>}> $payloads
+     *  @param array<string,mixed> $sender
+     */
+    private function sendSplitCampaignRecipient(array $job, array $payloads, array $sender, DateTimeImmutable $now): string
+    {
+        $ownerId = (int) $job['owner_user_id'];
+        $smsNumber = (string) $job['sms_number'];
+        $recipient = (string) $job['recipient_number'];
+        $providerMessageId = null;
+        $failureCode = null;
+        $pauseCampaign = false;
+
+        foreach ($payloads as $index => $part) {
+            if ($index > 0) {
+                try {
+                    $sender = $this->senderForOwner($ownerId, $smsNumber);
+                } catch (Throwable) {
+                    $failureCode ??= 'sender_number_not_assigned';
+                    break;
+                }
+                $eligibility = $this->eligibility($ownerId, $smsNumber, [$recipient]);
+                if ($eligibility !== 'eligible') {
+                    $failureCode = $eligibility;
+                    break;
+                }
+            }
+
+            try {
+                $response = $this->provider->sendMessage(
+                    (string) $sender['ns_domain'],
+                    (string) $sender['owner_ns_user'],
+                    null,
+                    $part['payload']
+                );
+                if ($part['type'] === 'mms') {
+                    $providerMessageId = $this->responseMessageId($response);
+                    if ($providerMessageId !== null) {
+                        $this->recordCampaignProviderMessageId($job, $providerMessageId, $now);
+                    }
+                }
+            } catch (NetSapiensException $exception) {
+                $partFailure = $exception->httpStatus === 429
+                    ? 'rate_limited'
+                    : (($exception->httpStatus !== null && $exception->httpStatus >= 400 && $exception->httpStatus < 500)
+                        ? 'provider_rejected'
+                        : 'delivery_uncertain');
+                if ($partFailure === 'delivery_uncertain') {
+                    $pauseCampaign = true;
+                }
+                if ($failureCode === null || $partFailure === 'delivery_uncertain') {
+                    $failureCode = $partFailure;
+                }
+            } catch (Throwable) {
+                $failureCode = 'delivery_uncertain';
+                $pauseCampaign = true;
+            }
+        }
+
+        if ($failureCode !== null) {
+            $status = $failureCode === 'recipient_opted_out' ? 'opted_out' : 'failed';
+            $this->finishCampaignRecipient($job, $status, $failureCode, null, $now, $pauseCampaign, null, $providerMessageId);
+            return $failureCode === 'delivery_uncertain' ? 'uncertain' : 'failed';
+        }
+        $this->finishCampaignRecipient(
+            $job,
+            'sent',
+            null,
+            $now->format('Y-m-d\TH:i:s\Z'),
+            $now,
+            false,
+            null,
+            $providerMessageId
+        );
+        return 'sent';
+    }
+
+    private function recordCampaignProviderMessageId(array $job, string $providerMessageId, DateTimeImmutable $now): void
+    {
+        $statement = $this->pdo->prepare(
+            'UPDATE campaign_recipients SET provider_message_id = COALESCE(provider_message_id, :provider_message_id),
+                updated_at = :updated_at
+             WHERE id = :recipient_id AND campaign_id = :campaign_id AND status = \'sending\'
+                AND claim_token = :claim_token AND (provider_message_id IS NULL OR provider_message_id = :expected_message_id)'
+        );
+        $statement->execute([
+            ':provider_message_id' => $providerMessageId,
+            ':expected_message_id' => $providerMessageId,
+            ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+            ':recipient_id' => (int) $job['recipient_id'],
+            ':campaign_id' => (int) $job['campaign_id'],
+            ':claim_token' => (string) $job['claim_token'],
+        ]);
+    }
+
+    private function separateLegacyScheduledMmsText(array $job, DateTimeImmutable $now): array
+    {
+        $attachments = $this->decodeAttachments((string) ($job['attachment_ids_json'] ?? '[]'));
+        $body = trim((string) ($job['body'] ?? ''));
+        if ($attachments === [] || $body === '') {
+            return $job;
+        }
+        if (($job['source_message_id'] ?? null) !== null
+            || ($job['auto_reply_rule_id'] ?? null) !== null
+            || ($job['compliance_kind'] ?? null) !== null) {
+            throw new \RuntimeException('An automated MMS cannot be separated from its associated reply event.');
+        }
+
+        $ownsTransaction = !$this->pdo->inTransaction();
+        if ($ownsTransaction) {
+            $this->pdo->beginTransaction();
+        }
+        try {
+            $insert = $this->pdo->prepare(
+                'INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, attachment_ids_json,
+                    scheduled_at, timezone, status, attempts, max_lateness_seconds, created_at, updated_at,
+                    message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id)
+                 VALUES (:owner_id, :sms_number, :recipient_number, :body, \'[]\', :scheduled_at, :timezone,
+                    \'queued\', 0, :max_lateness, :created_at, :updated_at, \'sms\', :recipients_json,
+                    :session_id, :idempotency_key, :max_attempts, :depends_on_id)'
+            );
+            $insert->execute([
+                ':owner_id' => (int) $job['owner_user_id'],
+                ':sms_number' => (string) $job['sms_number'],
+                ':recipient_number' => (string) $job['recipient_number'],
+                ':body' => $body,
+                ':scheduled_at' => (string) $job['scheduled_at'],
+                ':timezone' => (string) $job['timezone'],
+                ':max_lateness' => max(0, (int) ($job['max_lateness_seconds'] ?? 86400)),
+                ':created_at' => $now->format('Y-m-d\TH:i:s\Z'),
+                ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+                ':recipients_json' => (string) $job['recipients_json'],
+                ':session_id' => is_string($job['session_id'] ?? null) ? (string) $job['session_id'] : null,
+                ':idempotency_key' => bin2hex(random_bytes(32)),
+                ':max_attempts' => max(1, (int) ($job['max_attempts'] ?? 5)),
+                ':depends_on_id' => (int) $job['id'],
+            ]);
+            $update = $this->pdo->prepare(
+                'UPDATE scheduled_messages SET body = \'\', message_type = \'mms\', updated_at = :updated_at
+                 WHERE id = :id AND owner_user_id = :owner_id AND status = \'claimed\' AND claim_token = :claim_token'
+            );
+            $update->execute([
+                ':updated_at' => $now->format('Y-m-d\TH:i:s\Z'),
+                ':id' => (int) $job['id'],
+                ':owner_id' => (int) $job['owner_user_id'],
+                ':claim_token' => (string) $job['claim_token'],
+            ]);
+            if ($update->rowCount() !== 1) {
+                throw new \RuntimeException('The claimed MMS changed before its text could be separated.');
+            }
+            if ($ownsTransaction) {
+                $this->pdo->commit();
+            }
+        } catch (Throwable $exception) {
+            if ($ownsTransaction && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $exception;
+        }
+
+        $job['body'] = '';
+        $job['message_type'] = 'mms';
+        return $job;
+    }
+
     private function messagePayload(int $ownerId, array $job, array $recipients): array
     {
         $attachments = $this->decodeAttachments((string) $job['attachment_ids_json']);
@@ -414,12 +703,15 @@ final class OutboundWorker
             throw new \RuntimeException('Multiple image attachments are unsupported.');
         }
         $payload = [
-            'type' => (string) $job['message_type'],
-            'message' => (string) $job['body'],
+            'type' => $attachments === [] ? 'sms' : 'mms',
             'destination' => count($recipients) === 1 ? $recipients[0] : $recipients,
             'from-number' => (string) $job['sms_number'],
         ];
-        if ($attachments !== []) {
+        // Do not even include a message field in a media-only MMS POST. Typed text,
+        // when present, is persisted and sent by its own SMS job.
+        if ($attachments === []) {
+            $payload['message'] = (string) $job['body'];
+        } else {
             $attachment = $this->media->attachmentForSend($ownerId, $attachments[0]);
             if ($attachment === null) {
                 throw new \RuntimeException('The private image attachment is unavailable.');
@@ -431,12 +723,16 @@ final class OutboundWorker
         return $payload;
     }
 
-    private function handleScheduledProviderFailure(array $job, NetSapiensException $exception, DateTimeImmutable $now): string
-    {
+    private function handleScheduledProviderFailure(
+        array $job,
+        NetSapiensException $exception,
+        DateTimeImmutable $now,
+        bool $allowRateLimitRetry = true
+    ): string {
         $attempts = (int) $job['attempts'];
         $maximum = max(1, (int) $job['max_attempts']);
         if ($exception->httpStatus === 429) {
-            if ($attempts < $maximum) {
+            if ($allowRateLimitRetry && $attempts < $maximum) {
                 $retryAt = $now->modify('+' . $this->retryDelay($attempts) . ' seconds');
                 $this->finishScheduled($job, 'queued', 'rate_limited', null, $now, $retryAt);
                 return 'retried';

@@ -97,17 +97,17 @@ $consentLabel = static fn (string $status): string => match ($status) {
             <?php if ($prefillSession !== ''): ?><input type="hidden" name="session_id" value="<?= e($prefillSession) ?>"><div class="notice notice-info">Replying in an existing conversation. Its participant list is checked again when the message is queued.</div><?php endif; ?>
             <div class="field-grid">
                 <div class="field"><label for="message_sender">From number</label><select id="message_sender" name="sms_number" required <?= $senderOptions === [] ? 'disabled' : '' ?>><?php $renderSenderOptions($defaultSender); ?></select></div>
-                <div class="field"><label for="message_schedule">Send at (optional)</label><input id="message_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to queue for now. Uses <?= e($preferences['timezone'] ?? 'UTC') ?> local time.</span></div>
+                <div class="field"><label for="message_schedule">Send at (optional)</label><input id="message_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to send now; quiet hours may defer delivery. Future times use <?= e($preferences['timezone'] ?? 'UTC') ?> local time.</span></div>
             </div>
             <div class="field"><label for="message_recipients"><?= $prefillSession !== '' ? 'Conversation participants' : 'Recipient phone number(s)' ?></label><textarea id="message_recipients" name="recipients" rows="3" maxlength="20000" placeholder="15551234567&#10;15557654321" required <?= $prefillSession !== '' ? 'readonly aria-readonly="true"' : '' ?>><?= e($recipientText) ?></textarea></div>
-            <div class="field"><label for="message_body">Message</label><textarea id="message_body" name="body" rows="4" minlength="1" maxlength="5000" required placeholder="Write your message…"></textarea><span class="field-help">Up to 5,000 characters. An image changes the message to MMS.</span></div>
+            <div class="field"><label for="message_body">Text message (optional with image)</label><textarea id="message_body" name="body" rows="4" maxlength="5000" placeholder="Write a text message…"></textarea><span class="field-help">Up to 5,000 characters. Attach an image without text for an image-only MMS; when both are provided, the app sends a separate SMS and MMS.</span></div>
             <div class="field image-upload-field">
                 <label for="message_attachment">Image (optional)</label>
                 <input id="message_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="message_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
                 <span class="field-help">JPEG, PNG, or WebP; compressed to JPEG by the browser and again on the server. Maximum upload 10 MiB.</span>
                 <div class="image-preview" data-image-preview-container hidden><img id="message_image_preview" alt="Selected message attachment preview"><span data-image-preview-status></span></div>
             </div>
-            <div class="button-row"><button class="button button-primary" type="submit" <?= $senderOptions === [] ? 'disabled' : '' ?>>Queue message</button></div>
+            <div class="button-row"><button class="button button-primary" type="submit" <?= $senderOptions === [] ? 'disabled' : '' ?>>Send message</button></div>
         </form>
     </section>
 
