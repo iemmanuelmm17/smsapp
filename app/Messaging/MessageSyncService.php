@@ -5,6 +5,7 @@ namespace SmsApp\Messaging;
 
 use PDO;
 use SmsApp\NetSapiens\MessagingProviderInterface;
+use SmsApp\NetSapiens\ProviderMediaFetcherInterface;
 use SmsApp\Support\HttpException;
 
 /** Bounded provider pull used to repair sessions/messages missed by event delivery. */
@@ -14,12 +15,16 @@ final class MessageSyncService
     private const MESSAGE_LIMIT = 100;
     private const HISTORY_PAGE_SIZE = 25;
     private const MAX_HISTORY_START = 1_000_000;
+    private readonly ?ProviderMediaImporter $providerMediaImporter;
 
     public function __construct(
         private readonly PDO $pdo,
         private readonly MessagingProviderInterface $provider,
         private readonly WebhookEventProcessor $processor
     ) {
+        $this->providerMediaImporter = $provider instanceof ProviderMediaFetcherInterface
+            ? new ProviderMediaImporter($pdo, $provider)
+            : null;
     }
 
     /** @return array{sessions: int, messages: int, event_processed: int, event_ignored: int, errors: int} */
@@ -46,6 +51,7 @@ final class MessageSyncService
             'errors' => $before['failed'],
         ];
         $syncedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $mediaImportAttempts = 0;
 
         foreach (array_slice($sessions, 0, self::SESSION_LIMIT) as $session) {
             if (!is_array($session) || array_is_list($session)) {
@@ -79,6 +85,11 @@ final class MessageSyncService
                 $message['messagesession-id'] ??= $sessionId;
                 if ($this->processor->applyReconciledMessage($ownerId, $link, $message, $syncedAt)) {
                     $counts['messages']++;
+                }
+                try {
+                    $this->providerMediaImporter?->importForMessage($ownerId, $message, $mediaImportAttempts);
+                } catch (\Throwable) {
+                    // A private-media import must not prevent the provider snapshot from loading.
                 }
             }
         }
@@ -143,6 +154,7 @@ final class MessageSyncService
         ));
         $providerCount = count($providerMessages);
         $syncedAt = gmdate('Y-m-d\TH:i:s\Z');
+        $mediaImportAttempts = 0;
         $applied = 0;
         foreach ($providerMessages as $message) {
             if (!is_array($message) || array_is_list($message)) {
@@ -153,6 +165,11 @@ final class MessageSyncService
             $message['messagesession-id'] ??= $sessionId;
             if ($this->processor->applyReconciledMessage($ownerId, $link, $message, $syncedAt)) {
                 $applied++;
+            }
+            try {
+                $this->providerMediaImporter?->importForMessage($ownerId, $message, $mediaImportAttempts);
+            } catch (\Throwable) {
+                // A private-media import must not prevent the provider history page from loading.
             }
         }
         return [

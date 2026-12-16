@@ -64,7 +64,7 @@ final class MessagingController
             $service = new MessageSyncService(
                 $this->pdo,
                 $this->provider,
-                new WebhookEventProcessor($this->pdo, $this->crypto)
+                new WebhookEventProcessor($this->pdo, $this->crypto, $this->provider)
             );
             $result = $service->reconcile((int) $user['id']);
             Flash::put('success', sprintf(

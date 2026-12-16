@@ -16,9 +16,10 @@ use SmsApp\Support\Logger;
 use SmsApp\Support\RequestContext;
 use Throwable;
 
-final class NetSapiensClient implements MessagingProviderInterface
+final class NetSapiensClient implements MessagingProviderInterface, ProviderMediaFetcherInterface
 {
     private const MAX_ATTEMPTS = 3;
+    private const MAX_PROVIDER_MEDIA_BYTES = 10_485_760;
 
     public function __construct(
         private readonly SettingsRepository $settings,
@@ -252,7 +253,81 @@ final class NetSapiensClient implements MessagingProviderInterface
         // The documented send endpoints are POSTs with no provider idempotency key.
         // Never automatically replay a timed-out or transiently rejected send: the first
         // request may already have been accepted. The worker records ambiguous outcomes.
-        return $this->requestJson('POST', $endpoint, $payload, true, false);
+        try {
+            return $this->requestJson('POST', $endpoint, $payload, true, false);
+        } catch (Throwable $exception) {
+            $messageKind = strtolower((string) ($payload['type'] ?? ''));
+            $this->recordFailure(
+                'message_send_failed',
+                $exception,
+                ['media_kind' => in_array($messageKind, ['sms', 'mms'], true) ? $messageKind : 'unknown']
+            );
+            throw $exception;
+        }
+    }
+
+    /**
+     * Copy an image from a provider message URL only when it is hosted on the
+     * configured HTTPS provider origin. Redirects are disabled by the transport,
+     * responses are byte-bounded, and the URL is never exposed to the browser.
+     * @return array{mime_type: string, bytes: string}|null
+     */
+    public function fetchProviderMedia(string $fileAccessUrl): ?array
+    {
+        try {
+            $config = $this->nsConfig();
+            if (!filter_var($config['verify_tls'] ?? true, FILTER_VALIDATE_BOOL)
+                || !$this->sameProviderOrigin($fileAccessUrl, (string) ($config['base_url'] ?? ''))) {
+                return null;
+            }
+            $headers = [
+                'Accept: image/jpeg, image/png, image/webp',
+                'Authorization: Bearer ' . $this->bearerToken((string) ($config['auth_mode'] ?? 'api_key')),
+            ];
+            $response = $this->transport->send(
+                'GET',
+                $fileAccessUrl,
+                $headers,
+                null,
+                max(1, min(8, (int) ($config['request_timeout'] ?? 8))),
+                max(1, min(3, (int) ($config['connect_timeout'] ?? 3))),
+                true,
+                self::MAX_PROVIDER_MEDIA_BYTES
+            );
+        } catch (Throwable) {
+            return null;
+        }
+
+        $mimeType = strtolower(trim(explode(';', (string) ($response->header('content-type') ?? ''), 2)[0]));
+        if ($response->status !== 200 || $response->body === ''
+            || strlen($response->body) > self::MAX_PROVIDER_MEDIA_BYTES
+            || !in_array($mimeType, ['image/jpeg', 'image/png', 'image/webp'], true)) {
+            return null;
+        }
+        return ['mime_type' => $mimeType, 'bytes' => $response->body];
+    }
+
+    private function sameProviderOrigin(string $url, string $baseUrl): bool
+    {
+        if ($url === '' || strlen($url) > 4096 || preg_match('/[\x00-\x20\x7f]/', $url) === 1 || str_contains($url, chr(92))) {
+            return false;
+        }
+        $base = parse_url($baseUrl);
+        $target = parse_url($url);
+        if (!is_array($base) || !is_array($target)
+            || strtolower((string) ($base['scheme'] ?? '')) !== 'https'
+            || strtolower((string) ($target['scheme'] ?? '')) !== 'https'
+            || !isset($base['host'], $target['host'])
+            || isset($base['user']) || isset($base['pass']) || isset($base['query']) || isset($base['fragment'])
+            || isset($target['user']) || isset($target['pass']) || isset($target['fragment'])) {
+            return false;
+        }
+        $baseHost = strtolower(rtrim((string) $base['host'], '.'));
+        $targetHost = strtolower(rtrim((string) $target['host'], '.'));
+        $basePort = isset($base['port']) ? (int) $base['port'] : 443;
+        $targetPort = isset($target['port']) ? (int) $target['port'] : 443;
+        return $baseHost !== '' && hash_equals($baseHost, $targetHost)
+            && $basePort >= 1 && $basePort <= 65535 && $basePort === $targetPort;
     }
 
     private function resourceSegment(string $value): string
@@ -543,9 +618,12 @@ final class NetSapiensClient implements MessagingProviderInterface
         usleep($delayMilliseconds * 1000);
     }
 
-    private function recordFailure(string $event, Throwable $exception): void
+    private function recordFailure(string $event, Throwable $exception, array $safeContext = []): void
     {
-        $context = ['reference_id' => RequestContext::referenceId(), 'exception' => get_class($exception)];
+        $context = array_merge(
+            ['reference_id' => RequestContext::referenceId(), 'exception' => get_class($exception)],
+            $safeContext
+        );
         if ($exception instanceof NetSapiensException) {
             $context['error_code'] = $exception->errorCode;
             $context['http_status'] = $exception->httpStatus;

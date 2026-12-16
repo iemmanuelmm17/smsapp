@@ -15,6 +15,7 @@ interface HttpTransportInterface
         ?string $body,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
-        bool $verifyTls
+        bool $verifyTls,
+        ?int $maxResponseBytes = null
     ): HttpResponse;
 }

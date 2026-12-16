@@ -294,7 +294,7 @@
     font-size: .82rem;
 }
 
-.image-preview {
+.outbound-page .image-preview {
     min-width: 0;
     margin-top: 4px;
     padding: 10px;
@@ -306,11 +306,11 @@
     background: var(--surface-alt);
 }
 
-.image-preview[hidden] {
+.outbound-page .image-preview[hidden] {
     display: none;
 }
 
-.image-preview img {
+.outbound-page .image-preview img {
     width: auto;
     max-width: min(220px, 45%);
     height: auto;
@@ -320,7 +320,7 @@
     background: var(--media-canvas);
 }
 
-.image-preview span {
+.outbound-page .image-preview span {
     color: var(--muted);
     font-size: .78rem;
     overflow-wrap: anywhere;
@@ -539,12 +539,12 @@
         width: 100%;
     }
 
-    .image-preview {
+    .outbound-page .image-preview {
         align-items: flex-start;
         flex-direction: column;
     }
 
-    .image-preview img {
+    .outbound-page .image-preview img {
         max-width: 100%;
     }
 

@@ -6,6 +6,7 @@ namespace SmsApp\Tests\Fakes;
 use Closure;
 use SmsApp\NetSapiens\DTO\HttpResponse;
 use SmsApp\NetSapiens\Transport\HttpTransportInterface;
+use SmsApp\NetSapiens\Transport\TransportException;
 
 final class FakeHttpTransport implements HttpTransportInterface
 {
@@ -23,12 +24,16 @@ final class FakeHttpTransport implements HttpTransportInterface
         ?string $body,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
-        bool $verifyTls
+        bool $verifyTls,
+        ?int $maxResponseBytes = null
     ): HttpResponse {
         $this->requests[] = ['method' => $method, 'url' => $url, 'headers' => $headers, 'body' => $body];
         $response = ($this->responder)($method, $url, $headers, $body, count($this->requests));
         if (!$response instanceof HttpResponse) {
             throw new \LogicException('Fake transport responder must return an HTTP response.');
+        }
+        if ($maxResponseBytes !== null && strlen($response->body) > max(0, $maxResponseBytes)) {
+            throw new TransportException('response_too_large');
         }
         return $response;
     }

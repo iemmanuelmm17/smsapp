@@ -14,7 +14,8 @@ final class CurlHttpTransport implements HttpTransportInterface
         ?string $body,
         int $timeoutSeconds,
         int $connectTimeoutSeconds,
-        bool $verifyTls
+        bool $verifyTls,
+        ?int $maxResponseBytes = null
     ): HttpResponse {
         if (!function_exists('curl_init')) {
             throw new TransportException('curl_extension_missing');
@@ -25,11 +26,12 @@ final class CurlHttpTransport implements HttpTransportInterface
         }
 
         $responseHeaders = [];
+        $responseBody = '';
         $options = [
             CURLOPT_URL => $url,
             CURLOPT_CUSTOMREQUEST => strtoupper($method),
             CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_RETURNTRANSFER => $maxResponseBytes === null,
             CURLOPT_HEADER => false,
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_MAXREDIRS => 0,
@@ -52,6 +54,16 @@ final class CurlHttpTransport implements HttpTransportInterface
                 return $length;
             },
         ];
+        if ($maxResponseBytes !== null) {
+            $options[CURLOPT_WRITEFUNCTION] = static function ($curl, string $chunk) use (&$responseBody, $maxResponseBytes): int {
+                $length = strlen($chunk);
+                if (strlen($responseBody) + $length > max(0, $maxResponseBytes)) {
+                    return 0;
+                }
+                $responseBody .= $chunk;
+                return $length;
+            };
+        }
         if ($body !== null) {
             $options[CURLOPT_POSTFIELDS] = $body;
         }
@@ -60,14 +72,20 @@ final class CurlHttpTransport implements HttpTransportInterface
             throw new TransportException('curl_configuration_failed');
         }
 
-        $responseBody = curl_exec($handle);
+        $curlResult = curl_exec($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
         $curlErrno = curl_errno($handle);
         curl_close($handle);
 
-        if ($responseBody === false || $curlErrno !== 0) {
-            throw new TransportException('curl_request_failed');
+        if ($curlResult === false || $curlErrno !== 0) {
+            $errorCode = $maxResponseBytes !== null && $curlErrno === CURLE_WRITE_ERROR
+                ? 'response_too_large'
+                : 'curl_request_failed';
+            throw new TransportException($errorCode);
         }
-        return new HttpResponse($status, $responseHeaders, (string) $responseBody);
+        if ($maxResponseBytes === null) {
+            $responseBody = (string) $curlResult;
+        }
+        return new HttpResponse($status, $responseHeaders, $responseBody);
     }
 }

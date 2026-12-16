@@ -43,6 +43,24 @@ final class MediaStorage
         if (!is_string($bytes) || strlen($bytes) !== $size) {
             throw new HttpException(422, 'image_upload_failed', 'The image could not be read. Choose it again and retry.');
         }
+        return $this->storeImageBytes($ownerId, $bytes, is_string($upload['name'] ?? null) ? $upload['name'] : 'image');
+    }
+
+    /** @return array<string, mixed> */
+    public function storeProviderImage(int $ownerId, string $bytes): array
+    {
+        if ($ownerId < 1 || $bytes === '' || strlen($bytes) > self::MAX_UPLOAD_BYTES) {
+            throw new HttpException(422, 'provider_image_invalid', 'The provider image is outside the accepted size limits.');
+        }
+        return $this->storeImageBytes($ownerId, $bytes, 'MMS image.jpg');
+    }
+
+    /** @return array<string, mixed> */
+    private function storeImageBytes(int $ownerId, string $bytes, string $filename): array
+    {
+        if ($ownerId < 1 || $bytes === '' || strlen($bytes) > self::MAX_UPLOAD_BYTES) {
+            throw new HttpException(422, 'image_size_invalid', 'Images must be smaller than 10 MiB.');
+        }
         foreach (['getimagesizefromstring', 'imagecreatefromstring', 'imagecreatetruecolor', 'imagecolorallocate', 'imagefilledrectangle', 'imagecopyresampled', 'imagejpeg'] as $function) {
             if (!function_exists($function)) {
                 throw new HttpException(503, 'image_processing_unavailable', 'Image uploads are unavailable until the PHP GD extension is enabled with JPEG support.');
@@ -132,9 +150,7 @@ final class MediaStorage
             $this->writePrivateFile($originalPath, $bytes);
             $this->writePrivateFile($compressedPath, $compressed);
             $this->writePrivateFile($thumbnailPath, $thumbnail);
-            $originalName = is_string($upload['name'] ?? null) ? basename(str_replace('\\', '/', $upload['name'])) : 'image';
-            $originalName = preg_replace('/[^A-Za-z0-9._ -]/', '_', $originalName) ?? 'image';
-            $originalName = substr(trim($originalName), 0, 160);
+            $originalName = $this->safeOriginalName($filename);
             $now = gmdate('Y-m-d\TH:i:s\Z');
             $insert = $this->pdo->prepare(
                 'INSERT INTO media (owner_user_id, original_name, mime_type, extension, original_path, compressed_path,
@@ -303,6 +319,79 @@ final class MediaStorage
         return $linked;
     }
 
+    public function hasMessageMedia(int $ownerId, int $messageId): bool
+    {
+        if ($ownerId < 1 || $messageId < 1) {
+            return false;
+        }
+        $query = $this->pdo->prepare(
+            'SELECT EXISTS (
+                SELECT 1 FROM message_media
+                WHERE owner_user_id = :owner_one AND message_id = :message_one
+            ) OR EXISTS (
+                SELECT 1 FROM media
+                WHERE owner_user_id = :owner_two AND message_id = :message_two
+            )'
+        );
+        $query->execute([
+            ':owner_one' => $ownerId,
+            ':message_one' => $messageId,
+            ':owner_two' => $ownerId,
+            ':message_two' => $messageId,
+        ]);
+        return (int) $query->fetchColumn() === 1;
+    }
+
+    public function hasAvailableMessageMedia(int $ownerId, int $messageId): bool
+    {
+        if ($ownerId < 1 || $messageId < 1) {
+            return false;
+        }
+        $query = $this->pdo->prepare(
+            'SELECT id FROM media WHERE owner_user_id = :owner_one AND message_id = :message_one
+             UNION
+             SELECT media.id FROM message_media
+             JOIN media ON media.id = message_media.media_id AND media.owner_user_id = message_media.owner_user_id
+             WHERE message_media.owner_user_id = :owner_two AND message_media.message_id = :message_two'
+        );
+        $query->execute([
+            ':owner_one' => $ownerId,
+            ':message_one' => $messageId,
+            ':owner_two' => $ownerId,
+            ':message_two' => $messageId,
+        ]);
+        foreach ($query->fetchAll(PDO::FETCH_COLUMN) as $mediaId) {
+            if ($this->isAvailablePrivateImage($ownerId, (int) $mediaId)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public function linkProviderImageToMessage(int $ownerId, int $messageId, int $mediaId): bool
+    {
+        if ($ownerId < 1 || $messageId < 1 || $mediaId < 1) {
+            return false;
+        }
+        $insert = $this->pdo->prepare(
+            'INSERT OR IGNORE INTO message_media (owner_user_id, message_id, media_id, created_at)
+             SELECT :owner_id, message.id, media.id, :created_at
+             FROM messages AS message
+             JOIN media ON media.id = :media_id AND media.owner_user_id = message.owner_user_id
+                AND media.mime_type = \'image/jpeg\' AND media.compressed_path IS NOT NULL
+                AND media.thumbnail_path IS NOT NULL AND media.message_id IS NULL
+             WHERE message.id = :message_id AND message.owner_user_id = :message_owner_id'
+        );
+        $insert->execute([
+            ':owner_id' => $ownerId,
+            ':message_id' => $messageId,
+            ':message_owner_id' => $ownerId,
+            ':media_id' => $mediaId,
+            ':created_at' => gmdate('Y-m-d\TH:i:s\Z'),
+        ]);
+        return $insert->rowCount() === 1;
+    }
+
     public function removeIfUnattached(int $ownerId, int $mediaId): void
     {
         $statement = $this->pdo->prepare('SELECT * FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1');
@@ -338,6 +427,14 @@ final class MediaStorage
                 }
             }
         }
+    }
+
+    private function safeOriginalName(string $filename): string
+    {
+        $name = basename(str_replace(chr(92), '/', $filename));
+        $name = preg_replace('/[^A-Za-z0-9._ -]/', '_', $name) ?? '';
+        $name = substr(trim($name), 0, 160);
+        return $name !== '' ? $name : 'image';
     }
 
     private function thumbnailBytes(string $compressed, int $width, int $height): string

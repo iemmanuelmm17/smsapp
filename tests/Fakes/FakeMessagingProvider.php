@@ -8,8 +8,9 @@ use SmsApp\NetSapiens\DTO\ConnectionTestResult;
 use SmsApp\NetSapiens\DTO\TokenTestResult;
 use SmsApp\NetSapiens\MessagingProviderInterface;
 use SmsApp\NetSapiens\NetSapiensException;
+use SmsApp\NetSapiens\ProviderMediaFetcherInterface;
 
-final class FakeMessagingProvider implements MessagingProviderInterface
+final class FakeMessagingProvider implements MessagingProviderInterface, ProviderMediaFetcherInterface
 {
     /** @var array<string, array<string, mixed>> */
     public array $subscriptions = [];
@@ -30,6 +31,10 @@ final class FakeMessagingProvider implements MessagingProviderInterface
     public array $calls = [];
     /** @var list<array<string, mixed>|NetSapiensException> */
     public array $sendOutcomes = [];
+    /** @var array<string, array{mime_type:string,bytes:string}|null> */
+    public array $providerMediaAssets = [];
+    /** @var list<string> */
+    public array $providerMediaCalls = [];
 
     public function fetchApiVersion(): ApiVersion
     {
@@ -215,6 +220,12 @@ final class FakeMessagingProvider implements MessagingProviderInterface
     {
         $this->calls[] = ['operation' => 'listMessages', 'id' => $sessionId, 'limit' => $limit, 'start' => $start];
         return array_slice($this->messagesBySession[$sessionId] ?? [], max(0, $start - 1), $limit);
+    }
+
+    public function fetchProviderMedia(string $fileAccessUrl): ?array
+    {
+        $this->providerMediaCalls[] = $fileAccessUrl;
+        return $this->providerMediaAssets[$fileAccessUrl] ?? null;
     }
 
     public function sendMessage(string $domain, string $user, ?string $sessionId, array $payload): array

@@ -70,6 +70,7 @@ app/
     InboundAutomationService.php   Idempotent STOP/START/HELP and scheduled, scoped auto-reply processing
     MediaStorage.php               Image verification/compression, private storage, owner-scoped message links, previews, and downloads
     OutboundMediaLinker.php         Provider ID and unique recent-send correlation for outbound MMS media
+    ProviderMediaImporter.php      Bounded, owner-scoped provider-image imports for private Inbox previews
     MessageSyncService.php         Bounded per-user provider reconciliation
     NativeSmtpTransport.php        STARTTLS/implicit-TLS SMTP, certificate validation, MIME and bounded timeouts
     NotificationService.php        Owner opt-in, deduplicated queue, delivery status, and manual retry limits
@@ -80,10 +81,11 @@ app/
     QuietHours.php                 IANA-timezone deferral including overnight windows
     SmtpTransport.php              Injectable SMTP delivery boundary for tests
     SubscriptionManager.php        User-scoped subscription CRUD and encrypted callback credentials
-    WebhookEventProcessor.php      Encrypted event queue, tenant-scoped cache updates, outbound media correlation, and notification queueing
+    WebhookEventProcessor.php      Encrypted event queue, tenant-scoped cache updates, private provider-media import, outbound media correlation, and notification queueing
   NetSapiens/
     MessagingProviderInterface.php Provider contract for auth, subscriptions, reads, and documented sends
-    NetSapiensClient.php           v44.4 auth, subscription, session/message, send, and retry implementation
+    ProviderMediaFetcherInterface.php Optional safe provider-origin media-fetch capability
+    NetSapiensClient.php           v44.4 auth, subscription, session/message, bounded media fetch, send, and retry implementation
     NetSapiensException.php        Sanitized adapter exception type
     RateLimiterInterface.php       Provider request pacing abstraction
     TokenCacheInterface.php        Encrypted token cache abstraction
@@ -129,6 +131,7 @@ database/
   migrations/010_phase8_operations.sql Webhook payload-purge timestamp and retention index
   migrations/011_message_media_links.sql Provider-message correlation and owner-scoped outbound media links
   migrations/012_outbound_message_dependencies.sql MMS-before-SMS dependency for image-plus-text sends
+  migrations/013_private_provider_media_import.sql Bounded provider-image import attempts for private Inbox previews
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers

@@ -30,9 +30,10 @@ final class OutboundMediaLinker
         string $toNumber,
         string $body,
         string $occurredAt,
-        string $receivedAt
+        string $receivedAt,
+        bool $isMms = false
     ): int {
-        if ($ownerId < 1 || $messageId < 1 || $providerMessageId === '' || strlen($providerMessageId) > 255
+        if (!$isMms || $ownerId < 1 || $messageId < 1 || $providerMessageId === '' || strlen($providerMessageId) > 255
             || !$this->isOwnedOutboundMessage($ownerId, $messageId, $providerMessageId)) {
             return 0;
         }
@@ -50,8 +51,8 @@ final class OutboundMediaLinker
             return 0;
         }
         $candidates = array_merge(
-            $this->recentScheduledCandidates($ownerId, $body, $timeWindows),
-            $this->recentCampaignCandidates($ownerId, $body, $timeWindows)
+            $this->recentScheduledCandidates($ownerId, $body, $timeWindows, $isMms),
+            $this->recentCampaignCandidates($ownerId, $body, $timeWindows, $isMms)
         );
         if (count($candidates) > self::MAX_CANDIDATES) {
             return 0;
@@ -59,7 +60,7 @@ final class OutboundMediaLinker
 
         $matches = [];
         foreach ($candidates as $candidate) {
-            if ($this->candidateMatchesMessage($candidate, $ownerId, $sessionId, $fromNumber, $toNumber, $body, $occurredAt, $receivedAt)) {
+            if ($this->candidateMatchesMessage($candidate, $ownerId, $sessionId, $fromNumber, $toNumber, $body, $occurredAt, $receivedAt, $isMms)) {
                 $matches[] = $candidate;
                 if (count($matches) > 1) {
                     return 0;
@@ -147,12 +148,13 @@ final class OutboundMediaLinker
     }
 
     /** @param list<array{from:string,to:string}> $windows @return list<array<string,mixed>> */
-    private function recentScheduledCandidates(int $ownerId, string $body, array $windows): array
+    private function recentScheduledCandidates(int $ownerId, string $body, array $windows, bool $isMms): array
     {
         [$timeConditions, $timeParameters] = $this->timeConditions('claimed_at', 'sent_at', $windows, 'scheduled');
-        // Empty-body MMS events must still match stored image jobs, even when a
-        // scheduled legacy row or campaign retains separate typed text.
-        $bodyCondition = trim($body) === '' ? "attachment_ids_json <> '[]'" : 'body = :body';
+        // Provider-required MMS captions (often the filename) differ from the
+        // separately queued SMS text. Scope by attachment, sender, recipient,
+        // conversation, and dispatch time instead of comparing that caption.
+        $bodyCondition = $isMms ? "attachment_ids_json <> '[]'" : 'body = :body';
         $query = $this->pdo->prepare(
             'SELECT id AS job_id, NULL AS campaign_id, owner_user_id, sms_number, body, session_id,
                     recipients_json, attachment_ids_json, status, last_error_code, claimed_at, sent_at,
@@ -168,7 +170,7 @@ final class OutboundMediaLinker
              ORDER BY COALESCE(sent_at, claimed_at) DESC, id DESC LIMIT ' . (self::MAX_CANDIDATES + 1)
         );
         $parameters = array_merge([':owner_id' => $ownerId, ':message_id' => 0], $timeParameters);
-        if (trim($body) !== '') {
+        if (!$isMms && trim($body) !== '') {
             $parameters[':body'] = $body;
         }
         $query->execute($parameters);
@@ -186,10 +188,10 @@ final class OutboundMediaLinker
     }
 
     /** @param list<array{from:string,to:string}> $windows @return list<array<string,mixed>> */
-    private function recentCampaignCandidates(int $ownerId, string $body, array $windows): array
+    private function recentCampaignCandidates(int $ownerId, string $body, array $windows, bool $isMms): array
     {
         [$timeConditions, $timeParameters] = $this->timeConditions('r.claimed_at', 'r.sent_at', $windows, 'campaign');
-        $bodyCondition = trim($body) === '' ? "c.attachment_ids_json <> '[]'" : 'c.body = :body';
+        $bodyCondition = $isMms ? "c.attachment_ids_json <> '[]'" : 'c.body = :body';
         $query = $this->pdo->prepare(
             'SELECT r.id AS job_id, r.campaign_id, c.owner_user_id, c.sms_number, c.body,
                     NULL AS session_id, r.recipient_number, c.attachment_ids_json,
@@ -206,7 +208,7 @@ final class OutboundMediaLinker
              ORDER BY COALESCE(r.sent_at, r.claimed_at) DESC, r.id DESC LIMIT ' . (self::MAX_CANDIDATES + 1)
         );
         $parameters = array_merge([':owner_id' => $ownerId, ':message_id' => 0], $timeParameters);
-        if (trim($body) !== '') {
+        if (!$isMms && trim($body) !== '') {
             $parameters[':body'] = $body;
         }
         $query->execute($parameters);
@@ -252,17 +254,17 @@ final class OutboundMediaLinker
         string $toNumber,
         string $body,
         string $occurredAt,
-        string $receivedAt
+        string $receivedAt,
+        bool $isMms
     ): bool {
         $mediaIds = $this->decodeMediaIds((string) ($candidate['attachment_ids_json'] ?? '[]'));
         $bodyMatches = (string) ($candidate['body'] ?? '') === $body;
-        $mediaOnlyMmsMatches = trim($body) === '' && $mediaIds !== [];
-        // Campaigns now send image and typed text as separate MMS and SMS calls.
-        // Never associate the later text SMS event with the campaign's private image.
-        $campaignTextEvent = ($candidate['kind'] ?? '') === 'campaign' && trim($body) !== '';
+        $mediaMmsMatches = $isMms && $mediaIds !== [];
+        // Campaign text SMS events never qualify as MMS media-link events.
+        $campaignTextEvent = ($candidate['kind'] ?? '') === 'campaign' && !$isMms && trim($body) !== '';
         if ((int) ($candidate['owner_user_id'] ?? 0) !== $ownerId
             || $campaignTextEvent
-            || (!$bodyMatches && !$mediaOnlyMmsMatches)
+            || (!$bodyMatches && !$mediaMmsMatches)
             || (int) ($candidate['message_id'] ?? 0) > 0
             || $mediaIds === []) {
             return false;

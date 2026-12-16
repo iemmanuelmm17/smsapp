@@ -5,6 +5,7 @@ namespace SmsApp\Messaging;
 
 use JsonException;
 use PDO;
+use SmsApp\NetSapiens\ProviderMediaFetcherInterface;
 use SmsApp\Support\Crypto;
 use Throwable;
 
@@ -12,12 +13,17 @@ use Throwable;
 final class WebhookEventProcessor
 {
     private readonly OutboundMediaLinker $outboundMediaLinker;
+    private readonly ?ProviderMediaImporter $providerMediaImporter;
 
     public function __construct(
         private readonly PDO $pdo,
-        private readonly Crypto $crypto
+        private readonly Crypto $crypto,
+        ?ProviderMediaFetcherInterface $providerMediaFetcher = null
     ) {
         $this->outboundMediaLinker = new OutboundMediaLinker($pdo);
+        $this->providerMediaImporter = $providerMediaFetcher !== null
+            ? new ProviderMediaImporter($pdo, $providerMediaFetcher)
+            : null;
     }
 
     /** @param list<array<string, mixed>> $events @return array{accepted: int, duplicates: int} */
@@ -79,6 +85,7 @@ final class WebhookEventProcessor
     {
         $limit = max(1, min(500, $limit));
         $stats = ['processed' => 0, 'ignored' => 0, 'failed' => 0];
+        $mediaImportAttempts = 0;
 
         for ($count = 0; $count < $limit; $count++) {
             $eventId = null;
@@ -161,6 +168,19 @@ final class WebhookEventProcessor
                 $this->pdo->commit();
                 if ($status === 'processed') {
                     $stats['processed']++;
+                    if ((string) ($row['model'] ?? '') === 'message'
+                        && is_array($decoded) && !array_is_list($decoded)
+                        && $this->providerMediaImporter !== null) {
+                        try {
+                            $this->providerMediaImporter->importForMessage(
+                                (int) ($row['owner_user_id'] ?? 0),
+                                $decoded,
+                                $mediaImportAttempts
+                            );
+                        } catch (Throwable) {
+                            // A media preview is best-effort and cannot undo a processed webhook.
+                        }
+                    }
                 } elseif ($status === 'ignored') {
                     $stats['ignored']++;
                 } else {
@@ -447,7 +467,9 @@ final class WebhookEventProcessor
             ':created_at' => $timestampNow,
             ':updated_at' => $timestampNow,
         ]);
-        if ($direction === 'outbound' && (strtolower($type) === 'mms' || $mediaType !== '')) {
+        $isMms = strtolower(trim($type)) === 'mms'
+            || str_starts_with(strtolower(trim($mediaType)), 'image/');
+        if ($direction === 'outbound' && $isMms) {
             $localMessage = $this->pdo->prepare(
                 'SELECT id FROM messages WHERE owner_user_id = :owner AND ns_message_id = :message AND session_id = :session LIMIT 1'
             );
@@ -463,7 +485,8 @@ final class WebhookEventProcessor
                     $toNumber,
                     $text,
                     $occurredAt,
-                    $receivedAt
+                    $receivedAt,
+                    $isMms
                 );
             }
         }

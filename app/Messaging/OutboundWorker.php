@@ -707,8 +707,7 @@ final class OutboundWorker
             'destination' => count($recipients) === 1 ? $recipients[0] : $recipients,
             'from-number' => (string) $job['sms_number'],
         ];
-        // Do not even include a message field in a media-only MMS POST. Typed text,
-        // when present, is persisted and sent by its own SMS job.
+        // Keep typed text in its separate SMS job, outside the MMS media payload.
         if ($attachments === []) {
             $payload['message'] = (string) $job['body'];
         } else {

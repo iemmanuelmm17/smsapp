@@ -108,7 +108,7 @@ final class Application
             new SqliteRateLimiter($pdo),
             $this->logger
         );
-        $eventProcessor = new WebhookEventProcessor($pdo, $crypto);
+        $eventProcessor = new WebhookEventProcessor($pdo, $crypto, $provider);
         $messageSync = new MessageSyncService($pdo, $provider, $eventProcessor);
         $outbound = new OutboundService($pdo, new MediaStorage($pdo));
         $router = new Router($csrf);
@@ -126,7 +126,7 @@ final class Application
         $contactsController = new ContactsController($pdo, new ContactsService($pdo, $provider), $auth, $this->view, $this->logger, $appName);
         $outboundController = new OutboundController($pdo, $auth, $this->view, $appName, $provider);
         $messagingController = new MessagingController($pdo, $auth, $provider, $crypto, $settings, $this->view, $this->logger, $appName);
-        $webhookController = new WebhookController($pdo, new WebhookEventProcessor($pdo, $crypto));
+        $webhookController = new WebhookController($pdo, new WebhookEventProcessor($pdo, $crypto, $provider));
 
         $router->get('/', static function () use ($auth): Response {
             $user = $auth->user();

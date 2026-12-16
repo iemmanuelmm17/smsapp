@@ -341,7 +341,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts'
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(12, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(13, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $webhookColumns = array_column($pdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_payload_retention'")->fetchColumn());
@@ -361,6 +361,15 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts'
     $pdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, occurred_at, created_at, updated_at) VALUES (1, 'session-1', 'message-1', 'inbound', 'migration test phrase', 'now', 'now', 'now')");
     $matches = (int) $pdo->query("SELECT COUNT(*) FROM message_search WHERE message_search MATCH 'phrase'")->fetchColumn();
     $suite->same(1, $matches);
+    $attempt = $pdo->prepare(
+        "INSERT INTO message_media_import_attempts (owner_user_id, message_id, attempted_at, result)
+         VALUES (1, 1, '2026-12-15T00:00:00Z', 'pending')"
+    );
+    $attempt->execute();
+    $suite->throws(static fn () => $pdo->exec(
+        "INSERT INTO message_media_import_attempts (owner_user_id, message_id, attempted_at, result)
+         VALUES (999, 1, '2026-12-15T00:00:00Z', 'pending')"
+    ));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
@@ -377,10 +386,11 @@ $suite->run('later migrations upgrade a database that already applied Phase 1', 
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(12, count($versions));
+    $suite->same(13, count($versions));
     $suite->true(in_array('010_phase8_operations.sql', $versions, true));
     $suite->true(in_array('011_message_media_links.sql', $versions, true));
     $suite->true(in_array('012_outbound_message_dependencies.sql', $versions, true));
+    $suite->true(in_array('013_private_provider_media_import.sql', $versions, true));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
     $webhookColumns = array_column($upgradePdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
@@ -413,7 +423,7 @@ $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued
         VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
 
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
-    $suite->same(12, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(13, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $suite->same('queued', $upgradePdo->query('SELECT status FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $columns = array_column($upgradePdo->query('PRAGMA table_info(scheduled_messages)')->fetchAll(), 'name');
@@ -1634,7 +1644,7 @@ $suite->run('uploaded images are re-encoded privately and previews are owner-sco
     $suite->same(0, (int) $imagePdo->query('SELECT COUNT(*) FROM media WHERE id = ' . (int) $record['id'])->fetchColumn());
 });
 
-$suite->run('immediate MMS uses a media-only request, sends text separately, and renders its Inbox preview', function () use ($suite): void {
+$suite->run('immediate MMS sends media without typed text, sends text separately, and renders its Inbox preview', function () use ($suite): void {
     $pdo = phase4Database();
     $ownerDirectory = Paths::path('storage', 'media', '1');
     $createdDirectory = !is_dir($ownerDirectory);
@@ -1763,6 +1773,28 @@ $suite->run('immediate MMS uses a media-only request, sends text separately, and
         $background = $worker->run(10, new DateTimeImmutable($uncertain['scheduled_at'], new DateTimeZone('UTC')));
         $suite->same(0, $background['scheduled']);
         $suite->same(3, count($provider->calls));
+
+        $definiteFailure = $outbound->createScheduledMessage(
+            1, '15557654321', ['15551234567'], 'Text after a definitive MMS rejection', $mediaId,
+            $sessionId, '', $outbound->preferences(1)
+        );
+        $provider->sendOutcomes = [
+            new NetSapiensException('provider_rejected', 400, false),
+            ['message-id' => 'definite-failure-text-sms'],
+        ];
+        $failureNow = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->modify('+2 seconds');
+        $failedMms = $worker->sendScheduledMessageImmediately(1, (int) $definiteFailure['parts'][0]['id'], $failureNow);
+        $sentText = $worker->sendScheduledMessageImmediately(1, (int) $definiteFailure['parts'][1]['id'], $failureNow);
+        $suite->same('failed', $failedMms['status'] ?? null);
+        $suite->same('provider_rejected', $failedMms['error_code'] ?? null);
+        $suite->same('sent', $sentText['status'] ?? null);
+        $suite->same(5, count($provider->calls));
+        $failedMmsPayload = $provider->calls[3]['payload'] ?? [];
+        $sentTextPayload = $provider->calls[4]['payload'] ?? [];
+        $suite->true(!isset($failedMmsPayload['message']));
+        $suite->same('Text after a definitive MMS rejection', $sentTextPayload['message'] ?? null);
+        $worker->run(10, new DateTimeImmutable($definiteFailure['scheduled_at'], new DateTimeZone('UTC')));
+        $suite->same(5, count($provider->calls));
 
         $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
         $event = [
@@ -1922,7 +1954,7 @@ $suite->run('outbound MMS media is linked to owner-scoped conversation records f
     $linker = new OutboundMediaLinker($pdo, new MediaStorage($pdo));
     $suite->same(1, $linker->linkFromWebhook(
         1, $scheduledMessageId, 'provider-scheduled-media', $scheduledSession,
-        '15557654321', '15551234567', '', $now, $now
+        '15557654321', '15551234567', '', $now, $now, true
     ));
     $scheduledLink = $pdo->prepare('SELECT message_id, provider_message_id FROM scheduled_messages WHERE id = :id AND owner_user_id = 1');
     $scheduledLink->execute([':id' => $scheduledId]);
@@ -1959,7 +1991,7 @@ $suite->run('outbound MMS media is linked to owner-scoped conversation records f
     $otherOwnerMessageId = (int) $pdo->lastInsertId();
     $suite->same(0, $linker->linkFromWebhook(
         1, $otherOwnerMessageId, 'provider-scheduled-media', $secondSession,
-        '15557654321', '15551234567', $scheduledBody, $now, $now
+        '15557654321', '15551234567', $scheduledBody, $now, $now, true
     ));
     $scheduledLink->execute([':id' => $scheduledId]);
     $suite->same($scheduledMessageId, (int) ($scheduledLink->fetch()['message_id'] ?? 0));
@@ -2019,7 +2051,7 @@ $suite->run('outbound MMS media is linked to owner-scoped conversation records f
     $campaignMessageId = (int) $pdo->lastInsertId();
     $suite->same(1, $linker->linkFromWebhook(
         1, $campaignMessageId, 'provider-campaign-media', $campaignSession,
-        '15557654321', '15557654322', '', $now, $now
+        '15557654321', '15557654322', 'private-update.jpg', $now, $now, true
     ));
     $campaignLink = $pdo->prepare('SELECT message_id FROM campaign_recipients WHERE id = :id AND campaign_id = :campaign_id');
     $campaignLink->execute([':id' => $campaignRecipientId, ':campaign_id' => $campaignId]);
@@ -2530,6 +2562,80 @@ $suite->run('API key connection and token checks use documented endpoints', func
     @unlink($tempFile);
 });
 
+$suite->run('provider media downloads are HTTPS same-origin, authenticated, and byte-bounded', function () use ($suite): void {
+    $tempFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-media-test-' . bin2hex(random_bytes(6)) . '.enc';
+    $repository = new SettingsRepository($tempFile, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $settings = SettingsRepository::defaults();
+    $settings['netsapiens']['base_url'] = 'https://pbx.example.invalid';
+    $settings['netsapiens']['api_key'] = 'test-api-key';
+    $repository->save($settings);
+    $transport = new FakeHttpTransport(static function (string $method, string $url, array $headers): HttpResponse {
+        return new HttpResponse(200, ['content-type' => 'image/jpeg'], 'private-image-bytes');
+    });
+    $client = new NetSapiensClient($repository, $transport, new MemoryTokenCache(), new NoopRateLimiter(), new Logger(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test.log'));
+    $safeUrl = 'https://pbx.example.invalid/ns-api/v2/file-access?token=temporary';
+    $suite->same(['mime_type' => 'image/jpeg', 'bytes' => 'private-image-bytes'], $client->fetchProviderMedia($safeUrl));
+    $suite->same('GET', $transport->requests[0]['method'] ?? null);
+    $suite->same($safeUrl, $transport->requests[0]['url'] ?? null);
+    $suite->true(in_array('Authorization: Bearer test-api-key', $transport->requests[0]['headers'] ?? [], true));
+    foreach ([
+        'http://pbx.example.invalid/file-access',
+        'https://pbx.example.invalid.evil.invalid/file-access',
+        'https://user@pbx.example.invalid/file-access',
+        'https://other.example.invalid/file-access',
+        '/ns-api/v2/file-access',
+    ] as $unsafeUrl) {
+        $suite->same(null, $client->fetchProviderMedia($unsafeUrl));
+    }
+    $suite->same(1, count($transport->requests));
+    $largeTransport = new FakeHttpTransport(static fn (): HttpResponse => new HttpResponse(
+        200,
+        ['content-type' => 'image/jpeg'],
+        str_repeat('x', 10_485_761)
+    ));
+    $largeClient = new NetSapiensClient($repository, $largeTransport, new MemoryTokenCache(), new NoopRateLimiter(), new Logger(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test.log'));
+    $suite->same(null, $largeClient->fetchProviderMedia($safeUrl));
+    @unlink($tempFile);
+});
+
+$suite->run('NetSapiens send failure logs status and MMS kind without response or message content', function () use ($suite): void {
+    $settingsFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-send-log-settings-' . bin2hex(random_bytes(6)) . '.enc';
+    $logFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-send-log-' . bin2hex(random_bytes(6)) . '.log';
+    $repository = new SettingsRepository($settingsFile, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $settings = SettingsRepository::defaults();
+    $settings['netsapiens']['base_url'] = 'https://pbx.example.invalid';
+    $settings['netsapiens']['api_key'] = 'test-api-key';
+    $repository->save($settings);
+    $transport = new FakeHttpTransport(static fn (): HttpResponse => new HttpResponse(
+        422,
+        [],
+        '{"error":"sensitive provider detail","recipient":"15551234567"}'
+    ));
+    $client = new NetSapiensClient($repository, $transport, new MemoryTokenCache(), new NoopRateLimiter(), new Logger($logFile));
+    try {
+        $client->sendMessage('example.invalid', 'alice', null, [
+            'type' => 'mms',
+            'destination' => '15551234567',
+            'from-number' => '15557654321',
+            'message' => 'sensitive typed message',
+            'data' => 'sensitive image bytes',
+        ]);
+        throw new RuntimeException('The simulated provider rejection was not raised.');
+    } catch (NetSapiensException $exception) {
+        $suite->same('provider_error', $exception->errorCode);
+        $suite->same(422, $exception->httpStatus);
+    }
+    $log = is_file($logFile) ? (string) file_get_contents($logFile) : '';
+    $suite->true(str_contains($log, '"http_status":422'));
+    $suite->true(str_contains($log, '"media_kind":"mms"'));
+    $suite->true(!str_contains($log, 'sensitive provider detail'));
+    $suite->true(!str_contains($log, 'sensitive typed message'));
+    $suite->true(!str_contains($log, 'sensitive image bytes'));
+    $suite->true(!str_contains($log, '15551234567'));
+    @unlink($settingsFile);
+    @unlink($logFile);
+});
+
 $suite->run('NetSapiens subscription and session/message API calls use scoped v2 routes', function () use ($suite): void {
     $tempFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test-' . bin2hex(random_bytes(6)) . '.enc';
     $repository = new SettingsRepository($tempFile, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
@@ -2946,6 +3052,140 @@ $suite->run('reconciliation repairs missed session and message events from provi
     $notificationCount->execute([':id' => 'phase2-reconcile-message']);
     $suite->same(0, (int) $notificationCount->fetchColumn());
     $suite->true(count($provider->calls) >= 2);
+});
+
+$suite->run('provider MMS images import to private owner-scoped storage from reconciliation, history, and webhooks', function () use ($suite): void {
+    $pdo = phase4Database();
+    $provider = new FakeMessagingProvider();
+    $now = gmdate('Y-m-d\\TH:i:s\\Z');
+    $sessionId = 'provider-media-import-session';
+    $fileAccessUrl = 'https://pbx.example.invalid/ns-api/v2/file-access?sig=temporary';
+    $jpegBytes = base64_decode('/9j/4AAQSkZJRgABAQEAYABgAAD//gA7Q1JFQVRPUjogZ2QtanBlZyB2MS4wICh1c2luZyBJSkcgSlBFRyB2NjIpLCBxdWFsaXR5ID0gODAK/9sAQwAGBAUGBQQGBgUGBwcGCAoQCgoJCQoUDg8MEBcUGBgXFBYWGh0lHxobIxwWFiAsICMmJykqKRkfLTAtKDAlKCko/9sAQwEHBwcKCAoTCgoTKBoWGigoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgo/8AAEQgAAgACAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6SlpqeoqaqysrS1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebm6Onq8fLz9PX29/j5+v/EAB8AAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2eHl6g4SFhoeIiYqSk5SVlpeYmZqio6SlpqeoqaqysrS1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebm6Onq8fLz9PX29/j5+v/aAAwDAQACEQMRAD8A4Oiiiv1E+PP/2Q==', true);
+    $hasImageProcessing = function_exists('getimagesizefromstring') && function_exists('imagecreatefromstring')
+        && function_exists('imagecreatetruecolor') && function_exists('imagecolorallocate')
+        && function_exists('imagefilledrectangle') && function_exists('imagecopyresampled')
+        && function_exists('imagejpeg');
+    if (!is_string($jpegBytes) || ($hasImageProcessing && !is_array(@getimagesizefromstring($jpegBytes)))) {
+        throw new RuntimeException('The provider image fixture could not be decoded.');
+    }
+    $provider->messageSessions = [[
+        'messagesession-id' => $sessionId,
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'messagesession-remote' => '15551234567',
+        'messagesession-sms-number' => '15557654321',
+        'messagesession-last-timestamp' => $now,
+        'messagesession-last-type' => 'mms',
+    ]];
+    $provider->messagesBySession[$sessionId] = [[
+        'id' => 'provider-media-import-message',
+        'messagesession-id' => $sessionId,
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'outbound',
+        'type' => 'mms',
+        'status' => 'sent',
+        'text' => 'Photo',
+        'from-number' => '15557654321',
+        'terminating-number' => '15551234567',
+        'media-type' => 'image/jpeg',
+        'media-size' => strlen($jpegBytes),
+        'file-access-url' => $fileAccessUrl,
+        'timestamp' => $now,
+    ]];
+    $provider->providerMediaAssets[$fileAccessUrl] = ['mime_type' => 'image/jpeg', 'bytes' => $jpegBytes];
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $sync = new MessageSyncService($pdo, $provider, $processor);
+    $sync->reconcile(1);
+    $suite->same([$fileAccessUrl], $provider->providerMediaCalls);
+    $messageId = (int) $pdo->query("SELECT id FROM messages WHERE ns_message_id = 'provider-media-import-message'")->fetchColumn();
+    $result = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $messageId)->fetchColumn();
+    $attemptedAt = $pdo->query('SELECT attempted_at FROM message_media_import_attempts WHERE message_id = ' . $messageId)->fetchColumn();
+    $suite->true(is_string($attemptedAt) && preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/D', $attemptedAt) === 1);
+    if ($hasImageProcessing) {
+        $suite->same('imported', $result);
+        $media = new MediaStorage($pdo);
+        $suite->true($media->hasMessageMedia(1, $messageId));
+        $suite->true($media->hasAvailableMessageMedia(1, $messageId));
+        $linkedMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $messageId)->fetchColumn();
+        $suite->true($linkedMediaId > 0);
+        $suite->same(false, $media->linkProviderImageToMessage(2, $messageId, $linkedMediaId));
+        $suite->true(is_array($media->preview(1, $linkedMediaId)));
+        $suite->same(null, $media->preview(2, $linkedMediaId));
+        $thread = (new InboxService($pdo, $media))->thread(1, $sessionId, [
+            'folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all',
+        ]);
+        $suite->same($linkedMediaId, (int) ($thread['messages'][0]['media_files'][0]['id'] ?? 0));
+        $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
+            ->execute([':message_id' => $messageId, ':media_id' => $linkedMediaId]);
+        $media->removeIfUnattached(1, $linkedMediaId);
+    } else {
+        $suite->same('rejected', $result);
+        $suite->same(false, (new MediaStorage($pdo))->hasMessageMedia(1, $messageId));
+    }
+    $pdo->exec("UPDATE message_media_import_attempts SET attempted_at = '2000-01-01T00:00:00Z', result = 'unavailable' WHERE message_id = " . $messageId);
+    $sync->reconcile(1);
+    $suite->same(2, count($provider->providerMediaCalls));
+    if ($hasImageProcessing) {
+        $retryMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $messageId)->fetchColumn();
+        $suite->true($retryMediaId > 0);
+        $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
+            ->execute([':message_id' => $messageId, ':media_id' => $retryMediaId]);
+        (new MediaStorage($pdo))->removeIfUnattached(1, $retryMediaId);
+    }
+    $pdo->exec("UPDATE message_media_import_attempts SET attempted_at = '2000-01-01T00:00:00Z', result = 'unavailable' WHERE message_id = " . $messageId);
+    $historyPage = $sync->loadOlderMessages(1, $sessionId, 1);
+    $suite->same(1, $historyPage['provider_count']);
+    $suite->same(3, count($provider->providerMediaCalls));
+    if ($hasImageProcessing) {
+        $historyMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $messageId)->fetchColumn();
+        $suite->true($historyMediaId > 0);
+        $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
+            ->execute([':message_id' => $messageId, ':media_id' => $historyMediaId]);
+        (new MediaStorage($pdo))->removeIfUnattached(1, $historyMediaId);
+    }
+    $suite->true(!str_contains((string) $pdo->query('SELECT text FROM messages WHERE id = ' . $messageId)->fetchColumn(), 'file-access'));
+
+    $webhookFileUrl = 'https://pbx.example.invalid/ns-api/v2/file-access?sig=webhook';
+    $provider->providerMediaAssets[$webhookFileUrl] = ['mime_type' => 'image/jpeg', 'bytes' => $jpegBytes];
+    $webhookCrypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $subscription = insertPhase2Subscription($pdo, $webhookCrypto, 1, 'message', 'provider-media-sub', 'provider-media-secret');
+    $webhookProcessor = new WebhookEventProcessor($pdo, $webhookCrypto, $provider);
+    $webhookEvent = [
+        'id' => 'provider-media-webhook-message',
+        'messagesession-id' => 'provider-media-webhook-session',
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'inbound',
+        'type' => 'mms',
+        'status' => 'received',
+        'text' => '',
+        'from-number' => '15551234567',
+        'terminating-number' => '15557654321',
+        'media-type' => 'image/jpeg',
+        'media-size' => strlen($jpegBytes),
+        'file-access-url' => $webhookFileUrl,
+        'timestamp' => $now,
+    ];
+    $suite->same(1, $webhookProcessor->enqueueBatch($subscription, [$webhookEvent])['accepted']);
+    $suite->same(1, $webhookProcessor->processPending(1, 10)['processed']);
+    $suite->same([$fileAccessUrl, $fileAccessUrl, $fileAccessUrl, $webhookFileUrl], $provider->providerMediaCalls);
+    $webhookMessageId = (int) $pdo->query("SELECT id FROM messages WHERE ns_message_id = 'provider-media-webhook-message'")->fetchColumn();
+    $webhookImportResult = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $webhookMessageId)->fetchColumn();
+    if ($hasImageProcessing) {
+        $suite->same('imported', $webhookImportResult);
+        $webhookMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $webhookMessageId)->fetchColumn();
+        $suite->true($webhookMediaId > 0);
+        $webhookThread = (new InboxService($pdo, new MediaStorage($pdo)))->thread(1, 'provider-media-webhook-session', [
+            'folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all',
+        ]);
+        $suite->same($webhookMediaId, (int) ($webhookThread['messages'][0]['media_files'][0]['id'] ?? 0));
+        $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
+            ->execute([':message_id' => $webhookMessageId, ':media_id' => $webhookMediaId]);
+        (new MediaStorage($pdo))->removeIfUnattached(1, $webhookMediaId);
+    } else {
+        $suite->same('rejected', $webhookImportResult);
+    }
 });
 
 $suite->run('provider message history pages are bounded, incremental, and owner-scoped', function () use ($suite): void {
@@ -3578,11 +3818,11 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $suite->same('smsapp-backup-v1', $verified['format']);
         $suite->same('ok', $verified['database_integrity']);
         $suite->same(0, $verified['foreign_key_errors']);
-        $suite->same(12, $verified['migrations']);
+        $suite->same(13, $verified['migrations']);
         $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
         $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
         $suite->same($restoredDirectory, $restored['path']);
-        $suite->same(12, $restored['migrations']);
+        $suite->same(13, $restored['migrations']);
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key'));
