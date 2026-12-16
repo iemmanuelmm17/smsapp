@@ -34,10 +34,10 @@
 
 .inbox-workspace {
     width: 100%;
-    height: min(820px, calc(100vh - 250px));
-    min-height: 560px;
+    height: clamp(520px, calc(100vh - 210px), 840px);
+    min-height: 520px;
     display: grid;
-    grid-template-columns: minmax(168px, .62fr) minmax(320px, 1.05fr) minmax(0, 1.8fr);
+    grid-template-columns: minmax(180px, .7fr) minmax(340px, 1fr) minmax(420px, 2.1fr);
     grid-template-rows: minmax(0, 1fr);
     overflow: hidden;
     border: 1px solid var(--line);
@@ -190,7 +190,7 @@
 }
 
 .inbox-list-header {
-    padding: 18px 16px 14px;
+    padding: 19px 17px 15px;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -223,7 +223,7 @@
 
 .inbox-filter-form {
     margin: 0;
-    padding: 14px 14px 13px;
+    padding: 16px 16px 14px;
     display: grid;
     gap: 11px;
     border-bottom: 1px solid var(--line);
@@ -256,9 +256,9 @@
 }
 
 .inbox-search-control input {
-    min-height: 40px;
-    padding: 7px 37px 7px 36px;
-    font-size: .81rem;
+    min-height: 42px;
+    padding: 8px 37px 8px 36px;
+    font-size: .86rem;
 }
 
 .inbox-search-control kbd {
@@ -286,9 +286,9 @@
 }
 
 .inbox-filter-field select {
-    min-height: 38px;
-    padding: 6px 8px;
-    font-size: .78rem;
+    min-height: 40px;
+    padding: 7px 9px;
+    font-size: .83rem;
 }
 
 .inbox-filter-actions {
@@ -417,7 +417,7 @@
 .conversation-row {
     position: relative;
     min-width: 0;
-    padding: 11px 10px;
+    padding: 13px 12px;
     display: grid;
     grid-template-columns: 19px minmax(0, 1fr) 32px;
     align-items: start;
@@ -517,14 +517,14 @@
     color: var(--text);
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: .83rem;
+    font-size: .89rem;
     font-weight: 670;
 }
 
 .conversation-time {
     flex: 0 0 auto;
     color: var(--muted-soft);
-    font-size: .63rem;
+    font-size: .68rem;
     line-height: 1.2;
     white-space: nowrap;
 }
@@ -533,8 +533,8 @@
     display: -webkit-box;
     overflow: hidden;
     color: var(--muted);
-    font-size: .75rem;
-    line-height: 1.34;
+    font-size: .8rem;
+    line-height: 1.38;
     overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
@@ -545,9 +545,9 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 4px 6px;
+    gap: 5px 7px;
     color: var(--muted-soft);
-    font-size: .63rem;
+    font-size: .68rem;
     line-height: 1.2;
 }
 
@@ -568,7 +568,7 @@
     background: var(--surface-alt);
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: .58rem;
+    font-size: .62rem;
     font-weight: 760;
     letter-spacing: .035em;
 }
@@ -997,10 +997,10 @@
 }
 
 .message-body {
-    margin: 9px 0;
+    margin: 10px 0;
     color: var(--text);
-    font-size: .86rem;
-    line-height: 1.5;
+    font-size: .9rem;
+    line-height: 1.55;
     overflow-wrap: anywhere;
     white-space: pre-wrap;
 }
@@ -1201,10 +1201,10 @@
     font-size: .74rem;
 }
 
-@media (max-width: 1080px) {
+@media (max-width: 1280px) {
     .inbox-workspace {
-        height: min(900px, calc(100vh - 260px));
-        min-height: 620px;
+        height: clamp(520px, calc(100vh - 210px), 900px);
+        min-height: 520px;
         grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr);
         grid-template-rows: 62px minmax(0, 1fr);
     }
@@ -1303,7 +1303,7 @@
     }
 }
 
-@media (max-width: 680px) {
+@media (max-width: 760px) {
     .inbox-page-heading {
         align-items: flex-start;
     }
