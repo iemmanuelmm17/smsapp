@@ -19,7 +19,8 @@ final class Request
         public readonly string $userAgent,
         public readonly string $rawBody = '',
         public readonly bool $bodyTooLarge = false,
-        public readonly array $files = []
+        public readonly array $files = [],
+        public readonly array $listForm = []
     ) {
     }
 
@@ -80,8 +81,30 @@ final class Request
             substr((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 500),
             $rawBody,
             $bodyTooLarge,
-            is_array($_FILES) ? $_FILES : []
+            is_array($_FILES) ? $_FILES : [],
+            self::listForm($_POST)
         );
+    }
+
+    /** @param array<string, mixed> $form @return array<string, list<string>> */
+    private static function listForm(array $form): array
+    {
+        $normalized = [];
+        foreach ($form as $key => $value) {
+            if (!is_string($key) || !is_array($value) || !array_is_list($value)) {
+                continue;
+            }
+            $items = [];
+            foreach (array_slice($value, 0, 101) as $item) {
+                if (is_string($item) || is_numeric($item)) {
+                    $items[] = substr((string) $item, 0, 4096);
+                } else {
+                    $items[] = '';
+                }
+            }
+            $normalized[$key] = $items;
+        }
+        return $normalized;
     }
 
     /** @param array<string, mixed> $form @return array<string, string> */
@@ -116,6 +139,30 @@ final class Request
         }
         $value = $this->form['_csrf'] ?? null;
         return is_string($value) && strlen($value) <= 256 ? $value : null;
+    }
+
+    /** @return list<string> */
+    public function postList(string $key, int $maximumItems = 100, int $maximumBytes = 4096): array
+    {
+        $values = $this->listForm[$key] ?? ($this->form[$key] ?? []);
+        if (!is_array($values) || !array_is_list($values)) {
+            return [];
+        }
+        if (count($values) > max(1, min(100, $maximumItems))) {
+            throw new HttpException(422, 'form_list_too_large', 'The submitted selection contains too many items.');
+        }
+        $result = [];
+        foreach ($values as $value) {
+            if (!is_string($value) && !is_numeric($value)) {
+                throw new HttpException(422, 'invalid_form_list', 'The submitted selection contains an invalid value.');
+            }
+            $value = (string) $value;
+            if ($value === '' || strlen($value) > max(1, min(65_536, $maximumBytes))) {
+                throw new HttpException(422, 'invalid_form_list', 'The submitted selection contains an invalid value.');
+            }
+            $result[] = $value;
+        }
+        return $result;
     }
 
     public function postString(string $key, string $default = '', int $maximumBytes = 4096): string

@@ -1,8 +1,8 @@
-# SMSApp — Phases 1–5
+# SMSApp — Phases 1–8
 
-A plain-PHP, XAMPP-oriented SMS/MMS application using SQLite (PDO) and a provider boundary for NetSapiens. Phases 1–3 cover secure setup, scoped provider synchronization, and a keyset-paginated inbox. Phase 4 adds consent-gated outbound messaging and a Windows CLI worker; Phase 5 adds inbound STOP/START/HELP processing and scheduled automatic replies. Phases 4 and 5 are integrated but still require native XAMPP and staging acceptance validation.
+A plain-PHP, XAMPP-oriented SMS/MMS application using SQLite (PDO) and a provider boundary for NetSapiens. Phases 1–3 cover secure setup, scoped provider synchronization, and a keyset-paginated inbox. Phase 4 adds consent-gated outbound messaging, Phase 5 adds inbound STOP/START/HELP processing and scheduled automatic replies, Phase 6 adds tenant-scoped contacts/sharing, Phase 7 adds opt-in SMTP notifications and private conversation downloads, and Phase 8 adds dashboards, scoped delivery/usage reports, webhook-health summaries, retention maintenance, encrypted backups, and final hardening. Phases 1–8 are integrated; native XAMPP and applicable staging acceptance remain required.
 
-The UI/server target PHP 8.5. No PHP framework or Composer packages are used. NetSapiens writes were checked against v44.4 references before implementation. See [Phase 1 details](docs/PHASE-1.md), [Phase 2 details](docs/PHASE-2.md), [Phase 3 details](docs/PHASE-3.md), [Phase 4 outbound behavior and worker instructions](docs/PHASE-4.md), and [Phase 5 inbound automation](docs/PHASE-5.md).
+The UI/server target PHP 8.5. No PHP framework or Composer packages are used. NetSapiens writes were checked against v44.4 references before implementation. See [Phase 1 details](docs/PHASE-1.md), [Phase 2 details](docs/PHASE-2.md), [Phase 3 details](docs/PHASE-3.md), [Phase 4 outbound behavior and worker instructions](docs/PHASE-4.md), [Phase 5 inbound automation](docs/PHASE-5.md), [Phase 6 contacts/sharing](docs/PHASE-6.md), [Phase 7 notifications/downloads](docs/PHASE-7.md), and [Phase 8 operations and recovery](docs/PHASE-8.md).
 
 ## Phase 1 includes
 
@@ -47,6 +47,27 @@ The UI/server target PHP 8.5. No PHP framework or Composer packages are used. Ne
 - Auto-replies queued in `scheduled_messages`; the existing CLI worker rechecks consent, opt-out, event linkage, sender assignment, and (for ordinary auto-replies) quiet hours immediately before provider writes. Direct compliance/support replies bypass quiet hours only.
 - See [Phase 5 notes](docs/PHASE-5.md) and the [manual acceptance checklist](docs/TESTING.md#phase-5-manual-xampp-and-staging-checks). Compliance wording and operation must be reviewed against applicable local law and provider requirements.
 
+## Phase 6 includes
+
+- Owner-scoped personal/shared/app-only contacts, private notes, validated provider sync, duplicate merge, contact CSV import/export, private contact groups, and same-domain app-level read/edit shares.
+- Provider cache sync and contact writes follow the checked NetSapiens v44.4 personal/shared contact schemas; app-only notes and sharing are local and do not become provider contact tags.
+- See [Phase 6 notes](docs/PHASE-6.md) and the [manual acceptance checklist](docs/TESTING.md#phase-6-manual-xampp-and-staging-checks). Native XAMPP and staging acceptance remain pending.
+
+## Phase 7 includes
+
+- Per-account opt-in inbound email notifications, an encrypted-settings SMTP configuration, owner/message-idempotent queue, bounded TLS SMTP worker, automatic retry for definite pre-DATA failures, and explicit confirmation before retrying uncertain delivery.
+- Notification emails snapshot the triggering inbound message plus up to six earlier messages in chronological order, group participants, available media metadata, and authenticated links for private media that is actually stored. Queueing is not triggered by reconciliation.
+- Authenticated owner-scoped text, CSV, and PDF conversation exports plus bounded bulk ZIP downloads. CSV formula cells are neutralized; private stored media downloads require a signed-in owner session.
+- See [Phase 7 notes](docs/PHASE-7.md) and the [manual acceptance checklist](docs/TESTING.md#phase-7-manual-xampp-and-staging-checks). Native XAMPP, real SMTP/TLS, and staging acceptance remain pending.
+
+## Phase 8 includes
+
+- Owner-scoped dashboard counts and 7/30/90-day delivery and usage reports with aggregate-only CSV exports; Super Admin reports include global delivery/usage aggregates, capped tenant-usage rows, operational counts, and provider webhook/subscription health without payloads or credentials.
+- Central response-security-header policy (CSP, no-sniff, frame denial, referrer/permissions/cross-origin protections, private no-store caching, and HTTPS-only HSTS) mirrored in the public Apache rules.
+- Explicit, transactional maintenance with dry-run by default: purge payload ciphertext only for terminal webhook events after 90 days while preserving event/deduplication metadata; expire consent rows only after their recorded `retained_until`; remove 90-day-old login-throttle and API-rate-limit artifacts. Application logs and conversation history are not purged.
+- Authenticated encrypted SQLite snapshots created with `VACUUM INTO`, bundled with encrypted settings and the app master key, then chunk-encrypted/authenticated using a separately stored random 32-byte backup key. Verify checks checksums, settings decryption, SQLite integrity, foreign keys, and migration count; restore extracts a verified set into a new private directory and never overwrites an installation.
+- CLI entry points `cli/maintenance.php`, `cli/backup.php`, and `cli/backup-keygen.php`; see [Phase 8 operations and recovery](docs/PHASE-8.md) for key storage, restore steps, and acceptance checks. Native XAMPP execution and staging/manual acceptance remain pending.
+
 ## Folder tree and purposes
 
 ```text
@@ -56,7 +77,9 @@ app/
   Config/                             Encrypted settings repository and validation
   Database/                           PDO connection, migration runner, seed, audit, token cache, rate limiter
   Http/                               Request, response, router, view, and controllers
-  Messaging/                           Inbox, sync, consent, inbound automation, auto-reply rules, and worker
+  Messaging/                           Inbox, sync, consent, notifications, exports, automation, and bounded workers
+  Operations/                          Retention cleanup and encrypted backup/restore workflows
+  Reporting/                           Tenant-scoped usage, delivery, and webhook-health reports
   NetSapiens/                         Provider interface, API adapter, DTOs, HTTP transport and exceptions
   Security/                            Argon2id, CSRF, session, login throttle, auth and installer services
   Support/                             Paths, libsodium wrapper, private logger, flash and HTML helpers
@@ -73,13 +96,17 @@ app/views/
   inbox.php                            Folders, filters, keyset-paged list, cached thread, reply action
   outbound.php                         Compose, consent evidence, auto-reply rules, quiet hours, outbox, campaigns
   messages.php                         Subscription controls and synchronization status
+  reports.php, admin-operations.php    Owner reports and Super Admin operations dashboard
   home.php, error.php, layout.php     Account overview, safe error page and shared layout
 config/                               Runtime-only master.key, settings.enc and install.lock (not committed)
 data/                                 Runtime-only app.sqlite plus SQLite WAL files (not committed)
 logs/                                 Runtime-only private application/PHP/Apache logs
 storage/                              Private original/compressed/preview media and backups
-cli/                                  CLI-only bounded outbound worker (not web-routable)
-scripts/run-outbound-worker.bat       Windows Task Scheduler launcher for XAMPP PHP
+cli/                                  CLI-only bounded workers, maintenance, and encrypted backup tools (not web-routable)
+scripts/run-outbound-worker.bat       Windows Task Scheduler launcher for the outbound worker
+scripts/run-notification-worker.bat   Windows Task Scheduler launcher for SMTP notification cycles
+scripts/run-maintenance-apply.bat     Explicit daily retention cleanup launcher for Task Scheduler
+scripts/run-backup.bat                Encrypted backup launcher; reads external key path from environment
 database/migrations/                  Ordered, tracked SQLite schema migrations
 database/seed/                        Seed behavior documentation; seeder creates user system folders
 tests/                                Dependency-free test harness and fake API transport
@@ -87,14 +114,14 @@ apache/                               XAMPP vhost, subdirectory Alias, and harde
 php.ini.example                       PHP hardening settings to merge into XAMPP's php.ini
 ```
 
-Phases 2–5 consume session/message, webhook, inbox, consent, outbound-queue, campaign, auto-reply, and media tables from the planned schema. Contacts, notifications, downloads, dashboards, and reports remain later work. See the [complete file index](docs/FILE-INDEX.md) for per-file purposes.
+Phases 2–8 consume session/message, webhook, inbox, contact/sharing, consent, outbound-queue, notification, campaign, auto-reply, media, export, reporting, maintenance, and encrypted backup/recovery flows. See the [complete file index](docs/FILE-INDEX.md) for per-file purposes.
 
 ## XAMPP setup (Windows)
 
 This deployment keeps the project at `D:/www/smsapp` and mounts only `public/` at the existing `/smsapp/` URL. It does not require changing the other sites' document root or adding a hosts-file entry.
 
 1. Place the complete repository at `D:/www/smsapp` (so `D:/www/smsapp/public` exists). In the existing Apache virtual host that serves the other sites, add [`apache/xampp-subdirectory.conf`](apache/xampp-subdirectory.conf). It maps `/smsapp/` to `D:/www/smsapp/public/`, sets the app's URL base path, and leaves the existing `DocumentRoot` unchanged. Do not add aliases for `app`, `config`, `data`, `database`, `logs`, or `storage`. If `/smsapp/` is already mapped to the project directory, the tracked root `.htaccess` also forwards requests through `public/` and blocks direct project-file access; the explicit public-only Alias is preferred.
-2. Enable Apache's `mod_alias`, `mod_rewrite`, and `mod_headers` (and `mod_env` for the explicit base-path setting). Ensure `AllowOverride All` is effective for `D:/www/smsapp/public`. Enable PDO SQLite, Sodium, cURL, and GD in both the Apache and CLI PHP configuration. SQLite must include FTS5. The installer fails closed if PDO SQLite, Sodium, or Argon2id is unavailable; GD is required for image upload/compression.
+2. Enable Apache's `mod_alias`, `mod_rewrite`, and `mod_headers` (and `mod_env` for the explicit base-path setting). Ensure `AllowOverride All` is effective for `D:/www/smsapp/public`. Enable PDO SQLite, Sodium, cURL, OpenSSL, and GD in both the Apache and CLI PHP configuration. SQLite must include FTS5. The installer fails closed if PDO SQLite, Sodium, or Argon2id is unavailable; GD is required for image upload/compression, and OpenSSL plus a trusted CA bundle are required for authenticated TLS SMTP delivery.
 3. Merge the safe directives in [`php.ini.example`](php.ini.example) into the active XAMPP `php.ini`. Configure Apache/PHP error logs in a private location, restart Apache, and do not enable `display_errors`.
 4. Give the Apache service identity the minimum required modify permissions on `D:/www/smsapp/config`, `data`, `logs`, and `storage`. Do not grant broad write permissions to `public/`.
 5. Restart Apache and open **`http://112.198.136.174/smsapp/install`**. The app prefixes forms, assets, API calls, and redirects with `/smsapp`, so installation and later sign-in remain under the existing subpath. Create the first Super Admin; the installer creates `config/master.key`, encrypted `config/settings.enc`, `data/app.sqlite`, system folders, and `config/install.lock`. It cannot run again after the lock is written.
@@ -102,7 +129,7 @@ This deployment keeps the project at `D:/www/smsapp` and mounts only `public/` a
 
 Use HTTPS for real users because the installer and sign-in credentials must not traverse a public connection in clear text. The HTTP URL above is the requested existing IP/subpath; these steps need no local hostname or hosts-file setup. `SMSAPP_HOME` can override the application root only when the complete code tree is deployed elsewhere; it must contain `app`, `public`, `config`, and `data`.
 
-Back up the database, `config/settings.enc`, and `config/master.key` together using a protected, encrypted backup. Loss of `master.key` makes encrypted settings and cached tokens unrecoverable. Never copy the key into the public directory or a web-accessible backup.
+Create the first external backup key with `C:\xampp\php\php.exe cli\backup-keygen.php --output=D:\smsapp-key\backup.key` (the parent directory must already exist and must be outside the app root). Set `SMSAPP_BACKUP_KEY_FILE` for the XAMPP CLI/Task Scheduler identity, then run `C:\xampp\php\php.exe cli\backup.php`; encrypted `.sbak` files are written under private `storage/backups/`. Verify with `--verify=<filename.sbak>`. A recovery set can be extracted to a new directory outside the app root with `--restore=<filename.sbak> --output-dir=D:\smsapp-restore\recovery-20261215`; stop Apache before manually copying the three private files (`app.sqlite`, `settings.enc`, `master.key`) into `data/` and `config/`. Store the external backup key separately from the encrypted backup, protect it with NTFS permissions and an offline recovery copy, and never place it in the repository or web root. See [Phase 8 recovery instructions](docs/PHASE-8.md).
 
 ## NetSapiens v44.4 API references
 
@@ -122,7 +149,7 @@ The adapter intentionally does not log request/response bodies, full provider er
 
 ## Migrations and tests
 
-Migrations run in filename order and are recorded in `schema_migrations`; installed applications apply pending migrations before routing requests. `001_core.sql` creates accounts and audit/config tables; `002_messaging.sql` defines messaging tables; `003_search.sql` creates FTS5 indexes and triggers; `004_phase2_webhooks.sql` adds callback ownership/secrets, event state, remote-delete tracking, and reconciliation metadata; `005_phase3_inbox.sql` separates local read overrides; `006_phase4_outbound.sql` adds quiet-hours preferences, queue claims, idempotency keys, and campaign scheduling state; `007_phase5_compliance_autoreplies.sql` adds inbound automation idempotency and scheduled-reply linkage. First-run seeding creates the system `Inbox`, `Spam`, and `Deleted` folders.
+Migrations run in filename order and are recorded in `schema_migrations`; installed applications apply pending migrations before routing requests. `001_core.sql` creates accounts and audit/config tables; `002_messaging.sql` defines messaging tables; `003_search.sql` creates FTS5 indexes and triggers; `004_phase2_webhooks.sql` adds callback ownership/secrets, event state, remote-delete tracking, and reconciliation metadata; `005_phase3_inbox.sql` separates local read overrides; `006_phase4_outbound.sql` adds quiet-hours preferences, queue claims, idempotency keys, and campaign scheduling state; `007_phase5_compliance_autoreplies.sql` adds inbound automation idempotency and scheduled-reply linkage; `008_phase6_contacts.sql` adds provider contact payload cache and tenant-safe sharing/group triggers; `009_phase7_notifications.sql` adds opt-in notification preferences, owner-scoped SMTP queue rows, and retry state; `010_phase8_operations.sql` adds webhook-payload purge tracking for terminal events. First-run seeding creates the system `Inbox`, `Spam`, and `Deleted` folders.
 
 Run the dependency-free checks from the project root:
 
@@ -130,8 +157,8 @@ Run the dependency-free checks from the project root:
 C:\xampp\php\php.exe tests\run.php
 ```
 
-The checks cover fresh and upgraded migrations, FTS5, encrypted settings/token behavior, auth/config validation, provider subscription/session/message/send routes, non-replay of ambiguous POSTs, webhook correlation/deduplication, inbox pagination/owner isolation, STOP/START/HELP and duplicate-event handling, auto-reply priority/date/weekly/overnight/timezone/cooldown behavior, sender/owner isolation, opt-out rechecks, quiet hours, bounded worker delivery, and the existing outbound/media/campaign paths. Native XAMPP PHP is still required for production validation. See [the test checklist](docs/TESTING.md), [Phase 4 deployment notes](docs/PHASE-4.md), and [Phase 5 automation notes](docs/PHASE-5.md).
+The checks cover fresh and upgraded migrations, FTS5, encrypted settings/token behavior, auth/config validation, provider subscription/session/message/send/contact routes, webhook correlation/deduplication, inbox pagination/owner isolation, contact CRUD/cache sync/import/export/merge/sharing, compliance/auto-reply behavior, bounded outbound and SMTP workers, private media, and text/CSV/PDF/ZIP exports. Phase 8 coverage includes tenant-scoped dashboard/report queries, delivery/usage CSV formula neutralization, admin access checks, webhook-health summaries, maintenance dry-run/purge/rollback/retention boundaries, SQLite `secure_delete`, HTTPS-aware response headers, and encrypted backup/verify/restore/tamper rejection. After the expanded owner/admin CSV assertions, PHP-WASM 8.5.13 completed the compatibility suite on 2026-12-15 with 48 passed, 0 failed using temporary OpenSSL/bcrypt compatibility shims and a test-only bootstrap-gate bypass; the gate was restored and the shims were removed. This compatibility result is not native cryptography, Argon2id, XAMPP, or staging acceptance. Native XAMPP `tests/run.php`, real SMTP/TLS, and staging/manual acceptance remain pending. See [the test checklist](docs/TESTING.md) and [Phase 8 recovery](docs/PHASE-8.md).
 
 ## Phase boundaries
 
-Phases 1–3 (secure setup, provider synchronization, and inbox) are implemented. Phase 4 outbound and Phase 5 inbound compliance/automatic-reply code are integrated, but neither phase is complete or production-ready until the native XAMPP automated suite and applicable staging/manual checks in [`docs/TESTING.md`](docs/TESTING.md) pass; see the [Phase 4](docs/PHASE-4.md) and [Phase 5](docs/PHASE-5.md) notes. Remaining planned increments are Phase 6 contacts/sharing, Phase 7 notifications/downloads, and Phase 8 dashboards/reports/final hardening. Provider reconciliation still bounds historical reads to 100 messages per session, and app-side read/unread controls are local because the checked v44.4 reference does not document a remote write operation. The send API has no documented idempotency key, so ambiguous delivery is held for manual review rather than automatically replayed; see [Phase 3 notes](docs/PHASE-3.md).
+Phases 1–8 are implemented in the repository, but are not production-ready until the native XAMPP automated suite and applicable staging/manual checks in [`docs/TESTING.md`](docs/TESTING.md) pass. The PHP-WASM compatibility suite and syntax checks are recorded separately and do not substitute for native XAMPP or staging acceptance. Provider reconciliation still bounds historical reads to 100 messages per session, and app-side read/unread controls are local because the checked v44.4 reference does not document a remote write operation. The send API has no documented idempotency key, so ambiguous SMS delivery is held for manual review rather than automatically replayed; SMTP notification failures after DATA are likewise marked uncertain; see [Phase 3 notes](docs/PHASE-3.md) and [Phase 7 notes](docs/PHASE-7.md).

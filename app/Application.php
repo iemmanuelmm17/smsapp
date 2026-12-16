@@ -12,22 +12,31 @@ use SmsApp\Database\SqliteRateLimiter;
 use SmsApp\Database\SqliteTokenCache;
 use SmsApp\Http\Controllers\AdminController;
 use SmsApp\Http\Controllers\AuthController;
+use SmsApp\Http\Controllers\ContactsController;
+use SmsApp\Http\Controllers\ConversationExportController;
 use SmsApp\Http\Controllers\HomeController;
 use SmsApp\Http\Controllers\InstallerController;
 use SmsApp\Http\Controllers\InboxController;
 use SmsApp\Http\Controllers\MessagingController;
+use SmsApp\Http\Controllers\NotificationController;
+use SmsApp\Http\Controllers\OperationsController;
 use SmsApp\Http\Controllers\OutboundController;
 use SmsApp\Http\Controllers\WebhookController;
 use SmsApp\Http\Controllers\UserAdminController;
 use SmsApp\Http\Request;
 use SmsApp\Http\Response;
 use SmsApp\Http\Router;
+use SmsApp\Http\SecurityHeaders;
 use SmsApp\Http\View;
 use SmsApp\NetSapiens\NetSapiensClient;
+use SmsApp\Messaging\ContactsService;
+use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
+use SmsApp\Messaging\NotificationService;
 use SmsApp\Messaging\WebhookEventProcessor;
 use SmsApp\NetSapiens\NetSapiensException;
 use SmsApp\NetSapiens\Transport\CurlHttpTransport;
+use SmsApp\Reporting\OperationsReportService;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Security\InstallerService;
@@ -100,8 +109,15 @@ final class Application
         $authController = new AuthController($pdo, $auth, new LoginThrottle($pdo), new PasswordHasher(), $this->view, $appName);
         $adminController = new AdminController($auth, $settings, new SettingsValidator(), $provider, $this->view, $pdo, $appName);
         $userAdminController = new UserAdminController($pdo, $auth, new PasswordHasher(), $this->view, $appName);
-        $homeController = new HomeController($pdo, $auth, $this->view, $appName);
+        $operationsReports = new OperationsReportService($pdo);
+        $homeController = new HomeController($pdo, $auth, $operationsReports, $this->view, $appName);
         $inboxController = new InboxController(new InboxService($pdo), $auth, $this->view, $appName);
+        $notificationService = new NotificationService($pdo);
+        $notificationController = new NotificationController($auth, $csrf, $notificationService, $settings, $this->view, $appName);
+        $conversationExports = new ConversationExportService($pdo);
+        $operationsController = new OperationsController($operationsReports, $auth, $this->view, $appName);
+        $conversationExportController = new ConversationExportController($auth, $conversationExports, $settings);
+        $contactsController = new ContactsController($pdo, new ContactsService($pdo, $provider), $auth, $this->view, $this->logger, $appName);
         $outboundController = new OutboundController($pdo, $auth, $this->view, $appName);
         $messagingController = new MessagingController($pdo, $auth, $provider, $crypto, $settings, $this->view, $this->logger, $appName);
         $webhookController = new WebhookController($pdo, new WebhookEventProcessor($pdo, $crypto));
@@ -119,8 +135,27 @@ final class Application
         $router->post('/logout', static fn (Request $request): Response => $authController->logout($request));
         $router->postWebhook('/webhooks/{secret}', static fn (Request $request, array $params): Response => $webhookController->receive($request, $params));
         $router->get('/app', static fn (): Response => $homeController->show());
+        $router->get('/app/reports', static fn (Request $request): Response => $operationsController->ownerReports($request));
+        $router->get('/app/reports.csv', static fn (Request $request): Response => $operationsController->ownerExport($request));
         $router->get('/app/inbox', static fn (Request $request): Response => $inboxController->index($request));
         $router->post('/app/inbox/action', static fn (Request $request): Response => $inboxController->action($request));
+        $router->get('/app/notifications', static fn (Request $request): Response => $notificationController->settings($request));
+        $router->post('/app/notifications', static fn (Request $request): Response => $notificationController->save($request));
+        $router->post('/app/notifications/{id}/retry', static fn (Request $request, array $params): Response => $notificationController->retry($request, (string) ($params['id'] ?? '')));
+        $router->get('/app/conversations/export', static fn (Request $request): Response => $conversationExportController->one($request));
+        $router->post('/app/conversations/export/zip', static fn (Request $request): Response => $conversationExportController->bulk($request));
+        $router->get('/app/contacts', static fn (Request $request): Response => $contactsController->index($request));
+        $router->get('/app/contacts/export', static fn (Request $request): Response => $contactsController->export($request));
+        $router->post('/app/contacts', static fn (Request $request): Response => $contactsController->create($request));
+        $router->post('/app/contacts/sync', static fn (Request $request): Response => $contactsController->sync($request));
+        $router->post('/app/contacts/import', static fn (Request $request): Response => $contactsController->import($request));
+        $router->post('/app/contacts/merge', static fn (Request $request): Response => $contactsController->merge($request));
+        $router->post('/app/contacts/groups', static fn (Request $request): Response => $contactsController->createGroup($request));
+        $router->post('/app/contacts/groups/{id}/delete', static fn (Request $request, array $params): Response => $contactsController->deleteGroup($request, $params));
+        $router->post('/app/contacts/groups/{id}/members', static fn (Request $request, array $params): Response => $contactsController->groupMember($request, $params));
+        $router->post('/app/contacts/{id}/update', static fn (Request $request, array $params): Response => $contactsController->update($request, $params));
+        $router->post('/app/contacts/{id}/delete', static fn (Request $request, array $params): Response => $contactsController->delete($request, $params));
+        $router->post('/app/contacts/{id}/share', static fn (Request $request, array $params): Response => $contactsController->share($request, $params));
         $router->get('/app/outbound', static fn (Request $request): Response => $outboundController->index($request));
         $router->post('/app/outbound/message', static fn (Request $request): Response => $outboundController->queueMessage($request));
         $router->post('/app/outbound/campaign', static fn (Request $request): Response => $outboundController->createCampaign($request));
@@ -131,12 +166,15 @@ final class Application
         $router->post('/app/outbound/scheduled/{id}', static fn (Request $request, array $params): Response => $outboundController->controlScheduled($request, $params));
         $router->post('/app/outbound/campaigns/{id}', static fn (Request $request, array $params): Response => $outboundController->controlCampaign($request, $params));
         $router->get('/app/media/{id}/preview', static fn (Request $request, array $params): Response => $outboundController->mediaPreview($params));
+        $router->get('/app/media/{id}/download', static fn (Request $request, array $params): Response => $outboundController->mediaDownload($params));
         $router->get('/app/messages', static fn (): Response => $messagingController->index());
         $router->post('/app/messages/reconcile', static fn (): Response => $messagingController->reconcile());
         $router->post('/app/messages/subscriptions/{model}/create', static fn (Request $request, array $params): Response => $messagingController->createSubscription($request, $params));
         $router->post('/app/messages/subscriptions/{id}/verify', static fn (Request $request, array $params): Response => $messagingController->verifySubscription($request, $params));
         $router->post('/app/messages/subscriptions/{id}/update', static fn (Request $request, array $params): Response => $messagingController->updateSubscription($request, $params));
         $router->post('/app/messages/subscriptions/{id}/delete', static fn (Request $request, array $params): Response => $messagingController->deleteSubscription($request, $params));
+        $router->get('/admin/operations', static fn (Request $request): Response => $operationsController->adminOperations($request));
+        $router->get('/admin/reports.csv', static fn (Request $request): Response => $operationsController->adminExport($request));
         $router->get('/admin/config', static fn (): Response => $adminController->showConfig());
         $router->post('/admin/config', static fn (Request $request): Response => $adminController->saveConfig($request));
         $router->post('/admin/api/netsapiens/test-connection', static fn (): Response => $adminController->testConnection());
@@ -225,15 +263,6 @@ final class Application
 
     private function applySecurityHeaders(): void
     {
-        if (headers_sent()) {
-            return;
-        }
-        header_remove('X-Powered-By');
-        header('X-Content-Type-Options: nosniff');
-        header('X-Frame-Options: DENY');
-        header('Referrer-Policy: strict-origin-when-cross-origin');
-        header('Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()');
-        header("Content-Security-Policy: default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; connect-src 'self'");
-        header('Cache-Control: no-store, private');
+        SecurityHeaders::sendFromGlobals();
     }
 }

@@ -15,6 +15,14 @@ final class FakeMessagingProvider implements MessagingProviderInterface
     public array $subscriptions = [];
     public bool $omitCreatedSubscriptionExpiry = false;
     /** @var list<array<string, mixed>> */
+    public array $personalContacts = [];
+    /** @var list<array<string, mixed>> */
+    public array $sharedContacts = [];
+    public ?NetSapiensException $contactListFailure = null;
+    public ?NetSapiensException $personalContactListFailure = null;
+    public ?NetSapiensException $sharedContactListFailure = null;
+    public bool $omitCreatedContactId = false;
+    /** @var list<array<string, mixed>> */
     public array $messageSessions = [];
     /** @var array<string, list<array<string, mixed>>> */
     public array $messagesBySession = [];
@@ -83,6 +91,118 @@ final class FakeMessagingProvider implements MessagingProviderInterface
         }
         unset($this->subscriptions[$id]);
         return [];
+    }
+
+    public function listPersonalContacts(string $domain, string $user): array
+    {
+        $this->calls[] = ['operation' => 'listPersonalContacts', 'id' => $domain . '/' . $user];
+        if ($this->personalContactListFailure !== null) {
+            throw $this->personalContactListFailure;
+        }
+        if ($this->contactListFailure !== null) {
+            throw $this->contactListFailure;
+        }
+        return $this->personalContacts;
+    }
+
+    public function listSharedContacts(string $domain): array
+    {
+        $this->calls[] = ['operation' => 'listSharedContacts', 'id' => $domain];
+        if ($this->sharedContactListFailure !== null) {
+            throw $this->sharedContactListFailure;
+        }
+        if ($this->contactListFailure !== null) {
+            throw $this->contactListFailure;
+        }
+        return $this->sharedContacts;
+    }
+
+    public function getPersonalContact(string $domain, string $user, string $contactId): array
+    {
+        $this->calls[] = ['operation' => 'getPersonalContact', 'id' => $contactId];
+        foreach ($this->personalContacts as $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                return $contact;
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
+    }
+
+    public function getSharedContact(string $domain, string $contactId): array
+    {
+        $this->calls[] = ['operation' => 'getSharedContact', 'id' => $contactId];
+        foreach ($this->sharedContacts as $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                return $contact;
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
+    }
+
+    public function createPersonalContact(string $domain, string $user, array $payload): array
+    {
+        $this->calls[] = ['operation' => 'createPersonalContact', 'payload' => $payload];
+        $id = 'personal-' . (count($this->personalContacts) + 1);
+        $contact = array_replace($payload, ['unique-id' => $id, 'created-datetime' => gmdate('Y-m-d\TH:i:s\Z')]);
+        $this->personalContacts[] = $contact;
+        return $this->omitCreatedContactId ? ['code' => 202, 'message' => 'Accepted'] : $contact;
+    }
+
+    public function updatePersonalContact(string $domain, string $user, string $contactId, array $payload): array
+    {
+        $this->calls[] = ['operation' => 'updatePersonalContact', 'id' => $contactId, 'payload' => $payload];
+        foreach ($this->personalContacts as $index => $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                $this->personalContacts[$index] = array_replace($contact, $payload);
+                return $this->personalContacts[$index];
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
+    }
+
+    public function deletePersonalContact(string $domain, string $user, string $contactId): array
+    {
+        $this->calls[] = ['operation' => 'deletePersonalContact', 'id' => $contactId];
+        foreach ($this->personalContacts as $index => $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                array_splice($this->personalContacts, $index, 1);
+                return [];
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
+    }
+
+    public function createSharedContact(string $domain, array $payload): array
+    {
+        $this->calls[] = ['operation' => 'createSharedContact', 'payload' => $payload];
+        $id = 'shared-' . (count($this->sharedContacts) + 1);
+        $contact = array_replace($payload, ['unique-id' => $id, 'created-datetime' => gmdate('Y-m-d\TH:i:s\Z')]);
+        $this->sharedContacts[] = $contact;
+        return $this->omitCreatedContactId ? ['code' => 202, 'message' => 'Accepted'] : $contact;
+    }
+
+    public function updateSharedContact(string $domain, string $contactId, array $payload): array
+    {
+        $this->calls[] = ['operation' => 'updateSharedContact', 'id' => $contactId, 'payload' => $payload];
+        foreach ($this->sharedContacts as $index => $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                $this->sharedContacts[$index] = array_replace($contact, $payload);
+                return $this->sharedContacts[$index];
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
+    }
+
+    public function deleteSharedContact(string $domain, string $contactId): array
+    {
+        $this->calls[] = ['operation' => 'deleteSharedContact', 'id' => $contactId];
+        foreach ($this->sharedContacts as $index => $contact) {
+            if (($contact['unique-id'] ?? $contact['unique_id'] ?? null) === $contactId) {
+                array_splice($this->sharedContacts, $index, 1);
+                return [];
+            }
+        }
+        throw new NetSapiensException('not_found', 404);
     }
 
     public function listMessageSessions(string $domain, string $user, int $limit = 100): array

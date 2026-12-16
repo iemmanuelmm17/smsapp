@@ -328,6 +328,24 @@ final class OutboundController
         ]);
     }
 
+    public function mediaDownload(array $params): Response
+    {
+        $user = $this->auth->requireUser();
+        $id = $this->localId($params);
+        $media = $id !== null ? $this->media->download((int) $user['id'], $id) : null;
+        if ($media === null) {
+            throw new HttpException(404, 'media_not_found', 'That secure attachment could not be found.');
+        }
+        $filename = str_replace(['\\\\', '"', "\\r", "\\n"], ['_', '', '', ''], $media['filename']);
+        return new Response(200, $media['bytes'], [
+            'Content-Type' => $media['mime_type'],
+            'Content-Disposition' => 'attachment; filename="' . $filename . '"',
+            'Content-Length' => (string) strlen($media['bytes']),
+            'Cache-Control' => 'private, no-store',
+            'X-Content-Type-Options' => 'nosniff',
+        ]);
+    }
+
     private function audit(Request $request, array $user, string $action, string $entity, ?int $id, ?string $field): void
     {
         (new AuditLog($this->pdo))->record(

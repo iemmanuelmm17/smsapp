@@ -96,6 +96,121 @@ final class NetSapiensClient implements MessagingProviderInterface
     }
 
     /** @return array<string|int, mixed> */
+    public function listPersonalContacts(string $domain, string $user): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/users/' . $this->resourceSegment($user) . '/contacts?'
+            . http_build_query(['includeDomain' => 'false'], '', '&', PHP_QUERY_RFC3986);
+        return $this->requestJson('GET', $endpoint, null, true);
+    }
+
+    /** @return array<string|int, mixed> */
+    public function listSharedContacts(string $domain): array
+    {
+        return $this->requestJson(
+            'GET',
+            '/domains/' . $this->resourceSegment($domain) . '/contacts',
+            null,
+            true
+        );
+    }
+
+    /** @return array<string|int, mixed> */
+    public function getPersonalContact(string $domain, string $user, string $contactId): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/users/' . $this->resourceSegment($user)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('GET', $endpoint, null, true);
+    }
+
+    /** @return array<string|int, mixed> */
+    public function getSharedContact(string $domain, string $contactId): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('GET', $endpoint, null, true);
+    }
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function createPersonalContact(string $domain, string $user, array $payload): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/users/' . $this->resourceSegment($user) . '/contacts';
+        // The v44.4 POST is not documented as idempotent. Do not replay an ambiguous write.
+        return $this->requestJson('POST', $endpoint, $this->contactPayload($payload, false), true, false);
+    }
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function updatePersonalContact(string $domain, string $user, string $contactId, array $payload): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/users/' . $this->resourceSegment($user)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('PUT', $endpoint, $this->contactPayload($payload, true), true);
+    }
+
+    /** @return array<string|int, mixed> */
+    public function deletePersonalContact(string $domain, string $user, string $contactId): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/users/' . $this->resourceSegment($user)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('DELETE', $endpoint, null, true);
+    }
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function createSharedContact(string $domain, array $payload): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain) . '/contacts';
+        // The v44.4 POST is not documented as idempotent. Do not replay an ambiguous write.
+        return $this->requestJson('POST', $endpoint, $this->contactPayload($payload, false), true, false);
+    }
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function updateSharedContact(string $domain, string $contactId, array $payload): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('PUT', $endpoint, $this->contactPayload($payload, false), true);
+    }
+
+    /** @return array<string|int, mixed> */
+    public function deleteSharedContact(string $domain, string $contactId): array
+    {
+        $endpoint = '/domains/' . $this->resourceSegment($domain)
+            . '/contacts/' . $this->resourceSegment($contactId);
+        return $this->requestJson('DELETE', $endpoint, null, true);
+    }
+
+    /** @param array<string, string> $payload @return array<string, string> */
+    private function contactPayload(array $payload, bool $personalUpdate): array
+    {
+        $fields = [
+            'name-first-name',
+            'name-middle-name',
+            'name-last-name',
+            'email',
+            'company',
+            'phonenumber-work',
+            'phonenumber-cell',
+            'phonenumber-fax',
+            'phonenumber-home',
+        ];
+        if ($personalUpdate) {
+            $fields[] = 'created-datetime';
+        }
+        $normalized = [];
+        foreach ($fields as $field) {
+            if (!array_key_exists($field, $payload) || !is_string($payload[$field])) {
+                throw new NetSapiensException('invalid_contact_payload');
+            }
+            $normalized[$field] = $payload[$field];
+        }
+        return $normalized;
+    }
+
+    /** @return array<string|int, mixed> */
     public function listMessageSessions(string $domain, string $user, int $limit = 100): array
     {
         $limit = max(1, min(1000, $limit));

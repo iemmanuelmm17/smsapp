@@ -9,6 +9,17 @@
         <?php else: ?><strong>Not linked</strong><span class="metric-footnote">Ask a Super Admin to configure your provider identity.</span><?php endif; ?>
     </article>
 </section>
+<section class="dashboard-grid" aria-label="Your current usage">
+    <article class="metric-card"><span class="metric-label">Active conversations</span><strong><?= (int) $dashboard['conversations'] ?></strong><span class="metric-footnote"><?= (int) $dashboard['unread'] ?> unread in Inbox</span></article>
+    <article class="metric-card"><span class="metric-label">Messages · 30 days</span><strong><?= (int) $dashboard['messages_30d'] ?></strong><span class="metric-footnote"><?= (int) $dashboard['inbound_30d'] ?> inbound · <?= (int) $dashboard['outbound_30d'] ?> outbound</span></article>
+    <article class="metric-card"><span class="metric-label">Pending sends</span><strong><?= (int) $dashboard['pending_sends'] ?></strong><span class="metric-footnote"><?= (int) $dashboard['active_campaigns'] ?> active or paused campaigns</span></article>
+    <article class="metric-card"><span class="metric-label">Your contacts</span><strong><?= (int) $dashboard['contacts'] ?></strong><span class="metric-footnote"><?= (int) $dashboard['notifications_queued'] ?> email notifications queued</span></article>
+</section>
+<section class="panel">
+    <div class="panel-heading"><div><div class="eyebrow">Phase 8 · Reports</div><h2>Review delivery and usage</h2></div></div>
+    <p>Open a 7-, 30-, or 90-day account-scoped report. CSV exports contain aggregate counts only; no message content or recipient numbers.</p>
+    <a class="button button-secondary" href="<?= e(app_url('/app/reports')) ?>">Open my reports</a>
+</section>
 <section class="panel stage-panel">
     <div class="eyebrow">Phase 4 · Messaging</div>
     <h2>Send with consent and delivery controls</h2>

@@ -32,6 +32,36 @@ interface MessagingProviderInterface
     public function deleteSubscription(string $id): array;
 
     /** @return array<string|int, mixed> */
+    public function listPersonalContacts(string $domain, string $user): array;
+
+    /** @return array<string|int, mixed> */
+    public function listSharedContacts(string $domain): array;
+
+    /** @return array<string|int, mixed> */
+    public function getPersonalContact(string $domain, string $user, string $contactId): array;
+
+    /** @return array<string|int, mixed> */
+    public function getSharedContact(string $domain, string $contactId): array;
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function createPersonalContact(string $domain, string $user, array $payload): array;
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function updatePersonalContact(string $domain, string $user, string $contactId, array $payload): array;
+
+    /** @return array<string|int, mixed> */
+    public function deletePersonalContact(string $domain, string $user, string $contactId): array;
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function createSharedContact(string $domain, array $payload): array;
+
+    /** @param array<string, string> $payload @return array<string|int, mixed> */
+    public function updateSharedContact(string $domain, string $contactId, array $payload): array;
+
+    /** @return array<string|int, mixed> */
+    public function deleteSharedContact(string $domain, string $contactId): array;
+
+    /** @return array<string|int, mixed> */
     public function listMessageSessions(string $domain, string $user, int $limit = 100): array;
 
     /** @return array<string|int, mixed> */

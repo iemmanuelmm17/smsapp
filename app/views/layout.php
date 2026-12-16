@@ -23,9 +23,13 @@ $flashMessage = isset($flash) && is_array($flash) ? $flash : null;
         <?php if ($current !== null): ?>
             <span class="account-chip"><?= e($current['username'] ?? '') ?> <span class="role-label"><?= e(str_replace('_', ' ', (string) ($current['role'] ?? 'user'))) ?></span></span>
             <a class="nav-link" href="<?= e(app_url('/app/inbox')) ?>">Inbox</a>
+            <a class="nav-link" href="<?= e(app_url('/app/contacts')) ?>">Contacts</a>
             <a class="nav-link" href="<?= e(app_url('/app/outbound')) ?>">Compose</a>
+            <a class="nav-link" href="<?= e(app_url('/app/notifications')) ?>">Notifications</a>
+            <a class="nav-link" href="<?= e(app_url('/app/reports')) ?>">Reports</a>
             <a class="nav-link" href="<?= e(app_url('/app/messages')) ?>">Sync</a>
             <?php if (($current['role'] ?? '') === 'super_admin'): ?>
+                <a class="nav-link" href="<?= e(app_url('/admin/operations')) ?>">Operations</a>
                 <a class="nav-link" href="<?= e(app_url('/admin/config')) ?>">Configuration</a>
                 <a class="nav-link" href="<?= e(app_url('/admin/users')) ?>">Users</a>
             <?php endif; ?>

@@ -226,7 +226,7 @@ final class InboxService
             ':owner_id' => $ownerId,
             ':session_id' => $sessionId,
             ':folder_id' => (int) $folderId,
-            ':updated_at' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            ':updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
         ]);
     }
 
@@ -242,7 +242,7 @@ final class InboxService
         );
         $update->execute([
             ':last_status' => $unread ? 'unread' : 'read',
-            ':updated_at' => gmdate('Y-m-d\\TH:i:s\\Z'),
+            ':updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
             ':owner_id' => $ownerId,
             ':session_id' => $sessionId,
         ]);

@@ -91,6 +91,17 @@ $selectedSessionId = is_array($selectedSession) ? (string) $selectedSession['ses
             </div>
         <?php else: ?>
             <p class="inbox-key-help" id="inbox-key-help">Keyboard: use <kbd>j</kbd>/<kbd>k</kbd> or <kbd>↓</kbd>/<kbd>↑</kbd> to focus a conversation; press <kbd>/</kbd> to focus search. Enter opens the focused conversation.</p>
+            <form id="bulk-export-form" action="<?= e(app_url('/app/conversations/export/zip')) ?>" method="post" class="bulk-export-toolbar">
+                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                <label for="bulk-export-format">Bulk download format</label>
+                <select id="bulk-export-format" name="format">
+                    <option value="text">Text</option>
+                    <option value="csv">CSV</option>
+                    <option value="pdf">PDF</option>
+                </select>
+                <button class="button button-secondary button-small" type="submit">Download selected as ZIP</button>
+                <span class="field-help">Select up to 20 conversations from this page.</span>
+            </form>
             <div class="inbox-list" aria-label="Conversations in <?= e($currentFolderLabel) ?>">
                 <?php foreach ($sessions as $session): ?>
                     <?php
@@ -106,6 +117,7 @@ $selectedSessionId = is_array($selectedSession) ? (string) $selectedSession['ses
                     $threadUrl = $inboxUrl(['session' => $sessionId]);
                     ?>
                     <article class="inbox-row<?= $isSelected ? ' is-selected' : '' ?>">
+                        <label class="bulk-session-select"><input type="checkbox" name="session_ids[]" value="<?= e($sessionId) ?>" form="bulk-export-form"><span class="sr-only">Select <?= e($displayName !== '' ? $displayName : 'conversation') ?> for ZIP download</span></label>
                         <a class="inbox-thread-link" data-inbox-thread href="<?= e($threadUrl) ?>" aria-current="<?= $isSelected ? 'true' : 'false' ?>">
                             <span class="inbox-thread-main">
                                 <span class="inbox-thread-title">
@@ -152,10 +164,13 @@ $selectedSessionId = is_array($selectedSession) ? (string) $selectedSession['ses
         <div>
             <div class="eyebrow">Conversation · <?= e($selectedSession['ns_domain']) ?></div>
             <h2 id="thread-heading"><?= e($selectedSession['session_name'] ?: ($selectedSession['remote'] ?: $selectedSession['smsani'])) ?></h2>
-            <p class="field-help">Cached thread history is displayed oldest-to-newest. Media files are not downloaded in this phase.</p>
+            <p class="field-help">Cached thread history is displayed oldest-to-newest. Export files are private to your account; secure media links require you to sign in and are included only for media stored with the conversation.</p>
         </div>
         <div class="inbox-thread-actions">
             <a class="button button-secondary" href="<?= e(app_url('/app/outbound?' . http_build_query(['session' => $selectedSessionId], '', '&', PHP_QUERY_RFC3986))) ?>">Reply / send</a>
+            <a class="button button-quiet button-small" href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'text'], '', '&', PHP_QUERY_RFC3986))) ?>">Text</a>
+            <a class="button button-quiet button-small" href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'csv'], '', '&', PHP_QUERY_RFC3986))) ?>">CSV</a>
+            <a class="button button-quiet button-small" href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'pdf'], '', '&', PHP_QUERY_RFC3986))) ?>">PDF</a>
             <?php if (strtolower((string) $selectedSession['current_status']) === 'unread'): ?>
                 <?php $renderAction('read', 'Mark read', $selectedSessionId, $selectedSessionId); ?>
             <?php else: ?>

@@ -375,6 +375,7 @@ final class WebhookEventProcessor
             && ((int) $existingRow['owner_user_id'] !== $ownerId || (string) $existingRow['session_id'] !== $sessionId)) {
             return false;
         }
+        $isNewMessage = !is_array($existingRow);
 
         $sessionPayload = $payload;
         unset($sessionPayload['status'], $sessionPayload['message-status']);
@@ -451,6 +452,9 @@ final class WebhookEventProcessor
             $localMessageId = $inbound->fetchColumn();
             if ($localMessageId !== false) {
                 (new InboundAutomationService($this->pdo))->processMessage($ownerId, (int) $localMessageId, $timestampNow);
+                if ($isNewMessage && $direction === 'inbound' && $directionSupplied) {
+                    (new NotificationService($this->pdo))->queueForInbound($ownerId, (int) $localMessageId);
+                }
             }
         }
         return true;

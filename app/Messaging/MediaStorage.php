@@ -190,6 +190,30 @@ final class MediaStorage
         return ['mime_type' => 'image/jpeg', 'bytes' => $bytes];
     }
 
+    /** @return array{mime_type: string, bytes: string, filename: string}|null */
+    public function download(int $ownerId, int $mediaId): ?array
+    {
+        $statement = $this->pdo->prepare(
+            'SELECT original_name, mime_type, compressed_path, compressed_size FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1'
+        );
+        $statement->execute([':id' => $mediaId, ':owner_id' => $ownerId]);
+        $media = $statement->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($media) || $media['mime_type'] !== 'image/jpeg' || !is_string($media['compressed_path'])) {
+            return null;
+        }
+        $path = $this->resolvePrivatePath($media['compressed_path'], $ownerId);
+        $bytes = $path !== null ? file_get_contents($path) : false;
+        if (!is_string($bytes) || $bytes === '' || strlen($bytes) > self::MAX_COMPRESSED_BYTES
+            || (int) $media['compressed_size'] !== strlen($bytes)) {
+            return null;
+        }
+        $name = basename(str_replace('\\', '/', (string) $media['original_name']));
+        $name = preg_replace('/[^A-Za-z0-9._ -]/', '_', $name) ?? 'image';
+        $stem = pathinfo($name, PATHINFO_FILENAME);
+        $filename = substr(trim($stem) !== '' ? $stem : 'image', 0, 120) . '.jpg';
+        return ['mime_type' => 'image/jpeg', 'bytes' => $bytes, 'filename' => $filename];
+    }
+
     /** @return array{mime_type: string, bytes: string}|null */
     public function attachmentForSend(int $ownerId, int $mediaId): ?array
     {

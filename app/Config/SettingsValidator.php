@@ -36,6 +36,86 @@ final class SettingsValidator
             $this->set($settings, 'app.public_url', $publicUrl, $changed);
         }
 
+        $smtpEnabledRaw = (string) ($input['smtp_enabled'] ?? (($settings['smtp']['enabled'] ?? false) ? '1' : '0'));
+        if (!in_array($smtpEnabledRaw, ['0', '1'], true)) {
+            $errors[] = 'Choose whether SMTP notifications are enabled.';
+        } else {
+            $this->set($settings, 'smtp.enabled', $smtpEnabledRaw === '1', $changed);
+        }
+
+        $smtpHost = trim((string) ($input['smtp_host'] ?? ($settings['smtp']['host'] ?? '')));
+        if (strlen($smtpHost) > 255 || ($smtpHost !== '' && !$this->validSmtpHost($smtpHost))) {
+            $errors[] = 'Enter a valid SMTP hostname or IP address without a scheme or path.';
+        } else {
+            $this->set($settings, 'smtp.host', $smtpHost, $changed);
+        }
+
+        $smtpPortRaw = (string) ($input['smtp_port'] ?? (string) ($settings['smtp']['port'] ?? 587));
+        $smtpPort = filter_var($smtpPortRaw, FILTER_VALIDATE_INT);
+        if ($smtpPort === false || $smtpPort < 1 || $smtpPort > 65535) {
+            $errors[] = 'Enter a valid SMTP port from 1 to 65535.';
+        } else {
+            $this->set($settings, 'smtp.port', $smtpPort, $changed);
+        }
+
+        $smtpEncryption = (string) ($input['smtp_encryption'] ?? ($settings['smtp']['encryption'] ?? 'starttls'));
+        if (!in_array($smtpEncryption, ['starttls', 'ssl'], true)) {
+            $errors[] = 'Choose SMTP STARTTLS or implicit TLS encryption.';
+        } else {
+            $this->set($settings, 'smtp.encryption', $smtpEncryption, $changed);
+        }
+
+        $smtpUsername = trim((string) ($input['smtp_username'] ?? ($settings['smtp']['username'] ?? '')));
+        if (strlen($smtpUsername) > 255 || preg_match('/[\x00-\x1F\x7F]/', $smtpUsername)) {
+            $errors[] = 'Enter a valid SMTP username.';
+        } else {
+            $this->set($settings, 'smtp.username', $smtpUsername, $changed);
+        }
+
+        $smtpFromEmail = trim((string) ($input['smtp_from_email'] ?? ($settings['smtp']['from_email'] ?? '')));
+        if ($smtpFromEmail !== '' && (strlen($smtpFromEmail) > 254 || filter_var($smtpFromEmail, FILTER_VALIDATE_EMAIL) === false)) {
+            $errors[] = 'Enter a valid SMTP sender email address.';
+        } else {
+            $this->set($settings, 'smtp.from_email', $smtpFromEmail, $changed);
+        }
+
+        $smtpFromName = trim((string) ($input['smtp_from_name'] ?? ($settings['smtp']['from_name'] ?? 'SMSApp')));
+        if ($smtpFromName === '' || strlen($smtpFromName) > 120 || preg_match('/[\x00-\x1F\x7F]/', $smtpFromName)) {
+            $errors[] = 'Enter a sender name up to 120 characters without control characters.';
+        } else {
+            $this->set($settings, 'smtp.from_name', $smtpFromName, $changed);
+        }
+
+        $smtpTimeoutRaw = (string) ($input['smtp_timeout'] ?? (string) ($settings['smtp']['timeout'] ?? 15));
+        $smtpTimeout = filter_var($smtpTimeoutRaw, FILTER_VALIDATE_INT);
+        if ($smtpTimeout === false || $smtpTimeout < 3 || $smtpTimeout > 60) {
+            $errors[] = 'Enter an SMTP timeout from 3 to 60 seconds.';
+        } else {
+            $this->set($settings, 'smtp.timeout', $smtpTimeout, $changed);
+        }
+
+        $smtpPassword = (string) ($input['smtp_password'] ?? '');
+        if ($smtpPassword !== '') {
+            if (strlen($smtpPassword) > 4096 || preg_match('/[\x00-\x1F\x7F]/', $smtpPassword)) {
+                $errors[] = 'The SMTP password has an invalid format.';
+            } else {
+                $this->set($settings, 'smtp.password', $smtpPassword, $changed);
+            }
+        }
+
+        $smtpEnabled = (bool) ($settings['smtp']['enabled'] ?? false);
+        if ($smtpEnabled) {
+            if ($smtpHost === '' || $smtpFromEmail === '' || $smtpPort === false || $smtpEncryption === '') {
+                $errors[] = 'Configure an SMTP host, TLS encryption, sender email, and valid port before enabling notifications.';
+            }
+            if ($publicUrl === '') {
+                $errors[] = 'Set the canonical HTTPS app URL before enabling email notifications with secure links.';
+            }
+            if ($smtpUsername !== '' && (string) ($settings['smtp']['password'] ?? '') === '') {
+                $errors[] = 'Enter the SMTP password for the configured username.';
+            }
+        }
+
         $baseUrl = trim((string) ($input['base_url'] ?? ''));
         if ($baseUrl !== '' && !$this->validBaseUrl($baseUrl)) {
             $errors[] = 'Enter a valid HTTP or HTTPS server base URL without credentials, query, or fragment.';
@@ -102,6 +182,19 @@ final class SettingsValidator
             return;
         }
         $this->set($settings, 'netsapiens.' . $field, $value, $changed);
+    }
+
+    private function validSmtpHost(string $host): bool
+    {
+        if ($host === '' || strlen($host) > 255 || preg_match('/[\x00-\x20\x7F]/', $host) === 1
+            || strpbrk($host, '/' . chr(92) . '@?#') !== false) {
+            return false;
+        }
+        $address = trim($host, '[]');
+        if (filter_var($address, FILTER_VALIDATE_IP) !== false) {
+            return true;
+        }
+        return preg_match('/^(?=.{1,255}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/D', $host) === 1;
     }
 
     private function validBaseUrl(string $url): bool

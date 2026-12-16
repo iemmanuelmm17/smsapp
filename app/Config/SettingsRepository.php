@@ -24,6 +24,17 @@ final class SettingsRepository
                 'public_url' => '',
                 'idle_timeout_minutes' => 30,
             ],
+            'smtp' => [
+                'enabled' => false,
+                'host' => '',
+                'port' => 587,
+                'encryption' => 'starttls',
+                'username' => '',
+                'password' => '',
+                'from_email' => '',
+                'from_name' => 'SMSApp',
+                'timeout' => 15,
+            ],
             'netsapiens' => [
                 'base_url' => '',
                 'api_version_path' => '/ns-api/v2',

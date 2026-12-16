@@ -24,6 +24,19 @@
         });
     });
 
+    const contactScope = document.querySelector('[data-contact-scope]');
+    const contactTagsField = document.querySelector('[data-contact-tags-field]');
+    const contactTagsInput = contactTagsField?.querySelector('input[name="tags"]');
+    if (contactScope instanceof HTMLSelectElement && contactTagsField instanceof HTMLElement) {
+        const updateContactFields = () => {
+            const appOnly = contactScope.value === 'app_shared';
+            contactTagsField.hidden = !appOnly;
+            if (!appOnly && contactTagsInput instanceof HTMLInputElement) contactTagsInput.value = '';
+        };
+        contactScope.addEventListener('change', updateContactFields);
+        updateContactFields();
+    }
+
     document.querySelectorAll('form[method="post"], form[method="POST"]').forEach((form) => {
         form.addEventListener('submit', () => {
             document.body.classList.add('is-busy');

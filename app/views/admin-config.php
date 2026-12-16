@@ -41,6 +41,56 @@
     </section>
 
     <section class="panel">
+        <div class="panel-heading"><div><div class="eyebrow">Email delivery</div><h2>SMTP notifications</h2></div></div>
+        <p class="field-help">SMTP credentials are stored inside the encrypted settings file. The queue sends only to an account's saved email address after that user opts in. Enable a canonical HTTPS app URL above so email links stay authenticated and secure.</p>
+        <div class="field-grid">
+            <div class="field">
+                <label for="smtp_enabled">Email notifications</label>
+                <select id="smtp_enabled" name="smtp_enabled">
+                    <option value="0" <?= $configValues['smtp_enabled'] === '0' ? 'selected' : '' ?>>Disabled</option>
+                    <option value="1" <?= $configValues['smtp_enabled'] === '1' ? 'selected' : '' ?>>Enabled</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="smtp_host">SMTP host</label>
+                <input id="smtp_host" name="smtp_host" maxlength="255" autocomplete="off" value="<?= e($configValues['smtp_host']) ?>" placeholder="smtp.example.com">
+            </div>
+            <div class="field">
+                <label for="smtp_port">SMTP port</label>
+                <input id="smtp_port" name="smtp_port" type="number" min="1" max="65535" required value="<?= e($configValues['smtp_port']) ?>">
+            </div>
+            <div class="field">
+                <label for="smtp_encryption">Transport encryption</label>
+                <select id="smtp_encryption" name="smtp_encryption">
+                    <option value="starttls" <?= $configValues['smtp_encryption'] === 'starttls' ? 'selected' : '' ?>>STARTTLS (usually port 587)</option>
+                    <option value="ssl" <?= $configValues['smtp_encryption'] === 'ssl' ? 'selected' : '' ?>>Implicit TLS (usually port 465)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="smtp_username">SMTP username (optional)</label>
+                <input id="smtp_username" name="smtp_username" maxlength="255" autocomplete="off" value="<?= e($configValues['smtp_username']) ?>">
+            </div>
+            <div class="field">
+                <label for="smtp_password">SMTP password</label>
+                <input id="smtp_password" name="smtp_password" type="password" maxlength="4096" autocomplete="new-password" placeholder="<?= e($configValues['smtp_password_mask']) ?>" aria-describedby="smtp-password-help">
+                <span class="field-help" id="smtp-password-help">Current value: <?= e($configValues['smtp_password_mask']) ?>. Leave blank to keep it.</span>
+            </div>
+            <div class="field">
+                <label for="smtp_from_email">Sender email</label>
+                <input id="smtp_from_email" name="smtp_from_email" type="email" maxlength="254" value="<?= e($configValues['smtp_from_email']) ?>">
+            </div>
+            <div class="field">
+                <label for="smtp_from_name">Sender name</label>
+                <input id="smtp_from_name" name="smtp_from_name" maxlength="120" required value="<?= e($configValues['smtp_from_name']) ?>">
+            </div>
+            <div class="field">
+                <label for="smtp_timeout">SMTP timeout (seconds)</label>
+                <input id="smtp_timeout" name="smtp_timeout" type="number" min="3" max="60" required value="<?= e($configValues['smtp_timeout']) ?>">
+            </div>
+        </div>
+    </section>
+
+    <section class="panel">
         <div class="panel-heading"><div><div class="eyebrow">Messaging provider</div><h2>NetSapiens API</h2></div><span class="status-pill">API v2</span></div>
         <div class="field-grid">
             <div class="field field-wide">

@@ -6,6 +6,7 @@ namespace SmsApp\Http\Controllers;
 use PDO;
 use SmsApp\Http\Response;
 use SmsApp\Http\View;
+use SmsApp\Reporting\OperationsReportService;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Support\Flash;
@@ -15,6 +16,7 @@ final class HomeController
     public function __construct(
         private readonly PDO $pdo,
         private readonly Auth $auth,
+        private readonly OperationsReportService $reports,
         private readonly View $view,
         private readonly string $appName
     ) {
@@ -33,6 +35,7 @@ final class HomeController
             'csrfToken' => (new Csrf())->token(),
             'flash' => Flash::take(),
             'nsLink' => is_array($link) ? $link : null,
+            'dashboard' => $this->reports->ownerDashboard((int) $user['id']),
         ]);
         return $response;
     }

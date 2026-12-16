@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
+use SmsApp\Database\Connection;
 use SmsApp\Database\Migrator;
 use SmsApp\Database\Seeder;
 use SmsApp\Database\SqliteRateLimiter;
@@ -10,9 +11,15 @@ use SmsApp\Database\SqliteTokenCache;
 use SmsApp\Http\Request;
 use SmsApp\Http\Response;
 use SmsApp\Http\Router;
+use SmsApp\Http\SecurityHeaders;
+use SmsApp\Http\Controllers\OperationsController;
 use SmsApp\Http\Controllers\WebhookController;
 use SmsApp\Messaging\AutoReplyRulesService;
+use SmsApp\Messaging\ContactsService;
+use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
+use SmsApp\Messaging\NotificationService;
+use SmsApp\Messaging\NotificationWorker;
 use SmsApp\Messaging\InboundAutomationService;
 use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\MediaStorage;
@@ -26,14 +33,20 @@ use SmsApp\NetSapiens\DTO\HttpResponse;
 use SmsApp\NetSapiens\DTO\TokenData;
 use SmsApp\NetSapiens\NetSapiensClient;
 use SmsApp\NetSapiens\NetSapiensException;
+use SmsApp\Operations\EncryptedBackupService;
+use SmsApp\Operations\MaintenanceService;
+use SmsApp\Reporting\OperationsReportService;
+use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Security\LoginThrottle;
 use SmsApp\Security\PasswordHasher;
 use SmsApp\Support\Crypto;
+use SmsApp\Support\HttpException;
 use SmsApp\Support\Logger;
 use SmsApp\Support\Paths;
 use SmsApp\Tests\Fakes\FakeHttpTransport;
 use SmsApp\Tests\Fakes\FakeMessagingProvider;
+use SmsApp\Tests\Fakes\FakeSmtpTransport;
 use SmsApp\Tests\Fakes\MemoryTokenCache;
 use SmsApp\Tests\Fakes\NoopRateLimiter;
 
@@ -47,6 +60,7 @@ require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'FakeHtt
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'MemoryTokenCache.php';
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'NoopRateLimiter.php';
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'FakeMessagingProvider.php';
+require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'FakeSmtpTransport.php';
 
 function insertPhase2Subscription(PDO $pdo, Crypto $crypto, int $ownerId, string $model, string $externalId, string $secret): array
 {
@@ -216,6 +230,59 @@ function insertPhase5AdditionalSender(PDO $pdo, int $ownerId, string $sms, strin
     $assignment->execute([':owner' => $ownerId, ':number' => (int) $pdo->lastInsertId(), ':assigned' => $now]);
 }
 
+function phase6Database(): PDO
+{
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $pdo->exec('PRAGMA foreign_keys = ON');
+    (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+    return $pdo;
+}
+
+function insertPhase6User(PDO $pdo, string $username, string $domain = '', ?string $nsUser = null, string $status = 'active'): int
+{
+    $now = '2026-12-15T00:00:00Z';
+    $user = $pdo->prepare('INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+        VALUES (:username, :email, \'hash\', \'user\', :status, \'UTC\', :created, :updated)');
+    $user->execute([
+        ':username' => $username,
+        ':email' => $username . '@example.invalid',
+        ':status' => $status,
+        ':created' => $now,
+        ':updated' => $now,
+    ]);
+    $userId = (int) $pdo->lastInsertId();
+    if ($domain !== '') {
+        $link = $pdo->prepare('INSERT INTO user_ns_links (user_id, ns_user, ns_domain, timezone, created_at, updated_at)
+            VALUES (:user_id, :ns_user, :domain, \'UTC\', :created, :updated)');
+        $link->execute([
+            ':user_id' => $userId,
+            ':ns_user' => $nsUser ?? $username,
+            ':domain' => $domain,
+            ':created' => $now,
+            ':updated' => $now,
+        ]);
+    }
+    return $userId;
+}
+
+/** @return array<string, string> */
+function phase6ContactInput(array $overrides = []): array
+{
+    return array_replace([
+        'first_name' => 'Jordan',
+        'middle_name' => '',
+        'last_name' => 'Example',
+        'email' => 'jordan@example.invalid',
+        'company' => 'Example Co',
+        'work_phone' => '15551234567',
+        'cell_phone' => '',
+        'fax_phone' => '',
+        'home_phone' => '',
+        'notes' => '',
+        'tags' => '',
+    ], $overrides);
+}
+
 final class TestSuite
 {
     private int $passed = 0;
@@ -229,7 +296,7 @@ final class TestSuite
             echo "PASS  {$name}\n";
         } catch (Throwable $exception) {
             $this->failed++;
-            echo "FAIL  {$name}: " . get_class($exception) . "\n";
+            echo "FAIL  {$name}: " . get_class($exception) . " at " . $exception->getFile() . ':' . $exception->getLine() . ' ' . $exception->getMessage() . "\n";
         }
     }
 
@@ -268,12 +335,20 @@ $suite = new TestSuite();
 $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
 $pdo->exec('PRAGMA foreign_keys = ON');
 
-$suite->run('all SQLite migrations apply and FTS5 indexes messages', function () use ($pdo, $suite): void {
+$suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts', function () use ($pdo, $suite): void {
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(7, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(10, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $webhookColumns = array_column($pdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
+    $suite->true(in_array('payload_purged_at', $webhookColumns, true));
+    $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_payload_retention'")->fetchColumn());
     $pdo->exec("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at) VALUES ('test', 'test@example.invalid', 'hash', 'user', 'active', 'UTC', 'now', 'now')");
+    $suite->throws(static fn () => $pdo->exec("INSERT INTO contacts_cache (owner_user_id, ns_contact_id, scope, ns_domain, created_at, updated_at) VALUES (1, 'unlinked-personal', 'personal', 'example.invalid', 'now', 'now')"));
+    $suite->throws(static fn () => $pdo->exec("INSERT INTO contacts_cache (owner_user_id, ns_contact_id, scope, ns_domain, created_at, updated_at) VALUES (NULL, 'orphan-shared', 'shared', 'orphan.invalid', 'now', 'now')"));
+    $link = $pdo->prepare("INSERT INTO user_ns_links (user_id, ns_user, ns_domain, timezone, created_at, updated_at) VALUES (1, 'test', 'example.invalid', 'UTC', 'now', 'now')");
+    $link->execute();
+    $suite->throws(static fn () => $pdo->exec("INSERT INTO contacts_cache (owner_user_id, ns_contact_id, scope, ns_domain, created_at, updated_at) VALUES (1, 'wrong-domain', 'personal', 'other.invalid', 'now', 'now')"));
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, created_at, updated_at) VALUES (1, 'example.invalid', 'session-1', 'now', 'now')");
     $pdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, occurred_at, created_at, updated_at) VALUES (1, 'session-1', 'message-1', 'inbound', 'migration test phrase', 'now', 'now', 'now')");
     $matches = (int) $pdo->query("SELECT COUNT(*) FROM message_search WHERE message_search MATCH 'phrase'")->fetchColumn();
@@ -281,7 +356,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages', function ()
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
-$suite->run('Phase 2 and 3 migrations upgrade a database that already applied Phase 1', function () use ($suite): void {
+$suite->run('later migrations upgrade a database that already applied Phase 1', function () use ($suite): void {
     $upgradePdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
     $upgradePdo->exec('PRAGMA foreign_keys = ON');
     $upgradePdo->exec('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
@@ -294,8 +369,11 @@ $suite->run('Phase 2 and 3 migrations upgrade a database that already applied Ph
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(7, count($versions));
+    $suite->same(10, count($versions));
+    $suite->true(in_array('010_phase8_operations.sql', $versions, true));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
+    $webhookColumns = array_column($upgradePdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
+    $suite->true(in_array('payload_purged_at', $webhookColumns, true));
     $suite->true(in_array('callback_secret_hash', $subscriptionColumns, true));
     $suite->true(in_array('callback_url_ciphertext', $subscriptionColumns, true));
     $sessionColumns = array_column($upgradePdo->query('PRAGMA table_info(sessions_cache)')->fetchAll(), 'name');
@@ -324,7 +402,7 @@ $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued
         VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
 
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
-    $suite->same(7, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(10, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $suite->same('queued', $upgradePdo->query('SELECT status FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $columns = array_column($upgradePdo->query('PRAGMA table_info(scheduled_messages)')->fetchAll(), 'name');
@@ -435,11 +513,12 @@ $suite->run('Phase 3 inbox pagination, FTS filters, folders, read state, and com
     $suite->same(false, $olderThread['is_latest']);
 
     $inbox->setReadStatus(1, 'session-alpha', false);
-    $localStateQuery = $inboxPdo->prepare('SELECT last_status, local_read_status FROM sessions_cache WHERE owner_user_id = 1 AND session_id = :session_id');
+    $localStateQuery = $inboxPdo->prepare('SELECT last_status, local_read_status, updated_at FROM sessions_cache WHERE owner_user_id = 1 AND session_id = :session_id');
     $localStateQuery->execute([':session_id' => 'session-alpha']);
     $localState = $localStateQuery->fetch();
     $suite->same('unread', $localState['last_status'] ?? null);
     $suite->same('read', $localState['local_read_status'] ?? null);
+    $suite->true(preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/D', (string) ($localState['updated_at'] ?? '')) === 1);
     $readFilters = $inbox->normalizeFilters(['status' => 'read'], $folders);
     $suite->true(in_array('session-alpha', array_column($inbox->pageSessions(1, $readFilters)['sessions'], 'session_id'), true));
     $inbox->setReadStatus(1, 'session-alpha', true);
@@ -447,6 +526,9 @@ $suite->run('Phase 3 inbox pagination, FTS filters, folders, read state, and com
     $suite->true(in_array('session-alpha', array_column($inbox->pageSessions(1, $unreadFilters)['sessions'], 'session_id'), true));
 
     $inbox->moveToFolder(1, 'session-alpha', 'deleted');
+    $folderTimestamp = $inboxPdo->prepare('SELECT updated_at FROM session_folder WHERE owner_user_id = 1 AND session_id = :session_id');
+    $folderTimestamp->execute([':session_id' => 'session-alpha']);
+    $suite->true(preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/D', (string) $folderTimestamp->fetchColumn()) === 1);
     $deletedFilters = $inbox->normalizeFilters(['folder' => 'deleted'], $folders);
     $suite->same(['session-alpha'], array_column($inbox->pageSessions(1, $deletedFilters)['sessions'], 'session_id'));
     $suite->same(false, in_array('session-alpha', array_column($inbox->pageSessions(1, $filters)['sessions'], 'session_id'), true));
@@ -458,6 +540,307 @@ $suite->run('Phase 3 inbox pagination, FTS filters, folders, read state, and com
     $inbox->moveToFolder(1, 'session-delta', 'inbox');
     $suite->throws(static fn () => $inbox->moveToFolder(2, 'session-alpha', 'deleted'));
     $suite->throws(static fn () => $inbox->setReadStatus(2, 'session-alpha', true));
+});
+
+$suite->run('Phase 7 opt-in notifications include seven chronological messages and private conversation exports', function () use ($suite): void {
+    $pdo = phase4Database();
+    $now = '2026-12-15T00:00:00Z';
+    $session = $pdo->prepare(
+        'INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, session_name, participants, created_at, updated_at)
+         VALUES (1, :domain, :session_id, :remote, :sms, :name, :participants, :created, :updated)'
+    );
+    $session->execute([
+        ':domain' => 'example.invalid',
+        ':session_id' => 'phase7-group-session',
+        ':remote' => '15551234567',
+        ':sms' => '15557654321',
+        ':name' => 'Build team',
+        ':participants' => json_encode(['Alice', 'Bob', 'Carol'], JSON_THROW_ON_ERROR),
+        ':created' => $now,
+        ':updated' => $now,
+    ]);
+    $session->execute([
+        ':domain' => 'example.invalid',
+        ':session_id' => 'phase7-second-session',
+        ':remote' => '15550001111',
+        ':sms' => '15557654321',
+        ':name' => 'Second conversation',
+        ':participants' => json_encode(['Dana'], JSON_THROW_ON_ERROR),
+        ':created' => $now,
+        ':updated' => $now,
+    ]);
+    $insertMessage = $pdo->prepare(
+        'INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text,
+            from_num, to_num, media_type, media_size, occurred_at, source, created_at, updated_at)
+         VALUES (1, \'phase7-group-session\', :message_id, :direction, :type, :status, :text,
+            :from_num, :to_num, :media_type, :media_size, :occurred_at, \'netsapiens\', :created_at, :updated_at)'
+    );
+    $messageIds = [];
+    for ($index = 1; $index <= 8; $index++) {
+        $direction = $index === 8 || $index % 2 === 1 ? 'inbound' : 'outbound';
+        $timestamp = '2026-12-15T00:00:' . str_pad((string) $index, 2, '0', STR_PAD_LEFT) . 'Z';
+        $insertMessage->execute([
+            ':message_id' => 'phase7-message-' . $index,
+            ':direction' => $direction,
+            ':type' => 'sms',
+            ':status' => $direction === 'inbound' ? 'received' : 'delivered',
+            ':text' => $index === 1 ? 'oldest-outside-window' : ($index === 4 ? '=1+1' : 'Message ' . $index),
+            ':from_num' => $direction === 'inbound' ? '15551234567' : '15557654321',
+            ':to_num' => $direction === 'inbound' ? '15557654321' : '15551234567',
+            ':media_type' => $index === 8 ? 'image/jpeg' : '',
+            ':media_size' => $index === 8 ? 1234 : 0,
+            ':occurred_at' => $timestamp,
+            ':created_at' => $timestamp,
+            ':updated_at' => $timestamp,
+        ]);
+        $messageIds[$index] = (int) $pdo->lastInsertId();
+    }
+
+    $pdo->prepare(
+        "INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+         VALUES ('phase7-other-owner', 'phase7-other-owner@example.invalid', 'test-hash', 'user', 'active', 'UTC', :created_at, :updated_at)"
+    )->execute([':created_at' => $now, ':updated_at' => $now]);
+    $suite->throws(static function () use ($pdo, $now, $messageIds): void {
+        $insert = $pdo->prepare(
+            "INSERT INTO smtp_notifications (owner_user_id, message_id, status, attempts, retry_count, next_attempt_at, created_at, updated_at)
+             VALUES (1, :message_id, 'queued', 0, 0, :now, :now, :now)"
+        );
+        $insert->execute([':message_id' => $messageIds[2], ':now' => $now]);
+    });
+    $suite->throws(static function () use ($pdo, $now, $messageIds): void {
+        $insert = $pdo->prepare(
+            "INSERT INTO smtp_notifications (owner_user_id, message_id, status, attempts, retry_count, next_attempt_at, created_at, updated_at)
+             VALUES (2, :message_id, 'queued', 0, 0, :now, :now, :now)"
+        );
+        $insert->execute([':message_id' => $messageIds[8], ':now' => $now]);
+    });
+
+    $notifications = new NotificationService($pdo);
+    $suite->same(false, $notifications->queueForInbound(1, $messageIds[8]));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $notifications->savePreferences(1, true);
+    $suite->same(true, $notifications->queueForInbound(1, $messageIds[8]));
+    $suite->same(false, $notifications->queueForInbound(1, $messageIds[8]));
+    $suite->same(false, $notifications->queueForInbound(2, $messageIds[8]));
+
+    $mediaToken = bin2hex(random_bytes(16));
+    $mediaDirectory = Paths::path('storage', 'media', '1');
+    if (!is_dir($mediaDirectory) && !mkdir($mediaDirectory, 0700, true) && !is_dir($mediaDirectory)) {
+        throw new RuntimeException('Could not create private media test directory.');
+    }
+    $relativeCompressed = 'storage/media/1/' . $mediaToken . '-compressed.jpg';
+    $mediaPath = Paths::path(...explode('/', $relativeCompressed));
+    $imageBytes = "\xFF\xD8\xFFphase7-test-jpeg";
+    if (file_put_contents($mediaPath, $imageBytes, LOCK_EX) !== strlen($imageBytes)) {
+        throw new RuntimeException('Could not create a private media test fixture.');
+    }
+    $mediaInsert = $pdo->prepare(
+        'INSERT INTO media (owner_user_id, message_id, original_name, mime_type, extension, original_path,
+            compressed_path, thumbnail_path, original_size, compressed_size, sha256, created_at)
+         VALUES (1, :message_id, \'group-photo.png\', \'image/jpeg\', \'jpg\', :original_path,
+            :compressed_path, :thumbnail_path, :size, :compressed_size, :sha256, :created_at)'
+    );
+    $mediaInsert->execute([
+        ':message_id' => $messageIds[8],
+        ':original_path' => 'storage/media/1/' . $mediaToken . '-original.jpg',
+        ':compressed_path' => $relativeCompressed,
+        ':thumbnail_path' => 'storage/media/1/' . $mediaToken . '-thumb.jpg',
+        ':size' => strlen($imageBytes),
+        ':compressed_size' => strlen($imageBytes),
+        ':sha256' => hash('sha256', $imageBytes),
+        ':created_at' => $now,
+    ]);
+    $mediaId = (int) $pdo->lastInsertId();
+
+    try {
+        $exports = new ConversationExportService($pdo);
+        $snapshot = $exports->notificationSnapshot(1, $messageIds[8]);
+        $suite->true(is_array($snapshot));
+        $suite->same(['Alice', 'Bob', 'Carol'], $snapshot['participants'] ?? []);
+        $suite->same(
+            ['phase7-message-2', 'phase7-message-3', 'phase7-message-4', 'phase7-message-5', 'phase7-message-6', 'phase7-message-7', 'phase7-message-8'],
+            array_column($snapshot['messages'] ?? [], 'ns_message_id')
+        );
+        $suite->same(7, count($snapshot['messages'] ?? []));
+        $suite->same(1, count($snapshot['messages'][6]['media_files'] ?? []));
+
+        $publicUrl = 'https://sms.example.invalid/smsapp';
+        $plain = $exports->text($snapshot, $publicUrl);
+        $suite->true(str_contains($plain, 'Participants: Alice, Bob, Carol'));
+        $suite->true(str_contains($plain, 'Message 2') && str_contains($plain, 'Message 8'));
+        $suite->same(false, str_contains($plain, 'oldest-outside-window'));
+        $suite->true(str_contains($plain, $publicUrl . '/app/media/' . $mediaId . '/download'));
+        $csv = $exports->csv($snapshot, $publicUrl);
+        $suite->true(str_contains($csv, "'=1+1"));
+        $suite->true(str_contains($csv, $publicUrl . '/app/media/' . $mediaId . '/download'));
+        $pdf = $exports->pdf($snapshot, $publicUrl);
+        $suite->true(str_starts_with($pdf, '%PDF-1.4'));
+        $suite->true(str_contains($pdf, 'Build team'));
+
+        $zip = $exports->zip(1, ['phase7-group-session'], 'text', $publicUrl);
+        $suite->true(str_starts_with($zip['bytes'], "PK\x03\x04"));
+        $header = unpack('Vsignature/vversion/vflags/vmethod/vtime/vdate/Vcrc/Vcompressed/Vuncompressed/vnamelen/vextralen', substr($zip['bytes'], 0, 30));
+        $suite->true(is_array($header));
+        $dataOffset = 30 + (int) $header['namelen'] + (int) $header['extralen'];
+        $compressed = substr($zip['bytes'], $dataOffset, (int) $header['compressed']);
+        $entry = (int) $header['method'] === 8 ? gzinflate($compressed) : $compressed;
+        $suite->true(is_string($entry) && str_contains($entry, 'Message 8'));
+        if (class_exists(ZipArchive::class)) {
+            $zipPath = tempnam(sys_get_temp_dir(), 'smsapp-phase7-zip-');
+            if (!is_string($zipPath) || file_put_contents($zipPath, $zip['bytes']) !== strlen($zip['bytes'])) {
+                throw new RuntimeException('Could not validate the generated ZIP archive.');
+            }
+            $archive = new ZipArchive();
+            if ($archive->open($zipPath) !== true) {
+                @unlink($zipPath);
+                throw new RuntimeException('The generated ZIP archive could not be opened.');
+            }
+            $suite->same('conversation-1.txt', $archive->getNameIndex(0));
+            $suite->true(str_contains((string) $archive->getFromIndex(0), 'Message 8'));
+            $archive->close();
+            @unlink($zipPath);
+
+            $multiZip = $exports->zip(1, ['phase7-group-session', 'phase7-second-session'], 'text', $publicUrl);
+            $multiPath = tempnam(sys_get_temp_dir(), 'smsapp-phase7-multi-zip-');
+            if (!is_string($multiPath) || file_put_contents($multiPath, $multiZip['bytes']) !== strlen($multiZip['bytes'])) {
+                throw new RuntimeException('Could not validate the multi-conversation ZIP archive.');
+            }
+            try {
+                $multiArchive = new ZipArchive();
+                if ($multiArchive->open($multiPath) !== true) {
+                    throw new RuntimeException('The multi-conversation ZIP archive could not be opened.');
+                }
+                $suite->same(2, $multiArchive->numFiles);
+                $suite->same('conversation-1.txt', $multiArchive->getNameIndex(0));
+                $suite->same('conversation-2.txt', $multiArchive->getNameIndex(1));
+                $suite->true(str_contains((string) $multiArchive->getFromIndex(1), 'Second conversation'));
+                $multiArchive->close();
+            } finally {
+                @unlink($multiPath);
+            }
+
+            $duplicateZip = $exports->zip(1, ['phase7-group-session', 'phase7-group-session'], 'text', $publicUrl);
+            $duplicatePath = tempnam(sys_get_temp_dir(), 'smsapp-phase7-duplicate-zip-');
+            if (!is_string($duplicatePath) || file_put_contents($duplicatePath, $duplicateZip['bytes']) !== strlen($duplicateZip['bytes'])) {
+                throw new RuntimeException('Could not validate the duplicate-selection ZIP archive.');
+            }
+            try {
+                $duplicateArchive = new ZipArchive();
+                if ($duplicateArchive->open($duplicatePath) !== true) {
+                    throw new RuntimeException('The duplicate-selection ZIP archive could not be opened.');
+                }
+                $suite->same(1, $duplicateArchive->numFiles);
+                $duplicateArchive->close();
+            } finally {
+                @unlink($duplicatePath);
+            }
+        }
+        $suite->throws(static fn () => $exports->conversation(2, 'phase7-group-session'));
+        $suite->throws(static fn () => $exports->zip(1, ['phase7-group-session', 'not-a-session'], 'csv', $publicUrl));
+        $suite->throws(static fn () => $exports->zip(1, array_map(static fn (int $number): string => 'session-' . $number, range(1, 21)), 'text', $publicUrl));
+
+        $download = (new MediaStorage($pdo))->download(1, $mediaId);
+        $suite->same($imageBytes, $download['bytes'] ?? null);
+        $suite->same('group-photo.jpg', $download['filename'] ?? null);
+        $suite->same(null, (new MediaStorage($pdo))->download(2, $mediaId));
+
+        $fakeSmtp = new FakeSmtpTransport();
+        $fakeSmtp->failures = ['smtp_connect_failed'];
+        $smtpSettings = [
+            'host' => 'smtp.example.invalid', 'port' => 587, 'encryption' => 'starttls', 'username' => 'relay',
+            'password' => 'secret', 'timeout' => 15, 'from_email' => 'sms@example.invalid', 'from_name' => 'SMSApp',
+        ];
+        $worker = new NotificationWorker($pdo, $exports, $fakeSmtp, $smtpSettings, $publicUrl);
+        $retryCycle = $worker->run(1);
+        $suite->same(1, $retryCycle['retried']);
+        $suite->same('queued', $pdo->query('SELECT status FROM smtp_notifications WHERE message_id = ' . $messageIds[8])->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT attempts FROM smtp_notifications WHERE message_id = ' . $messageIds[8])->fetchColumn());
+        $releaseRetry = $pdo->prepare('UPDATE smtp_notifications SET next_attempt_at = :when WHERE message_id = :message');
+        $releaseRetry->execute([':when' => '2000-01-01T00:00:00Z', ':message' => $messageIds[8]]);
+        $successCycle = $worker->run(1);
+        $suite->same(1, $successCycle['sent']);
+        $suite->same('sent', $pdo->query('SELECT status FROM smtp_notifications WHERE message_id = ' . $messageIds[8])->fetchColumn());
+        $suite->same(1, count($fakeSmtp->sent));
+        $suite->true(str_contains($fakeSmtp->sent[0]['text'], 'Message 2'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['text'], 'Message 8'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Alice, Bob, Carol'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], $publicUrl . '/app/media/' . $mediaId . '/download'));
+
+        $deletedSessionMessage = $pdo->prepare(
+            "INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text, from_num, to_num,
+                occurred_at, source, created_at, updated_at)
+             VALUES (1, 'phase7-second-session', 'phase7-deleted-session-message', 'inbound', 'sms', 'received', 'Deleted session',
+                '15550001111', '15557654321', '2026-12-15T00:00:10Z', 'netsapiens', :created_at, :updated_at)"
+        );
+        $deletedSessionMessage->execute([':created_at' => $now, ':updated_at' => $now]);
+        $deletedSessionMessageId = (int) $pdo->lastInsertId();
+        $suite->same(true, $notifications->queueForInbound(1, $deletedSessionMessageId));
+        $pdo->exec("UPDATE sessions_cache SET local_deleted_at = '2026-12-15T00:00:11Z' WHERE session_id = 'phase7-second-session'");
+        $suite->same(0, $worker->run(1)['claimed']);
+        $suite->same('cancelled', $pdo->query('SELECT status FROM smtp_notifications WHERE message_id = ' . $deletedSessionMessageId)->fetchColumn());
+
+        $newMessage = $pdo->prepare(
+            "INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text, from_num, to_num,
+                occurred_at, source, created_at, updated_at)
+             VALUES (1, 'phase7-group-session', 'phase7-uncertain-message', 'inbound', 'sms', 'received', 'Uncertain delivery test',
+                '15551234567', '15557654321', '2026-12-15T00:00:09Z', 'netsapiens', :created_at, :updated_at)"
+        );
+        $newMessage->execute([':created_at' => $now, ':updated_at' => $now]);
+        $uncertainMessageId = (int) $pdo->lastInsertId();
+        $suite->same(true, $notifications->queueForInbound(1, $uncertainMessageId));
+        $fakeSmtp->failures = ['smtp_delivery_uncertain'];
+        $uncertainCycle = $worker->run(1);
+        $suite->same(1, $uncertainCycle['uncertain']);
+        $uncertainId = (int) $pdo->query('SELECT id FROM smtp_notifications WHERE message_id = ' . $uncertainMessageId)->fetchColumn();
+        $suite->same('uncertain', $pdo->query('SELECT status FROM smtp_notifications WHERE id = ' . $uncertainId)->fetchColumn());
+        $suite->same(0, $worker->run(1)['claimed']);
+        $suite->throws(static fn () => $notifications->retry(1, $uncertainId, false));
+        $suite->throws(static fn () => $notifications->retry(2, $uncertainId, true));
+        $notifications->retry(1, $uncertainId, true);
+        $suite->same('queued', $pdo->query('SELECT status FROM smtp_notifications WHERE id = ' . $uncertainId)->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT retry_count FROM smtp_notifications WHERE id = ' . $uncertainId)->fetchColumn());
+        $notifications->savePreferences(1, false);
+        $suite->same('cancelled', $pdo->query('SELECT status FROM smtp_notifications WHERE id = ' . $uncertainId)->fetchColumn());
+    } finally {
+        @unlink($mediaPath);
+        $entries = @scandir($mediaDirectory);
+        if (is_array($entries) && count($entries) === 2) {
+            @rmdir($mediaDirectory);
+        }
+    }
+});
+
+$suite->run('Phase 7 SMTP configuration requires a canonical secure URL and encrypted credential preservation', function () use ($suite): void {
+    $current = SettingsRepository::defaults();
+    $current['smtp']['password'] = 'preserve-smtp-secret';
+    $input = [
+        'app_name' => 'SMSApp', 'timezone' => 'Asia/Manila', 'public_url' => 'https://sms.example.invalid/smsapp',
+        'smtp_enabled' => '1', 'smtp_host' => 'smtp.example.invalid', 'smtp_port' => '587',
+        'smtp_encryption' => 'starttls', 'smtp_username' => 'relay-user', 'smtp_password' => '',
+        'smtp_from_email' => 'sms@example.invalid', 'smtp_from_name' => 'SMSApp', 'smtp_timeout' => '15',
+        'base_url' => '', 'api_version_path' => '/ns-api/v2', 'auth_mode' => 'api_key', 'verify_tls' => '1',
+        'connect_timeout' => '5', 'request_timeout' => '20', 'rate_limit_per_minute' => '60',
+        'api_key' => '', 'client_secret' => '', 'password' => '', 'client_id' => '', 'username' => '',
+        'default_domain' => '', 'reseller' => '',
+    ];
+    $valid = (new SettingsValidator())->validate($input, $current);
+    $suite->same([], $valid['errors']);
+    $suite->same(true, $valid['settings']['smtp']['enabled']);
+    $suite->same('preserve-smtp-secret', $valid['settings']['smtp']['password']);
+    $badHost = (new SettingsValidator())->validate(array_replace($input, ['smtp_host' => 'https://smtp.example.invalid']), $current);
+    $suite->true(in_array('Enter a valid SMTP hostname or IP address without a scheme or path.', $badHost['errors'], true));
+    $missingSecureUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => '']), $current);
+    $suite->true(in_array('Set the canonical HTTPS app URL before enabling email notifications with secure links.', $missingSecureUrl['errors'], true));
+    $invalidPort = (new SettingsValidator())->validate(array_replace($input, ['smtp_port' => '65536']), $current);
+    $suite->true(in_array('Enter a valid SMTP port from 1 to 65535.', $invalidPort['errors'], true));
+});
+
+$suite->run('request form lists are bounded and retain only scalar selection values', function () use ($suite): void {
+    $request = new Request('POST', '/app/conversations/export/zip', [], [], [], '', '', listForm: ['session_ids' => ['session-a', 'session-b']]);
+    $suite->same(['session-a', 'session-b'], $request->postList('session_ids', 20, 255));
+    $suite->throws(static fn () => (new Request('POST', '/', [], [], [], '', '', listForm: ['session_ids' => [['nested']]]))->postList('session_ids'));
+    $tooMany = array_map(static fn (int $number): string => 'session-' . $number, range(1, 21));
+    $suite->throws(static fn () => (new Request('POST', '/', [], [], [], '', '', listForm: ['session_ids' => $tooMany]))->postList('session_ids', 20, 255));
 });
 
 $suite->run('Phase 4 phone normalization and quiet-hours deferral use the configured local timezone', function () use ($suite): void {
@@ -662,7 +1045,7 @@ $suite->run('campaign sends are throttled per recipient and support pause and re
     $claimCampaign = $outboundPdo->prepare('UPDATE campaigns SET claim_token = :token WHERE id = :id');
     $claimCampaign->execute([':token' => $inFlightToken, ':id' => (int) $paused['id']]);
     $claimRecipient = $outboundPdo->prepare("UPDATE campaign_recipients SET status = 'sending', claim_token = :token, claimed_at = :now WHERE campaign_id = :id");
-    $claimRecipient->execute([':token' => $inFlightToken, ':now' => gmdate('Y-m-d\\TH:i:s\\Z'), ':id' => (int) $paused['id']]);
+    $claimRecipient->execute([':token' => $inFlightToken, ':now' => gmdate('Y-m-d\TH:i:s\Z'), ':id' => (int) $paused['id']]);
     $suite->throws(static fn () => $service->controlCampaign(1, (int) $paused['id'], 'resume'));
     $outboundPdo->prepare("UPDATE campaign_recipients SET status = 'queued', claim_token = NULL, claimed_at = NULL WHERE campaign_id = :id")
         ->execute([':id' => (int) $paused['id']]);
@@ -839,6 +1222,351 @@ $suite->run('OAuth token cache encrypts stored access and refresh tokens', funct
     $suite->same('private-access-token', $restored?->accessToken);
     $suite->same('private-refresh-token', $restored?->refreshToken);
     $cache->clear();
+});
+
+$suite->run('NetSapiens v44.4 contact methods use documented routes and payloads', function () use ($suite): void {
+    $tempFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test-' . bin2hex(random_bytes(6)) . '.enc';
+    $repository = new SettingsRepository($tempFile, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $settings = SettingsRepository::defaults();
+    $settings['netsapiens']['base_url'] = 'https://pbx.example.invalid';
+    $settings['netsapiens']['api_key'] = 'test-api-key';
+    $repository->save($settings);
+    $contact = [
+        'unique-id' => 'person-1', 'name-first-name' => 'Pat', 'name-middle-name' => '', 'name-last-name' => 'Lee',
+        'email' => 'pat@example.invalid', 'company' => 'Example Co', 'phonenumber-work' => '15551234567',
+        'phonenumber-cell' => '', 'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => 'provider-tag',
+        'created-datetime' => '2024-01-02T03:04:05Z',
+    ];
+    $transport = new FakeHttpTransport(static function (string $method, string $url, array $headers, ?string $body) use ($contact): HttpResponse {
+        $path = (string) parse_url($url, PHP_URL_PATH);
+        if ($method === 'GET' && str_ends_with($path, '/domains/example.invalid/users/alice/contacts')) {
+            return new HttpResponse(200, [], '[]');
+        }
+        if ($method === 'GET' && str_ends_with($path, '/domains/example.invalid/contacts')) {
+            return new HttpResponse(200, [], '[]');
+        }
+        if ($method === 'GET' && str_ends_with($path, '/contacts/person-1')) {
+            return new HttpResponse(200, [], json_encode($contact, JSON_THROW_ON_ERROR));
+        }
+        if ($method === 'GET' && str_ends_with($path, '/contacts/shared-1')) {
+            return new HttpResponse(200, [], json_encode(array_replace($contact, ['unique-id' => 'shared-1']), JSON_THROW_ON_ERROR));
+        }
+        if (in_array($method, ['POST', 'PUT', 'DELETE'], true)) {
+            return new HttpResponse($method === 'DELETE' || $method === 'PUT' ? 202 : 200, [], '{"code":202,"message":"Accepted"}');
+        }
+        return new HttpResponse(404, [], '{}');
+    });
+    $client = new NetSapiensClient($repository, $transport, new MemoryTokenCache(), new NoopRateLimiter(), new Logger(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test.log'));
+    $payload = [
+        'name-first-name' => 'Pat', 'name-middle-name' => '', 'name-last-name' => 'Lee', 'email' => 'pat@example.invalid',
+        'company' => 'Example Co', 'phonenumber-work' => '15551234567', 'phonenumber-cell' => '',
+        'phonenumber-fax' => '', 'phonenumber-home' => '',
+    ];
+    $suite->same([], $client->listPersonalContacts('example.invalid', 'alice'));
+    $suite->same([], $client->listSharedContacts('example.invalid'));
+    $suite->same('person-1', $client->getPersonalContact('example.invalid', 'alice', 'person-1')['unique-id'] ?? null);
+    $suite->same('shared-1', $client->getSharedContact('example.invalid', 'shared-1')['unique-id'] ?? null);
+    $suite->same(202, $client->createPersonalContact('example.invalid', 'alice', $payload)['code'] ?? null);
+    $suite->same(202, $client->updatePersonalContact('example.invalid', 'alice', 'person-1', $payload + ['created-datetime' => '2024-01-02T03:04:05Z'])['code'] ?? null);
+    $client->deletePersonalContact('example.invalid', 'alice', 'person-1');
+    $suite->same(202, $client->createSharedContact('example.invalid', $payload)['code'] ?? null);
+    $suite->same(202, $client->updateSharedContact('example.invalid', 'shared-1', $payload)['code'] ?? null);
+    $client->deleteSharedContact('example.invalid', 'shared-1');
+    $suite->true(str_ends_with($transport->requests[0]['url'], '/domains/example.invalid/users/alice/contacts?includeDomain=false'));
+    $suite->true(str_ends_with($transport->requests[1]['url'], '/domains/example.invalid/contacts'));
+    $suite->same('POST', $transport->requests[4]['method']);
+    $suite->true(str_ends_with($transport->requests[4]['url'], '/domains/example.invalid/users/alice/contacts'));
+    $suite->same($payload, json_decode((string) $transport->requests[4]['body'], true));
+    $updatePayload = json_decode((string) $transport->requests[5]['body'], true);
+    $suite->same('2024-01-02T03:04:05Z', $updatePayload['created-datetime'] ?? null);
+    $suite->true(!array_key_exists('tags', $updatePayload));
+    $suite->true(str_ends_with($transport->requests[6]['url'], '/domains/example.invalid/users/alice/contacts/person-1'));
+    $suite->same('POST', $transport->requests[7]['method']);
+    $suite->true(str_ends_with($transport->requests[7]['url'], '/domains/example.invalid/contacts'));
+    $suite->same($payload, json_decode((string) $transport->requests[7]['body'], true));
+    $suite->true(str_ends_with($transport->requests[9]['url'], '/domains/example.invalid/contacts/shared-1'));
+
+    $failedPostTransport = new FakeHttpTransport(static fn (): HttpResponse => new HttpResponse(503, [], '{"error":"temporary"}'));
+    $failedPostClient = new NetSapiensClient($repository, $failedPostTransport, new MemoryTokenCache(), new NoopRateLimiter(), new Logger(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-test.log'));
+    $suite->throws(static fn () => $failedPostClient->createPersonalContact('example.invalid', 'alice', $payload));
+    $suite->same(1, count($failedPostTransport->requests));
+    @unlink($tempFile);
+});
+
+$suite->run('Phase 6 personal and shared contact CRUD preserves app-only metadata', function () use ($suite): void {
+    $pdo = phase6Database();
+    $alice = insertPhase6User($pdo, 'contacts-crud', 'example.invalid', 'alice');
+    $provider = new FakeMessagingProvider();
+    $provider->omitCreatedContactId = true;
+    $service = new ContactsService($pdo, $provider);
+    $personal = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Pat', 'last_name' => 'Lee', 'email' => 'pat@example.invalid', 'notes' => 'local-only note',
+    ]), 'personal');
+    $suite->same('personal', $personal['scope']);
+    $suite->same($alice, $personal['owner_user_id']);
+    $suite->same('personal-1', $personal['ns_contact_id']);
+    $suite->same('local-only note', $personal['data']['notes']);
+    $suite->true(preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/D', (string) ($personal['data']['created_datetime'] ?? '')) === 1);
+    $personalId = (int) $personal['id'];
+    $suite->throws(static fn () => $service->createContact($alice, phase6ContactInput(['tags' => 'cannot-write']), 'personal'));
+    $updatedPersonal = $service->updateContact($alice, $personalId, [
+        'first_name' => 'Patricia', 'middle_name' => '', 'last_name' => 'Lee', 'email' => 'pat@example.invalid',
+        'company' => 'Example Co', 'work_phone' => '15551234567', 'cell_phone' => '', 'fax_phone' => '',
+        'home_phone' => '', 'notes' => 'edited note',
+    ]);
+    $suite->same('Patricia Lee', $updatedPersonal['full_name']);
+    $suite->same('edited note', $updatedPersonal['data']['notes']);
+    $personalUpdate = array_values(array_filter($provider->calls, static fn (array $call): bool => $call['operation'] === 'updatePersonalContact'))[0] ?? [];
+    $suite->same('created-datetime', array_key_last($personalUpdate['payload'] ?? []));
+    $suite->true(!array_key_exists('notes', $personalUpdate['payload'] ?? []));
+    $suite->throws(static fn () => $service->updateContact($alice, $personalId, [
+        'first_name' => 'Patricia', 'middle_name' => '', 'last_name' => 'Lee', 'email' => 'pat@example.invalid',
+        'company' => 'Example Co', 'work_phone' => '15551234567', 'cell_phone' => '', 'fax_phone' => '',
+        'home_phone' => '', 'tags' => 'attempted-provider-tag-change',
+    ]));
+
+    $shared = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Domain', 'last_name' => 'Contact', 'email' => 'domain@example.invalid', 'notes' => 'shared app note',
+    ]), 'shared');
+    $suite->same('shared', $shared['scope']);
+    $suite->same(null, $shared['owner_user_id']);
+    $suite->same('shared app note', $shared['data']['notes']);
+    $sharedId = (int) $shared['id'];
+    $updatedShared = $service->updateContact($alice, $sharedId, [
+        'first_name' => 'Domain', 'middle_name' => '', 'last_name' => 'Contact', 'email' => 'domain@example.invalid',
+        'company' => 'Updated Co', 'work_phone' => '15551234567', 'cell_phone' => '', 'fax_phone' => '', 'home_phone' => '',
+    ]);
+    $suite->same('Updated Co', $updatedShared['data']['company']);
+    $suite->same('shared app note', $updatedShared['data']['notes']);
+    $suite->same('shared', $service->deleteContact($alice, $sharedId));
+    $suite->same('personal', $service->deleteContact($alice, $personalId));
+    $suite->same([], $service->contacts($alice));
+
+    $companyOnly = $service->createContact($alice, phase6ContactInput([
+        'first_name' => '', 'last_name' => '', 'email' => '', 'company' => 'Standalone Company', 'work_phone' => '',
+    ]), 'app_shared');
+    $suite->same('Standalone Company', $companyOnly['full_name']);
+});
+
+$suite->run('Phase 6 contact sync is atomic, tenant-scoped, and keeps app metadata', function () use ($suite): void {
+    $pdo = phase6Database();
+    $alice = insertPhase6User($pdo, 'contacts-sync', 'example.invalid', 'alice');
+    $provider = new FakeMessagingProvider();
+    $provider->personalContacts = [[
+        'unique-id' => 'personal-1', 'name-first-name' => 'Pat', 'name-middle-name' => '', 'name-last-name' => 'Lee',
+        'email' => 'pat@example.invalid', 'company' => 'Example Co', 'phonenumber-work' => '15551234567',
+        'phonenumber-cell' => '', 'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => 'provider-tag',
+        'created-datetime' => '2024-01-02T03:04:05Z',
+    ], [
+        'unique-id' => 'shared-1', 'is-shared' => 'yes', 'name-first-name' => 'Domain', 'name-last-name' => 'Shared',
+    ]];
+    $provider->sharedContacts = [[
+        'unique-id' => 'shared-1', 'name-first-name' => 'Domain', 'name-middle-name' => '', 'name-last-name' => 'Shared',
+        'email' => 'shared@example.invalid', 'company' => '', 'phonenumber-work' => '', 'phonenumber-cell' => '',
+        'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => '', 'created-datetime' => '2024-02-03T00:00:00Z',
+    ]];
+    $service = new ContactsService($pdo, $provider);
+    $appOnly = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Literal', 'last_name' => '100%_Ready', 'email' => 'literal@example.invalid',
+        'notes' => 'keep app data', 'tags' => 'app-tag',
+    ]), 'app_shared');
+    $legacy = $pdo->prepare("INSERT INTO contacts_cache (
+            owner_user_id, ns_contact_id, scope, ns_domain, full_name, phone_numbers, email_addresses, company, notes, tags,
+            local_opt_status, created_at, updated_at
+        ) VALUES (:owner, '', 'app_shared', 'example.invalid', 'Legacy Contact', :phones, :emails, 'Legacy Co', 'legacy note', 'legacy-tag', 'unknown', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
+    $legacy->execute([
+        ':owner' => $alice,
+        ':phones' => json_encode(['work' => '15550000001'], JSON_THROW_ON_ERROR),
+        ':emails' => json_encode(['legacy@example.invalid'], JSON_THROW_ON_ERROR),
+    ]);
+    $legacyId = (int) $pdo->lastInsertId();
+
+    $result = $service->sync($alice);
+    $suite->same(['personal' => 1, 'shared' => 1, 'removed' => 0], $result);
+    $contacts = $service->contacts($alice);
+    $personal = array_values(array_filter($contacts, static fn (array $contact): bool => $contact['scope'] === 'personal'))[0] ?? [];
+    $shared = array_values(array_filter($contacts, static fn (array $contact): bool => $contact['scope'] === 'shared'))[0] ?? [];
+    $suite->same('provider-tag', $personal['data']['tags'] ?? null);
+    $suite->same('2024-01-02T03:04:05Z', $personal['data']['created_datetime'] ?? null);
+    $legacyContact = array_values(array_filter($contacts, static fn (array $contact): bool => (int) $contact['id'] === $legacyId))[0] ?? [];
+    $suite->same('Legacy', $legacyContact['data']['first_name'] ?? null);
+    $suite->same('Contact', $legacyContact['data']['last_name'] ?? null);
+    $suite->same('15550000001', $legacyContact['data']['work_phone'] ?? null);
+    $suite->same('shared-1', $shared['ns_contact_id'] ?? null);
+    $suite->same(1, count($service->contacts($alice, '%')));
+    $suite->same(1, count($service->contacts($alice, '_')));
+    $personalId = (int) $personal['id'];
+    $service->updateContact($alice, $personalId, [
+        'first_name' => 'Pat', 'middle_name' => '', 'last_name' => 'Lee', 'email' => 'pat@example.invalid',
+        'company' => 'Example Co', 'work_phone' => '15551234567', 'cell_phone' => '', 'fax_phone' => '',
+        'home_phone' => '', 'notes' => 'personal app note',
+    ]);
+    $service->sync($alice);
+    $syncedPersonal = array_values(array_filter($service->contacts($alice), static fn (array $contact): bool => (int) $contact['id'] === $personalId))[0] ?? [];
+    $suite->same('personal app note', $syncedPersonal['data']['notes'] ?? null);
+    $suite->same('provider-tag', $syncedPersonal['data']['tags'] ?? null);
+    $sharedWithNote = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Shared', 'last_name' => 'With Note', 'email' => 'shared-note@example.invalid', 'notes' => 'domain-visible app note',
+    ]), 'shared');
+    $sharedWithNoteId = (int) $sharedWithNote['id'];
+    $service->sync($alice);
+    $sharedWithNoteAfterSync = array_values(array_filter($service->contacts($alice), static fn (array $contact): bool => (int) $contact['id'] === $sharedWithNoteId))[0] ?? [];
+    $suite->same('domain-visible app note', $sharedWithNoteAfterSync['data']['notes'] ?? null);
+    $appOnlyId = (int) $appOnly['id'];
+    $beforeFailure = $service->contacts($alice);
+    /** @var list<array<string, mixed>> $malformedResponse */
+    $malformedResponse = ['not-a-contact-object'];
+    $provider->personalContacts = $malformedResponse;
+    $suite->throws(static fn () => $service->sync($alice));
+    $suite->same($beforeFailure, $service->contacts($alice));
+    $provider->personalContacts = [];
+    $provider->sharedContactListFailure = new NetSapiensException('provider_error', 503);
+    $suite->throws(static fn () => $service->sync($alice));
+    $suite->same($beforeFailure, $service->contacts($alice));
+    $provider->sharedContactListFailure = null;
+    $provider->sharedContacts = [];
+    $result = $service->sync($alice);
+    $suite->same(3, $result['removed']);
+    $remaining = $service->contacts($alice);
+    $suite->same(2, count($remaining));
+    $appOnlyContact = array_values(array_filter($remaining, static fn (array $contact): bool => (int) $contact['id'] === $appOnlyId))[0] ?? [];
+    $legacyAfterSync = array_values(array_filter($remaining, static fn (array $contact): bool => (int) $contact['id'] === $legacyId))[0] ?? [];
+    $suite->same('keep app data', $appOnlyContact['data']['notes'] ?? null);
+    $suite->same('app-tag', $appOnlyContact['data']['tags'] ?? null);
+    $suite->same('Legacy', $legacyAfterSync['data']['first_name'] ?? null);
+});
+
+$suite->run('app-level read/edit sharing, private groups, and tenant boundaries are enforced', function () use ($suite): void {
+    $pdo = phase6Database();
+    $alice = insertPhase6User($pdo, 'contacts-owner', 'example.invalid', 'alice');
+    $bob = insertPhase6User($pdo, 'contacts-recipient', 'example.invalid', 'bob');
+    $eve = insertPhase6User($pdo, 'contacts-foreign', 'other.invalid', 'eve');
+    $disabled = insertPhase6User($pdo, 'contacts-disabled', 'example.invalid', 'disabled', 'disabled');
+    $provider = new FakeMessagingProvider();
+    $service = new ContactsService($pdo, $provider);
+    $unlinkedOwner = insertPhase6User($pdo, 'contacts-unlinked');
+    $providerCallsBeforeLocalCreate = count($provider->calls);
+    $unlinkedContact = $service->createContact($unlinkedOwner, phase6ContactInput([
+        'first_name' => '', 'middle_name' => '', 'last_name' => '', 'email' => '', 'company' => 'Formerly unlinked company',
+        'work_phone' => '', 'cell_phone' => '', 'fax_phone' => '', 'home_phone' => '',
+    ]), 'app_shared');
+    $unlinkedContactId = (int) $unlinkedContact['id'];
+    $suite->same('', $unlinkedContact['ns_domain']);
+    $suite->same($providerCallsBeforeLocalCreate, count($provider->calls));
+    $linkUnlinkedOwner = $pdo->prepare("INSERT INTO user_ns_links (user_id, ns_user, ns_domain, timezone, created_at, updated_at) VALUES (:user_id, 'unlinked-owner', 'example.invalid', 'UTC', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
+    $linkUnlinkedOwner->execute([':user_id' => $unlinkedOwner]);
+    $service->setShare($unlinkedOwner, $unlinkedContactId, $bob, 'read');
+    $sharedFormerlyUnlinked = array_values(array_filter($service->contacts($bob), static fn (array $contact): bool => (int) $contact['id'] === $unlinkedContactId))[0] ?? [];
+    $suite->same('Formerly unlinked company', $sharedFormerlyUnlinked['full_name'] ?? null);
+    $suite->same('read', $sharedFormerlyUnlinked['permission'] ?? null);
+    $service->setShare($unlinkedOwner, $unlinkedContactId, $bob, 'none');
+    $readOnly = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Read', 'last_name' => 'Only', 'email' => 'read@example.invalid', 'notes' => 'read note',
+    ]), 'app_shared');
+    $readOnlyId = (int) $readOnly['id'];
+    $suite->throws(static fn () => $service->setShare($alice, $readOnlyId, $disabled, 'read'));
+    $service->setShare($alice, $readOnlyId, $bob, 'read');
+    $bobContact = array_values(array_filter($service->contacts($bob), static fn (array $contact): bool => (int) $contact['id'] === $readOnlyId))[0] ?? [];
+    $suite->same('read', $bobContact['permission'] ?? null);
+    $suite->same(false, $bobContact['is_owner'] ?? true);
+    $suite->throws(static fn () => $service->updateContact($bob, $readOnlyId, ['first_name' => 'No', 'last_name' => 'Edit']));
+    $suite->throws(static fn () => $service->deleteContact($bob, $readOnlyId));
+    $bobGroup = $service->createGroup($bob, 'Favorites');
+    $service->setGroupMember($bob, $bobGroup, $readOnlyId, true);
+    $suite->same(1, $service->groups($bob)[0]['member_count'] ?? null);
+    $service->setShare($alice, $readOnlyId, $bob, 'edit');
+    $updated = $service->updateContact($bob, $readOnlyId, [
+        'first_name' => 'Read', 'middle_name' => '', 'last_name' => 'Edited', 'email' => 'read@example.invalid',
+        'company' => 'Example Co', 'work_phone' => '', 'cell_phone' => '', 'fax_phone' => '', 'home_phone' => '',
+    ]);
+    $suite->same('Read Edited', $updated['full_name']);
+    $suite->same('read note', $updated['data']['notes']);
+    $suite->throws(static fn () => $service->deleteContact($bob, $readOnlyId));
+    $crossTenantDenied = false;
+    try {
+        $service->setShare($alice, $readOnlyId, $eve, 'edit');
+    } catch (HttpException $exception) {
+        $crossTenantDenied = $exception->publicCode === 'contact_share_tenant_mismatch';
+    }
+    $suite->true($crossTenantDenied);
+    $foreignGroup = $service->createGroup($eve, 'Foreign');
+    $suite->throws(static function () use ($pdo, $foreignGroup, $readOnlyId, $alice, $eve): void {
+        $statement = $pdo->prepare('INSERT INTO contact_shares (contact_id, shared_with_user_id, permission, created_by, created_at) VALUES (:contact, :recipient, \'read\', :created_by, \'2026-12-15T00:00:00Z\')');
+        $statement->execute([':contact' => $readOnlyId, ':recipient' => $eve, ':created_by' => $alice]);
+    });
+    $suite->throws(static function () use ($pdo, $foreignGroup, $readOnlyId): void {
+        $statement = $pdo->prepare('INSERT INTO contact_group_members (group_id, contact_id, created_at) VALUES (:group_id, :contact_id, \'2026-12-15T00:00:00Z\')');
+        $statement->execute([':group_id' => $foreignGroup, ':contact_id' => $readOnlyId]);
+    });
+    $service->setShare($alice, $readOnlyId, $bob, 'none');
+    $suite->same([], $service->contacts($bob));
+    $suite->same(0, $service->groups($bob)[0]['member_count'] ?? null);
+
+    $keep = $service->createContact($alice, phase6ContactInput([
+        'first_name' => 'Casey', 'middle_name' => '', 'last_name' => 'Jones', 'email' => 'casey@example.invalid',
+        'company' => '', 'work_phone' => '', 'notes' => 'Primary', 'tags' => 'alpha',
+    ]), 'app_shared');
+    $duplicate = $service->createContact($alice, phase6ContactInput([
+        'first_name' => '', 'middle_name' => 'M', 'last_name' => '', 'email' => 'casey@example.invalid',
+        'company' => 'Acme', 'work_phone' => '15559876543', 'notes' => 'Details', 'tags' => 'beta; alpha',
+    ]), 'app_shared');
+    $keepId = (int) $keep['id'];
+    $duplicateId = (int) $duplicate['id'];
+    $suite->same(1, count($service->duplicates($alice)));
+    $ownerGroup = $service->createGroup($alice, 'Work');
+    $service->setGroupMember($alice, $ownerGroup, $keepId, true);
+    $service->setGroupMember($alice, $ownerGroup, $duplicateId, true);
+    $service->setShare($alice, $duplicateId, $bob, 'edit');
+    $service->setGroupMember($bob, $bobGroup, $duplicateId, true);
+    $merged = $service->mergeContacts($alice, $keepId, $duplicateId);
+    $suite->same('Casey M Jones', $merged['full_name']);
+    $suite->same('Acme', $merged['data']['company']);
+    $suite->same('15559876543', $merged['data']['work_phone']);
+    $suite->same("Primary\n\nDetails", $merged['data']['notes']);
+    $suite->same('alpha, beta', $merged['data']['tags']);
+    $suite->same([], array_values(array_filter($service->contacts($alice), static fn (array $contact): bool => (int) $contact['id'] === $duplicateId)));
+    $bobMerged = array_values(array_filter($service->contacts($bob), static fn (array $contact): bool => (int) $contact['id'] === $keepId))[0] ?? [];
+    $suite->same('edit', $bobMerged['permission'] ?? null);
+    $suite->same(['Favorites'], $bobMerged['group_names'] ?? []);
+
+    $pdo->prepare('DELETE FROM user_ns_links WHERE user_id = :user_id')->execute([':user_id' => $alice]);
+    $link = $pdo->prepare("INSERT INTO user_ns_links (user_id, ns_user, ns_domain, timezone, created_at, updated_at) VALUES (:user_id, 'alice-new', 'new.invalid', 'UTC', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
+    $link->execute([':user_id' => $alice]);
+    $suite->true(!in_array($keepId, array_column($service->contacts($bob), 'id'), true));
+    $suite->true(in_array($keepId, array_column($service->contacts($alice), 'id'), true));
+    $suite->same(0, $service->groups($bob)[0]['member_count'] ?? null);
+    $service->setShare($alice, $keepId, $bob, 'none');
+    $suite->same([], $service->sharesForContact($alice, $keepId));
+});
+
+$suite->run('contact CSV import/export validates provider tags and prevents spreadsheet formulas', function () use ($suite): void {
+    $pdo = phase6Database();
+    $alice = insertPhase6User($pdo, 'contacts-csv', 'example.invalid', 'alice');
+    $service = new ContactsService($pdo, new FakeMessagingProvider());
+    $path = tempnam(sys_get_temp_dir(), 'smsapp-contacts-');
+    if (!is_string($path)) {
+        throw new RuntimeException('Could not create a temporary CSV file.');
+    }
+    $handle = fopen($path, 'wb');
+    if (!is_resource($handle)) {
+        throw new RuntimeException('Could not write a temporary CSV file.');
+    }
+    fputcsv($handle, ['first_name', 'last_name', 'email', 'company', 'work_phone', 'notes', 'tags'], ',', '"', '\\');
+    fputcsv($handle, ['=HYPERLINK("https://example.invalid")', 'Imported', '', '=SUM(1,1)', '15551234568', 'formula note', 'safe-tag'], ',', '"', '\\');
+    fclose($handle);
+    $result = $service->importCsv($alice, $path, 'app_shared');
+    $suite->same(1, $result['imported']);
+    $suite->same(0, $result['failed']);
+    $export = $service->exportCsv($alice);
+    $suite->true(str_contains($export['content'], "'=HYPERLINK"));
+    $suite->true(str_contains($export['content'], "'=SUM"));
+
+    file_put_contents($path, "first_name,last_name,tags\nProvider,Contact,tag-not-writable\n");
+    $providerImport = $service->importCsv($alice, $path, 'personal');
+    $suite->same(0, $providerImport['imported']);
+    $suite->same(1, $providerImport['failed']);
+    $suite->same('provider_tags_not_writable', $providerImport['errors'][0]['code'] ?? null);
+    @unlink($path);
 });
 
 $suite->run('settings validation preserves blank secret fields', function () use ($suite): void {
@@ -1144,6 +1872,8 @@ $suite->run('secret-path webhook verifies correlation ID, encrypts events, dedup
     $sessionSubscription = insertPhase2Subscription($pdo, $crypto, 1, 'messagesession', 'phase2-session-sub', $sessionSecret);
     $processor = new WebhookEventProcessor($pdo, $crypto);
     $controller = new WebhookController($pdo, $processor);
+    $notificationPreferences = new NotificationService($pdo);
+    $notificationPreferences->savePreferences(1, true);
     $messageEvent = [
         'id' => 'phase2-message-1', 'messagesession-id' => 'phase2-session-1',
         'domain' => 'example.invalid', 'user' => 'alice', 'type' => 'mms', 'direction' => 'term',
@@ -1170,6 +1900,14 @@ $suite->run('secret-path webhook verifies correlation ID, encrypts events, dedup
     $count = $pdo->prepare('SELECT COUNT(*) FROM messages WHERE ns_message_id = :id');
     $count->execute([':id' => 'phase2-message-1']);
     $suite->same(1, (int) $count->fetchColumn());
+    $notificationQuery = $pdo->prepare(
+        'SELECT n.status, COUNT(*) AS total FROM smtp_notifications n
+         JOIN messages m ON m.id = n.message_id WHERE m.ns_message_id = :message_id GROUP BY n.status'
+    );
+    $notificationQuery->execute([':message_id' => 'phase2-message-1']);
+    $queuedNotification = $notificationQuery->fetch();
+    $suite->same('queued', $queuedNotification['status'] ?? null);
+    $suite->same(1, (int) ($queuedNotification['total'] ?? 0));
 
     $outboundEvent = array_replace($messageEvent, [
         'id' => 'phase2-outbound-message-1',
@@ -1313,6 +2051,9 @@ $suite->run('reconciliation repairs missed session and message events from provi
     $suite->same('delivered', $message['status'] ?? null);
     $suite->same('reconcile', $message['source'] ?? null);
     $suite->same('recovered from provider reconciliation', $message['text'] ?? null);
+    $notificationCount = $pdo->prepare('SELECT COUNT(*) FROM smtp_notifications WHERE message_id = (SELECT id FROM messages WHERE ns_message_id = :id)');
+    $notificationCount->execute([':id' => 'phase2-reconcile-message']);
+    $suite->same(0, (int) $notificationCount->fetchColumn());
     $suite->true(count($provider->calls) >= 2);
 });
 
@@ -1340,7 +2081,7 @@ $suite->run('Phase 5 classifies reserved keywords and webhook retries produce on
     $subscription = insertPhase2Subscription($database, $crypto, 1, 'message', 'phase5-compliance-sub', 'phase5-compliance-secret');
     $processor = new WebhookEventProcessor($database, $crypto);
     $base = new DateTimeImmutable('now', new DateTimeZone('UTC'));
-    $stopTime = $base->modify('+2 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $stopTime = $base->modify('+2 seconds')->format('Y-m-d\TH:i:s\Z');
     $event = [
         'id' => 'phase5-stop-message',
         'messagesession-id' => 'phase5-stop-session',
@@ -1407,7 +2148,7 @@ $suite->run('Phase 5 classifies reserved keywords and webhook retries produce on
     $suite->true(str_contains((string) ($provider->calls[0]['payload']['message'] ?? ''), 'unsubscribed'));
     $suite->same('sent', $database->query('SELECT status FROM auto_reply_events WHERE id = ' . (int) $automationEvent['id'])->fetchColumn());
 
-    $startTime = $base->modify('+12 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $startTime = $base->modify('+12 seconds')->format('Y-m-d\TH:i:s\Z');
     $startMessage = insertPhase5InboundMessage($database, 1, 'phase5-start-message', 'START', '15551234567', '15557654321', 'example.invalid', $startTime);
     $startResult = $automation->processMessage(1, $startMessage, $startTime);
     $suite->same('start', $startResult['kind']);
@@ -1415,7 +2156,7 @@ $suite->run('Phase 5 classifies reserved keywords and webhook retries produce on
     $suite->same(true, $outbound->consentState(1, '15557654321', '15551234567')['opted_in']);
     $suite->same($startResult['scheduled_message_id'], $automation->processMessage(1, $startMessage, $startTime)['scheduled_message_id']);
 
-    $helpTime = $base->modify('+14 seconds')->format('Y-m-d\\TH:i:s\\Z');
+    $helpTime = $base->modify('+14 seconds')->format('Y-m-d\TH:i:s\Z');
     $helpMessage = insertPhase5InboundMessage($database, 1, 'phase5-help-message', 'HELP', '15551234567', '15557654321', 'example.invalid', $helpTime);
     $helpResult = $automation->processMessage(1, $helpMessage, $helpTime);
     $suite->same('help', $helpResult['kind']);
@@ -1584,7 +2325,7 @@ $suite->run('Phase 5 matching rules never cross owners or sender numbers', funct
     $oneRule = insertPhase5Rule($database, 1, '15557654321', 'Owner one', 50, 'date_range', 'UTC', 'One response', ['price'], 0, $today, $today);
     $twoRule = insertPhase5Rule($database, $ownerTwo, '15550001111', 'Owner two', 50, 'date_range', 'UTC', 'Two response', ['price'], 0, $today, $today);
     $automation = new InboundAutomationService($database);
-    $now = gmdate('Y-m-d\\TH:i:s\\Z');
+    $now = gmdate('Y-m-d\TH:i:s\Z');
 
     $messageOne = insertPhase5InboundMessage($database, 1, 'phase5-owner-one-message', 'price please', '15551234567', '15557654321', 'example.invalid', $now);
     $resultOne = $automation->processMessage(1, $messageOne, $now);
@@ -1609,7 +2350,7 @@ $suite->run('Phase 5 queued auto-replies are rechecked for opt-out immediately b
     $outbound = new OutboundService($database, $media);
     $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for service reminders.', '192.0.2.20');
     $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
-    $nowSql = $now->format('Y-m-d\\TH:i:s\\Z');
+    $nowSql = $now->format('Y-m-d\TH:i:s\Z');
     $today = $now->format('Y-m-d');
     insertPhase5Rule($database, 1, '15557654321', 'Appointment details', 50, 'date_range', 'UTC', 'Please contact the office for an appointment.', ['appointment'], 0, $today, $today);
     $automation = new InboundAutomationService($database);
@@ -1630,12 +2371,315 @@ $suite->run('Phase 5 queued auto-replies are rechecked for opt-out immediately b
     $suite->same('recipient_opted_out', $row['last_error_code'] ?? null);
     $suite->same('failed', $database->query('SELECT status FROM auto_reply_events WHERE message_id = ' . $message)->fetchColumn());
 
-    $later = $now->modify('+1 second')->format('Y-m-d\\TH:i:s\\Z');
+    $later = $now->modify('+1 second')->format('Y-m-d\TH:i:s\Z');
     $blockedMessage = insertPhase5InboundMessage($database, 1, 'phase5-optout-suppresses-new-rule', 'appointment', '15551234567', '15557654321', 'example.invalid', $later);
     $blocked = $automation->processMessage(1, $blockedMessage, $later);
     $suite->same('suppressed', $blocked['status']);
     $suite->same('recipient_opted_out', $database->query('SELECT detail_code FROM auto_reply_events WHERE message_id = ' . $blockedMessage)->fetchColumn());
     $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id = ' . $blockedMessage)->fetchColumn());
+});
+
+$suite->run('Phase 8 owner dashboards and reports isolate tenants, aggregate delivery state, and neutralize CSV formulas', function () use ($suite): void {
+    $reportPdo = phase4Database();
+    $ownerTwo = insertPhase5Owner($reportPdo, 'phase8-bob', 'phase8-bob@example.invalid', 'bob', 'other.invalid', '15550001111');
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $old = gmdate('Y-m-d\TH:i:s\Z', time() - 100 * 86400);
+
+    $ownerOneInbound = insertPhase5InboundMessage($reportPdo, 1, 'phase8-owner-one-inbound', 'private owner one', '15551234567', '15557654321', 'example.invalid', $now);
+    $ownerOneOutbound = insertPhase5InboundMessage($reportPdo, 1, 'phase8-owner-one-outbound', 'outbound count', '15551234567', '15557654321', 'example.invalid', $now);
+    $reportPdo->prepare("UPDATE messages SET direction = 'outbound', status = 'delivered' WHERE id = :id")->execute([':id' => $ownerOneOutbound]);
+    $deletedMessage = insertPhase5InboundMessage($reportPdo, 1, 'phase8-deleted-message', 'deleted body excluded', '15551234567', '15557654321', 'example.invalid', $now);
+    $reportPdo->prepare('UPDATE messages SET deleted_at = :now WHERE id = :id')->execute([':now' => $now, ':id' => $deletedMessage]);
+    $reportPdo->prepare('UPDATE sessions_cache SET local_deleted_at = :now WHERE session_id = :session')->execute([
+        ':now' => $now,
+        ':session' => 'phase5-session-phase8-deleted-message',
+    ]);
+    insertPhase5InboundMessage($reportPdo, 1, 'phase8-old-message', 'outside selected window', '15551234567', '15557654321', 'example.invalid', $old);
+    $ownerTwoMessage = insertPhase5InboundMessage($reportPdo, $ownerTwo, 'phase8-owner-two-message', 'other tenant content', '15551234567', '15550001111', 'other.invalid', $now);
+    $reportPdo->prepare("UPDATE sessions_cache SET last_status = 'unread' WHERE session_id = :session")->execute([
+        ':session' => 'phase5-session-phase8-owner-one-inbound',
+    ]);
+    $reportPdo->prepare("UPDATE sessions_cache SET last_status = 'unread', local_read_status = 'read' WHERE session_id = :session")->execute([
+        ':session' => 'phase5-session-phase8-owner-one-outbound',
+    ]);
+    $reportPdo->prepare("UPDATE messages SET status = '=1+1' WHERE id = :id")->execute([':id' => $ownerOneInbound]);
+
+    $reportPdo->prepare("INSERT INTO contacts_cache (owner_user_id, ns_contact_id, scope, ns_domain, created_at, updated_at)
+        VALUES (1, 'phase8-app-contact', 'app_shared', 'example.invalid', :created, :updated)")
+        ->execute([':created' => $now, ':updated' => $now]);
+    $reportPdo->prepare("INSERT INTO campaigns (owner_user_id, name, sms_number, body, status, created_at, updated_at)
+        VALUES (1, 'Phase 8 report campaign', '15557654321', 'test-only campaign', 'paused', :created, :updated)")
+        ->execute([':created' => $now, ':updated' => $now]);
+    $campaignId = (int) $reportPdo->lastInsertId();
+    $reportPdo->prepare("INSERT INTO campaign_recipients (campaign_id, recipient_number, status, created_at, updated_at)
+        VALUES (:campaign, '15551234567', 'queued', :created, :updated)")
+        ->execute([':campaign' => $campaignId, ':created' => $now, ':updated' => $now]);
+    $reportPdo->prepare("INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, scheduled_at, timezone, status, created_at, updated_at)
+        VALUES (1, '15557654321', '15551234567', 'test-only scheduled body', :scheduled, 'UTC', 'queued', :created, :updated)")
+        ->execute([':scheduled' => $now, ':created' => $now, ':updated' => $now]);
+    $reportPdo->prepare("INSERT INTO media (owner_user_id, mime_type, extension, original_path, original_size, sha256, created_at)
+        VALUES (1, 'image/jpeg', 'jpg', 'private/test.jpg', 10, :hash, :created)")
+        ->execute([':hash' => hash('sha256', 'phase8-media'), ':created' => $now]);
+    $reportPdo->prepare("INSERT INTO smtp_notifications (owner_user_id, message_id, status, next_attempt_at, created_at, updated_at)
+        VALUES (1, :message, 'queued', :created, :created, :created)")
+        ->execute([':message' => $ownerOneInbound, ':created' => $now]);
+
+    $webhook = $reportPdo->prepare(
+        'INSERT INTO webhook_events (model, dedupe_key, payload_ciphertext, status, received_at, processing_at, owner_user_id)
+         VALUES (:model, :dedupe, :payload, :status, :received, :processing, :owner)'
+    );
+    $webhook->execute([':model' => 'message', ':dedupe' => 'phase8-queued', ':payload' => 'ciphertext', ':status' => 'queued', ':received' => $now, ':processing' => null, ':owner' => 1]);
+    $webhook->execute([':model' => 'messagesession', ':dedupe' => 'phase8-processing', ':payload' => 'ciphertext', ':status' => 'processing', ':received' => $now, ':processing' => $now, ':owner' => 1]);
+    insertPhase2Subscription($reportPdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)), 1, 'message', 'phase8-subscription', bin2hex(random_bytes(16)));
+
+    $reports = new OperationsReportService($reportPdo);
+    $dashboard = $reports->ownerDashboard(1);
+    $suite->same(3, $dashboard['conversations']);
+    $suite->same(1, $dashboard['unread']);
+    $suite->same(2, $dashboard['messages_30d']);
+    $suite->same(1, $dashboard['inbound_30d']);
+    $suite->same(1, $dashboard['outbound_30d']);
+    $suite->same(2, $dashboard['pending_sends']);
+    $suite->same(1, $dashboard['active_campaigns']);
+    $suite->same(1, $dashboard['contacts']);
+    $suite->same(1, $dashboard['notifications_queued']);
+
+    $ownerReport = $reports->ownerReport(1, 7);
+    $suite->same(2, $ownerReport['usage']['messages']);
+    $suite->same(1, $ownerReport['usage']['contacts_created']);
+    $suite->same(1, $ownerReport['usage']['campaigns_created']);
+    $suite->same(1, $ownerReport['usage']['scheduled_messages_created']);
+    $suite->same(1, $ownerReport['usage']['media_added']);
+    $suite->same(1, count($ownerReport['deliveries']['scheduled']));
+    $suite->same(1, $ownerReport['deliveries']['scheduled'][0]['total']);
+    $suite->same(1, $ownerReport['deliveries']['campaign_recipients'][0]['total']);
+    $suite->same(1, $ownerReport['deliveries']['email_notifications'][0]['total']);
+    $suite->same(1, $reports->ownerReport($ownerTwo, 7)['usage']['messages']);
+    $suite->same(30, $reports->normalizeDays(29));
+    $csv = $reports->reportCsv($ownerReport);
+    $suite->true(str_contains($csv, "'=1+1"));
+    $suite->true(str_contains($csv, 'delivery'));
+    $suite->true(str_contains($csv, 'contacts_created'));
+    $suite->true(!str_contains($csv, 'private owner one'));
+    $suite->true(!str_contains($csv, '15551234567'));
+
+    $reportPdo->prepare("INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, scheduled_at, timezone, status, last_error_code, created_at, updated_at)
+        VALUES (1, '15557654321', '15551239999', 'test-only uncertain row', :scheduled, 'UTC', 'failed', 'delivery_uncertain', :created, :updated)")
+        ->execute([':scheduled' => $now, ':created' => $now, ':updated' => $now]);
+    $reportPdo->prepare("INSERT INTO campaign_recipients (campaign_id, recipient_number, status, last_error_code, created_at, updated_at)
+        VALUES (:campaign, '15551239998', 'failed', 'delivery_uncertain', :created, :updated)")
+        ->execute([':campaign' => $campaignId, ':created' => $now, ':updated' => $now]);
+    $overview = $reports->globalOverview();
+    $suite->same(2, $overview['active_users']);
+    $suite->same(2, $overview['uncertain_sends']);
+    $suite->same(1, $overview['queued_webhooks']);
+    $suite->same(1, $overview['processing_webhooks']);
+    $suite->same(1, $overview['webhook_health']['counts']['queued']);
+    $suite->same(1, $overview['webhook_health']['counts']['processing']);
+    $suite->same(1, count($overview['webhook_health']['subscriptions']));
+    $suite->true(!array_key_exists('callback_secret_ciphertext', $overview['webhook_health']['subscriptions'][0]));
+    $suite->same(3, array_sum(array_column($reports->globalReport(7)['daily_messages'], 'total')));
+
+    $_SESSION = [];
+    $unauthenticated = new OperationsController($reports, new Auth($reportPdo, new Csrf()), new SmsApp\Http\View(Paths::path('app', 'views')), 'SMSApp');
+    $suite->throws(static fn () => $unauthenticated->ownerReports(new Request('GET', '/app/reports', [], [], [], '', '')));
+
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    $ownerController = new OperationsController($reports, new Auth($reportPdo, new Csrf()), new SmsApp\Http\View(Paths::path('app', 'views')), 'SMSApp');
+    $ownerRequest = new Request('GET', '/app/reports', ['days' => '7'], [], [], '', '');
+    $page = $ownerController->ownerReports($ownerRequest);
+    $suite->same(200, $page->status);
+    $suite->true(str_contains($page->body, 'Delivery and usage reports'));
+    $ownerCsv = $ownerController->ownerExport(new Request('GET', '/app/reports.csv', ['days' => '7'], [], [], '', ''));
+    $suite->same('text/csv; charset=UTF-8', $ownerCsv->headers['Content-Type'] ?? null);
+    $suite->same('private, no-store', $ownerCsv->headers['Cache-Control'] ?? null);
+    $suite->true(str_contains($ownerCsv->body, "'=1+1"));
+    $suite->throws(static fn () => $ownerController->adminOperations(new Request('GET', '/admin/operations', [], [], [], '', '')));
+    $suite->throws(static fn () => $ownerController->adminExport(new Request('GET', '/admin/reports.csv', [], [], [], '', '')));
+
+    $reportPdo->exec("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+        VALUES ('phase8-admin', 'phase8-admin@example.invalid', 'hash', 'super_admin', 'active', 'UTC', '{$now}', '{$now}')");
+    $adminId = (int) $reportPdo->lastInsertId();
+    $_SESSION = ['user_id' => $adminId, 'auth_version' => 1, 'last_activity' => time()];
+    $adminController = new OperationsController($reports, new Auth($reportPdo, new Csrf()), new SmsApp\Http\View(Paths::path('app', 'views')), 'SMSApp');
+    $adminPage = $adminController->adminOperations(new Request('GET', '/admin/operations', ['days' => '30'], [], [], '', ''));
+    $suite->same(200, $adminPage->status);
+    $suite->true(str_contains($adminPage->body, 'Event and subscription health'));
+    $adminCsv = $adminController->adminExport(new Request('GET', '/admin/reports.csv', ['days' => '7'], [], [], '', ''));
+    $suite->same('text/csv; charset=UTF-8', $adminCsv->headers['Content-Type'] ?? null);
+    $suite->same('private, no-store', $adminCsv->headers['Cache-Control'] ?? null);
+    $suite->true(str_contains($adminCsv->body, "'=1+1"));
+    $suite->true(str_contains($adminCsv->body, 'delivery'));
+    $suite->true(str_contains($adminCsv->body, 'campaign_recipients'));
+    $suite->true(str_contains($adminCsv->body, 'usage'));
+    $suite->true(str_contains($adminCsv->body, 'media_added'));
+    $suite->true(str_contains($adminCsv->body, 'tenant_usage'));
+    $_SESSION = [];
+});
+
+$suite->run('Phase 8 retention preview, transactional purge, and SQLite secure-delete policy are bounded', function () use ($suite): void {
+    $pdo = phase4Database();
+    $now = new DateTimeImmutable('2026-12-16T12:00:00Z');
+    $nowText = $now->format('Y-m-d\TH:i:s\Z');
+    $cutoff = $now->modify('-90 days')->format('Y-m-d\TH:i:s\Z');
+    $old = $now->modify('-91 days')->format('Y-m-d\TH:i:s\Z');
+    $future = $now->modify('+1 second')->format('Y-m-d\TH:i:s\Z');
+    $event = $pdo->prepare(
+        'INSERT INTO webhook_events (model, dedupe_key, payload_ciphertext, status, received_at, owner_user_id)
+         VALUES (\'message\', :dedupe, :payload, :status, :received, 1)'
+    );
+    $event->execute([':dedupe' => 'phase8-old-processed', ':payload' => "\x01\x02", ':status' => 'processed', ':received' => $old]);
+    $event->execute([':dedupe' => 'phase8-old-failed', ':payload' => "\x03\x04", ':status' => 'failed', ':received' => $old]);
+    $event->execute([':dedupe' => 'phase8-at-cutoff', ':payload' => "\x05\x06", ':status' => 'ignored', ':received' => $cutoff]);
+    $event->execute([':dedupe' => 'phase8-old-queued', ':payload' => "\x07\x08", ':status' => 'queued', ':received' => $old]);
+
+    $consent = $pdo->prepare(
+        'INSERT INTO consent_log (owner_user_id, sms_number, remote_number, consent_status, source, consent_text, occurred_at, retained_until)
+         VALUES (1, \'15557654321\', :remote, \'opted_in\', \'test fixture\', \'test-only consent text\', :occurred, :retained)'
+    );
+    $consent->execute([':remote' => '15551230001', ':occurred' => $old, ':retained' => $nowText]);
+    $consent->execute([':remote' => '15551230002', ':occurred' => $old, ':retained' => $future]);
+    $attempt = $pdo->prepare('INSERT INTO login_attempts (attempt_key, window_started_at, failures, locked_until, updated_at) VALUES (:key, :window, 1, 0, :updated)');
+    $attempt->execute([':key' => 'phase8-old-login', ':window' => $now->getTimestamp() - 90 * 86400 - 1, ':updated' => $now->getTimestamp() - 90 * 86400 - 1]);
+    $attempt->execute([':key' => 'phase8-current-login', ':window' => $now->getTimestamp(), ':updated' => $now->getTimestamp()]);
+    $limit = $pdo->prepare('INSERT INTO api_rate_limits (bucket, next_slot_us, updated_at) VALUES (:bucket, 0, :updated)');
+    $limit->execute([':bucket' => 'phase8-old-rate-limit', ':updated' => $old]);
+    $limit->execute([':bucket' => 'phase8-current-rate-limit', ':updated' => $nowText]);
+
+    $maintenance = new MaintenanceService($pdo);
+    $preview = $maintenance->preview($now);
+    $suite->same(2, $preview['webhook_payloads']);
+    $suite->same(1, $preview['expired_consent_records']);
+    $suite->same(1, $preview['old_login_attempts']);
+    $suite->same(1, $preview['old_rate_limit_rows']);
+    $pdo->exec("CREATE TRIGGER phase8_abort_consent_delete BEFORE DELETE ON consent_log BEGIN SELECT RAISE(ABORT, 'test-only rollback'); END");
+    $suite->throws(static fn () => $maintenance->apply($now));
+    $suite->same(2, (int) $pdo->query("SELECT length(payload_ciphertext) FROM webhook_events WHERE dedupe_key = 'phase8-old-processed'")->fetchColumn());
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM consent_log')->fetchColumn());
+    $pdo->exec('DROP TRIGGER phase8_abort_consent_delete');
+
+    $applied = $maintenance->apply($now);
+    $suite->same(2, $applied['webhook_payloads']);
+    $suite->same(1, $applied['expired_consent_records']);
+    $suite->same(1, $applied['old_login_attempts']);
+    $suite->same(1, $applied['old_rate_limit_rows']);
+    $purged = $pdo->query("SELECT payload_ciphertext, payload_purged_at FROM webhook_events WHERE dedupe_key = 'phase8-old-processed'")->fetch(PDO::FETCH_ASSOC);
+    $suite->same(0, strlen((string) $purged['payload_ciphertext']));
+    $suite->same($nowText, $purged['payload_purged_at']);
+    $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM webhook_events WHERE dedupe_key = 'phase8-old-processed'")->fetchColumn());
+    $suite->same(2, (int) $pdo->query("SELECT length(payload_ciphertext) FROM webhook_events WHERE dedupe_key = 'phase8-at-cutoff'")->fetchColumn());
+    $suite->same(2, (int) $pdo->query("SELECT length(payload_ciphertext) FROM webhook_events WHERE dedupe_key = 'phase8-old-queued'")->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM consent_log')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM login_attempts')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM api_rate_limits')->fetchColumn());
+    $suite->same(['webhook_payloads' => 0, 'expired_consent_records' => 0, 'old_login_attempts' => 0, 'old_rate_limit_rows' => 0], $maintenance->preview($now));
+
+    $databasePath = Paths::path('data', 'phase8-secure-delete-' . bin2hex(random_bytes(6)) . '.sqlite');
+    try {
+        $filePdo = Connection::open($databasePath);
+        $suite->same(1, (int) $filePdo->query('PRAGMA secure_delete')->fetchColumn());
+        $suite->same(1, (int) $filePdo->query('PRAGMA foreign_keys')->fetchColumn());
+        $filePdo = null;
+    } finally {
+        @unlink($databasePath);
+        @unlink($databasePath . '-wal');
+        @unlink($databasePath . '-shm');
+    }
+});
+
+$suite->run('Phase 8 encrypted backups snapshot and verify data, reject tampering, and require a separate 32-byte key', function () use ($suite): void {
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-phase8-backup-' . bin2hex(random_bytes(8));
+    if (!mkdir($root, 0700, true)) {
+        throw new RuntimeException('A private test directory could not be created.');
+    }
+    $removeTree = static function (string $path) use (&$removeTree): void {
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    $removeTree($path . DIRECTORY_SEPARATOR . $entry);
+                }
+            }
+            @rmdir($path);
+            return;
+        }
+        @unlink($path);
+    };
+    try {
+        $databasePath = $root . DIRECTORY_SEPARATOR . 'app.sqlite';
+        $settingsPath = $root . DIRECTORY_SEPARATOR . 'settings.enc';
+        $masterKeyPath = $root . DIRECTORY_SEPARATOR . 'master.key';
+        $backupDirectory = $root . DIRECTORY_SEPARATOR . 'backups';
+        $pdo = new PDO('sqlite:' . $databasePath, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        $createdAt = gmdate('Y-m-d\TH:i:s\Z');
+        $user = $pdo->prepare("INSERT INTO users (username, email, password_hash, role, status, timezone, created_at, updated_at)
+            VALUES ('backup-test-owner', 'backup-test-owner@example.invalid', 'hash', 'user', 'active', 'UTC', :created, :updated)");
+        $user->execute([':created' => $createdAt, ':updated' => $createdAt]);
+        $appKey = random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
+        file_put_contents($masterKeyPath, $appKey, LOCK_EX);
+        $settingsJson = json_encode(SettingsRepository::defaults(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        file_put_contents($settingsPath, (new Crypto($appKey))->encrypt($settingsJson), LOCK_EX);
+        $backupKey = random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES);
+        $backups = new EncryptedBackupService($pdo, $databasePath, $settingsPath, $masterKeyPath, $backupDirectory);
+        $suite->throws(static fn () => $backups->create('short-key'));
+        $created = $backups->create($backupKey);
+        $suite->same(true, is_file($created['path']));
+        $suite->true(str_ends_with($created['filename'], '.sbak'));
+        $suite->true(!str_contains((string) file_get_contents($created['path']), 'SQLite format 3'));
+        $verified = $backups->verify($created['path'], $backupKey);
+        $suite->same('smsapp-backup-v1', $verified['format']);
+        $suite->same('ok', $verified['database_integrity']);
+        $suite->same(0, $verified['foreign_key_errors']);
+        $suite->same(10, $verified['migrations']);
+        $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
+        $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
+        $suite->same($restoredDirectory, $restored['path']);
+        $suite->same(10, $restored['migrations']);
+        $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
+        $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
+        $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key'));
+        $restoredPdo = new PDO('sqlite:' . $restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $suite->same('backup-test-owner', $restoredPdo->query('SELECT username FROM users LIMIT 1')->fetchColumn());
+        $restoredCrypto = Crypto::load($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key');
+        $suite->same($settingsJson, $restoredCrypto->decrypt((string) file_get_contents($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc')));
+        $suite->throws(static fn () => $backups->restoreTo($created['path'], $backupKey, $restoredDirectory));
+        $suite->throws(static fn () => $backups->verify($created['path'], random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+
+        $encrypted = file_get_contents($created['path']);
+        if (!is_string($encrypted)) {
+            throw new RuntimeException('The test backup could not be read.');
+        }
+        $cipherOffset = strlen("SMSAPP-BACKUP-V1\n") + 4 + SODIUM_CRYPTO_SECRETBOX_NONCEBYTES;
+        $encrypted[$cipherOffset] = chr(ord($encrypted[$cipherOffset]) ^ 1);
+        $corruptPath = $backupDirectory . DIRECTORY_SEPARATOR . 'corrupted-test.sbak';
+        file_put_contents($corruptPath, $encrypted, LOCK_EX);
+        $suite->throws(static fn () => $backups->verify($corruptPath, $backupKey));
+        $suite->same([], array_values(array_filter(scandir($backupDirectory) ?: [], static fn (string $name): bool => str_starts_with($name, '.verify-'))));
+    } finally {
+        $restoredPdo = null;
+        $backups = null;
+        $pdo = null;
+        $removeTree($root);
+    }
+});
+
+$suite->run('Phase 8 security headers are centralized, restrictive, and HTTPS-aware', function () use ($suite): void {
+    $http = SecurityHeaders::values(false);
+    $https = SecurityHeaders::values(true);
+    $suite->same('nosniff', $http['X-Content-Type-Options'] ?? null);
+    $suite->same('DENY', $http['X-Frame-Options'] ?? null);
+    $suite->same('strict-origin-when-cross-origin', $http['Referrer-Policy'] ?? null);
+    $suite->same('no-store, private', $http['Cache-Control'] ?? null);
+    $suite->same(null, $http['Strict-Transport-Security'] ?? null);
+    $suite->same('max-age=31536000', $https['Strict-Transport-Security'] ?? null);
+    $suite->same('same-origin', $https['Cross-Origin-Opener-Policy'] ?? null);
+    $suite->same('same-origin', $https['Cross-Origin-Resource-Policy'] ?? null);
+    $suite->same('none', $https['X-Permitted-Cross-Domain-Policies'] ?? null);
+    $suite->true(!str_contains($http['Content-Security-Policy'] ?? '', "'unsafe-inline'"));
+    $apacheRules = file_get_contents(dirname(__DIR__) . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . '.htaccess');
+    $suite->true(is_string($apacheRules) && str_contains($apacheRules, 'Cross-Origin-Opener-Policy'));
+    $suite->true(is_string($apacheRules) && str_contains($apacheRules, 'Strict-Transport-Security'));
 });
 
 $suite->finish();
