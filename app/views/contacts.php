@@ -1,33 +1,64 @@
 <?php
+$contacts = is_array($contacts ?? null) ? $contacts : [];
+$groups = is_array($groups ?? null) ? $groups : [];
+$duplicates = is_array($duplicates ?? null) ? $duplicates : [];
+$shareUsers = is_array($shareUsers ?? null) ? $shareUsers : [];
+$identity = is_array($identity ?? null) ? $identity : null;
+$search = is_string($search ?? null) ? $search : '';
 $contactCount = count($contacts);
-$hasProviderLink = is_array($identity) && ($identity['ns_domain'] ?? '') !== '';
+$hasProviderLink = $identity !== null && ($identity['ns_domain'] ?? '') !== '';
 $exportParameters = $search !== '' ? ['q' => $search] : [];
 $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '?' . http_build_query($exportParameters, '', '&', PHP_QUERY_RFC3986)));
+$appOnlyCount = count(array_filter($contacts, static fn (array $contact): bool => (string) ($contact['scope'] ?? '') === 'app_shared'));
+$providerContactCount = count(array_filter($contacts, static fn (array $contact): bool => in_array((string) ($contact['scope'] ?? ''), ['personal', 'shared'], true)));
+$sharedWithMeCount = count(array_filter($contacts, static fn (array $contact): bool => (string) ($contact['scope'] ?? '') !== 'shared' && empty($contact['is_owner'])));
 ?>
-<section class="page-heading contacts-heading">
-    <div>
-        <div class="eyebrow">Phase 6 · Address book</div>
-        <h1>Contacts</h1>
-        <p class="muted">Manage personal and domain contacts, private app-only contacts, tenant-scoped groups, and read/edit access.</p>
+<div class="contacts-page">
+<section class="contacts-hero" aria-labelledby="contacts-page-title">
+    <div class="contacts-hero-copy">
+        <div class="eyebrow"><span class="contacts-hero-indicator" aria-hidden="true"></span>People directory · Contacts</div>
+        <h1 id="contacts-page-title">Keep your people in reach.</h1>
+        <p class="muted">Manage personal and domain contacts, private app-only records, and tenant-scoped groups from one address book.</p>
         <?php if ($hasProviderLink): ?>
-            <p class="field-help">Linked NetSapiens identity: <strong><?= e($identity['ns_user']) ?></strong> · <?= e($identity['ns_domain']) ?></p>
+            <p class="contacts-identity-note"><span class="contacts-connection-dot" aria-hidden="true"></span><strong><?= e((string) ($identity['ns_user'] ?? '')) ?></strong><span>Linked NetSapiens identity</span><span aria-hidden="true">·</span><span><?= e((string) ($identity['ns_domain'] ?? '')) ?></span></p>
         <?php else: ?>
-            <p class="field-help">This account is not linked to NetSapiens. App-only contacts, groups, CSV import/export, and private app sharing remain available.</p>
+            <p class="contacts-identity-note"><span class="contacts-connection-dot contacts-connection-dot-local" aria-hidden="true"></span><strong>App-only workspace</strong><span>Manage app-only contacts, groups, and CSV tools here. App sharing requires a linked NetSapiens domain.</span></p>
         <?php endif; ?>
+        <div class="contacts-hero-actions">
+            <?php if ($hasProviderLink): ?>
+                <form action="<?= e(app_url('/app/contacts/sync')) ?>" method="post" class="inline-form">
+                    <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                    <button class="button button-primary" type="submit">Sync NetSapiens</button>
+                </form>
+            <?php endif; ?>
+            <a class="button button-secondary" href="<?= e($exportUrl) ?>">Export CSV</a>
+            <a class="button button-quiet" href="#contact-create">Add a contact</a>
+        </div>
     </div>
-    <div class="contacts-heading-actions">
-        <?php if ($hasProviderLink): ?>
-            <form action="<?= e(app_url('/app/contacts/sync')) ?>" method="post" class="inline-form">
-                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
-                <button class="button button-primary" type="submit">Sync NetSapiens</button>
-            </form>
-        <?php endif; ?>
-        <a class="button button-secondary" href="<?= e($exportUrl) ?>">Export CSV</a>
-    </div>
+    <dl class="contacts-summary" aria-label="Contact counts in the current results">
+        <div><dt>Shown</dt><dd><?= $contactCount ?><span>Current search results</span></dd></div>
+        <div><dt>App-only</dt><dd><?= $appOnlyCount ?><span>App-only records</span></dd></div>
+        <div><dt>NetSapiens</dt><dd><?= $providerContactCount ?><span>Personal or domain</span></dd></div>
+        <div><dt>Shared with me</dt><dd><?= $sharedWithMeCount ?><span>App-level access</span></dd></div>
+    </dl>
 </section>
 
+<nav class="contacts-section-nav" aria-label="Contacts workspace sections">
+    <a href="#contacts-directory">Directory</a>
+    <a href="#contact-create">Add contact</a>
+    <a href="#contact-import">CSV tools</a>
+    <a href="#contact-groups">My groups</a>
+    <?php if ($duplicates !== []): ?><a href="#contact-duplicates">Possible duplicates</a><?php endif; ?>
+</nav>
+
+<aside class="contacts-safety-strip" aria-label="Contact privacy and provider notes">
+    <span class="contacts-safety-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg></span>
+    <div><strong>Private by default</strong><p>App notes, groups, and access grants stay local. NetSapiens provider tags are read-only and domain-sharing follows provider permissions.</p></div>
+    <a href="#contact-import">Open CSV tools <span aria-hidden="true">→</span></a>
+</aside>
+
 <div class="contacts-grid">
-    <section class="panel contacts-main" aria-labelledby="contacts-list-heading">
+    <section class="panel contacts-main" id="contacts-directory" aria-labelledby="contacts-list-heading">
         <div class="panel-heading contacts-list-heading">
             <div>
                 <div class="eyebrow">Address book</div>
@@ -59,8 +90,8 @@ $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '
         <?php endif; ?>
     </section>
 
-    <aside class="contacts-sidebar">
-        <section class="panel" aria-labelledby="contact-create-heading">
+    <aside class="contacts-sidebar" aria-label="Contact tools">
+        <section class="panel contacts-tool-card contacts-add-card" id="contact-create" aria-labelledby="contact-create-heading">
             <div class="eyebrow">New record</div>
             <h2 id="contact-create-heading">Add a contact</h2>
             <form action="<?= e(app_url('/app/contacts')) ?>" method="post" class="contact-form">
@@ -94,7 +125,7 @@ $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '
             </form>
         </section>
 
-        <section class="panel" aria-labelledby="contact-import-heading">
+        <section class="panel contacts-tool-card" id="contact-import" aria-labelledby="contact-import-heading">
             <div class="eyebrow">CSV tools</div>
             <h2 id="contact-import-heading">Import contacts</h2>
             <form action="<?= e(app_url('/app/contacts/import')) ?>" method="post" enctype="multipart/form-data" class="contact-form">
@@ -118,7 +149,7 @@ $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '
             </form>
         </section>
 
-        <section class="panel" aria-labelledby="contact-groups-heading">
+        <section class="panel contacts-tool-card" id="contact-groups" aria-labelledby="contact-groups-heading">
             <div class="eyebrow">Private organization</div>
             <h2 id="contact-groups-heading">My groups</h2>
             <?php if ($groups === []): ?>
@@ -146,7 +177,7 @@ $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '
 </div>
 
 <?php if ($duplicates !== []): ?>
-<section class="panel contact-duplicates" aria-labelledby="contact-duplicates-heading">
+<section class="panel contact-duplicates" id="contact-duplicates" aria-labelledby="contact-duplicates-heading">
     <div class="eyebrow">Review before combining</div>
     <h2 id="contact-duplicates-heading">Possible duplicates</h2>
     <p class="field-help">Matches share an email or phone number. Merge keeps the first contact, fills its blank fields from the second, moves private group/share links, and removes the duplicate. NetSapiens tags are not writable in the documented v44.4 contact payload, so provider-tag conflicts are rejected.</p>
@@ -169,3 +200,4 @@ $exportUrl = app_url('/app/contacts/export' . ($exportParameters === [] ? '' : '
 <?php endif; ?>
 
 <p class="security-note">Personal and app-only contacts belong to their owner. App-level read/edit sharing is limited to active users linked to the same NetSapiens domain. Domain-shared contacts follow provider permissions. NetSapiens writes may be accepted asynchronously; a later synchronization refreshes the provider snapshot.</p>
+</div>
