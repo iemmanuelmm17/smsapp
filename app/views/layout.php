@@ -64,6 +64,15 @@ if ($current !== null && ($current['role'] ?? '') === 'super_admin') {
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/outbound.css')) ?>">
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/shell.css')) ?>">
     <link rel="stylesheet" href="<?= e(app_url('/assets/css/contacts.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/dashboard.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/reports.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/messages.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/notifications.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/admin-operations.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/user-admin.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/admin-config.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/installer.css')) ?>">
+    <link rel="stylesheet" href="<?= e(app_url('/assets/css/error.css')) ?>">
     <script src="<?= e(app_url('/assets/js/app.js')) ?>" defer></script>
 </head>
 <body class="<?= $current !== null ? 'workspace-body' : 'auth-body' ?>">

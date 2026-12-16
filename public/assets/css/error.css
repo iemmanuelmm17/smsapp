@@ -1,0 +1,207 @@
+/* Public request-error state with a clear reference and safe recovery path. */
+.error-card.auth-card-narrow {
+    width: min(100%, 560px);
+    padding: clamp(25px, 4vw, 38px);
+    overflow: hidden;
+    border-radius: 22px;
+    box-shadow: var(--shadow);
+}
+
+.error-visual {
+    position: relative;
+    width: 108px;
+    height: 92px;
+    margin: 0 auto 21px;
+    display: grid;
+    place-items: center;
+    isolation: isolate;
+}
+
+.error-visual-ring {
+    position: absolute;
+    inset: 3px 8px;
+    z-index: -1;
+    border: 1px solid color-mix(in srgb, var(--danger) 19%, var(--line));
+    border-radius: 50%;
+    transform: rotate(-18deg);
+}
+
+.error-visual-ring-inner {
+    inset: 13px 20px;
+    border-color: color-mix(in srgb, var(--warning) 27%, var(--line));
+    transform: rotate(20deg);
+}
+
+.error-visual-icon {
+    width: 55px;
+    height: 55px;
+    display: inline-grid;
+    place-items: center;
+    border: 1px solid color-mix(in srgb, var(--danger) 25%, var(--line));
+    border-radius: 18px;
+    color: var(--danger);
+    background: var(--danger-bg);
+    box-shadow: var(--shadow-sm);
+}
+
+.error-visual-icon svg {
+    width: 28px;
+    height: 28px;
+}
+
+.error-visual-orbit {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--warning);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--warning) 11%, transparent);
+}
+
+.error-visual-orbit-one {
+    top: 11px;
+    left: 15px;
+}
+
+.error-visual-orbit-two {
+    right: 13px;
+    bottom: 10px;
+    width: 5px;
+    height: 5px;
+}
+
+.error-code-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+.error-code-row .eyebrow {
+    margin: 0;
+    color: var(--danger);
+}
+
+.error-code-pill {
+    min-height: 25px;
+    padding: 4px 8px;
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid color-mix(in srgb, var(--danger) 20%, var(--line));
+    border-radius: 999px;
+    color: var(--danger);
+    background: var(--danger-bg);
+    font-family: var(--font-mono);
+    font-size: .67rem;
+    font-weight: 760;
+    white-space: nowrap;
+}
+
+.error-card h1 {
+    margin: 9px 0 0;
+    color: var(--text);
+    font-size: clamp(1.8rem, 4vw, 2.25rem);
+    line-height: 1.08;
+    letter-spacing: -.045em;
+}
+
+.error-card .error-message {
+    margin: 11px 0 20px;
+    color: var(--muted);
+    font-size: .94rem;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+
+.error-reference {
+    margin: 0;
+    padding: 12px 13px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--surface-alt);
+}
+
+.error-reference dt {
+    color: var(--muted);
+    font-size: .68rem;
+    font-weight: 800;
+    letter-spacing: .07em;
+    text-transform: uppercase;
+}
+
+.error-reference dd {
+    margin: 0;
+    min-width: 0;
+}
+
+.error-reference code {
+    display: inline-block;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+    color: var(--primary-strong);
+    font-size: .78rem;
+    font-weight: 780;
+    letter-spacing: .04em;
+}
+
+.error-card .error-reference-help {
+    margin: 8px 0 0;
+    color: var(--muted);
+    font-size: .73rem;
+    line-height: 1.4;
+}
+
+.error-return-link {
+    width: 100%;
+    min-height: 47px;
+    margin-top: 21px;
+}
+
+.error-return-link svg {
+    width: 18px;
+    height: 18px;
+    transition: transform .15s ease;
+}
+
+.error-return-link:hover svg {
+    transform: translateX(-2px);
+}
+
+.error-card .error-footer-note {
+    margin: 13px 0 0;
+    color: var(--muted-soft);
+    font-size: .67rem;
+    line-height: 1.4;
+    text-align: center;
+}
+
+@media (max-width: 640px) {
+    .error-card.auth-card-narrow {
+        padding: 24px 19px;
+        border-radius: 18px;
+    }
+
+    .error-visual {
+        width: 94px;
+        height: 82px;
+        margin-bottom: 17px;
+    }
+
+    .error-code-row {
+        align-items: flex-start;
+    }
+
+    .error-card h1 {
+        font-size: 1.8rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .error-return-link svg {
+        transition: none;
+    }
+}
