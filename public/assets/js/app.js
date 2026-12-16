@@ -65,7 +65,7 @@
             if (event.altKey || event.ctrlKey || event.metaKey) return;
             const target = event.target instanceof Element ? event.target : null;
             if (!target) return;
-            if (target.closest('input, textarea, select, [contenteditable="true"], button')) return;
+            if (target.closest('input, textarea, select, [contenteditable="true"], button, summary')) return;
             if (event.key === '/') {
                 const search = document.getElementById('inbox-search');
                 if (search instanceof HTMLInputElement) {
@@ -81,7 +81,8 @@
             const direction = ['j', 'ArrowDown'].includes(event.key) ? 1
                 : ['k', 'ArrowUp'].includes(event.key) ? -1 : 0;
             if (direction === 0) return;
-            const links = Array.from(inbox.querySelectorAll('[data-inbox-thread]'));
+            const links = Array.from(inbox.querySelectorAll('[data-inbox-thread]'))
+                .filter((link) => link.getClientRects().length > 0);
             if (links.length === 0) return;
             const current = links.indexOf(document.activeElement);
             const next = current < 0
