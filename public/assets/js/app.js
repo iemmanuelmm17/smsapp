@@ -3,6 +3,19 @@
 
     const root = document.documentElement;
     const themeKey = 'smsapp-theme';
+    const themeButtons = document.querySelectorAll('[data-theme-toggle]');
+    const systemTheme = () => window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    const currentTheme = () => root.dataset.theme === 'dark' || root.dataset.theme === 'light'
+        ? root.dataset.theme
+        : systemTheme();
+    const updateThemeControls = () => {
+        const nextTheme = currentTheme() === 'dark' ? 'light' : 'dark';
+        themeButtons.forEach((button) => {
+            button.setAttribute('aria-label', `Switch to ${nextTheme} theme`);
+            button.setAttribute('title', `Switch to ${nextTheme} theme`);
+            button.setAttribute('aria-pressed', String(currentTheme() === 'dark'));
+        });
+    };
     try {
         const savedTheme = window.localStorage.getItem(themeKey);
         if (savedTheme === 'light' || savedTheme === 'dark') {
@@ -11,16 +24,18 @@
     } catch (_) {
         // Theme preference is optional; the operating-system preference remains in effect.
     }
+    updateThemeControls();
 
-    document.querySelectorAll('[data-theme-toggle]').forEach((button) => {
+    themeButtons.forEach((button) => {
         button.addEventListener('click', () => {
-            const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
+            const next = currentTheme() === 'dark' ? 'light' : 'dark';
             root.dataset.theme = next;
             try {
                 window.localStorage.setItem(themeKey, next);
             } catch (_) {
                 // The UI still updates for this page when storage is unavailable.
             }
+            updateThemeControls();
         });
     });
 
@@ -173,7 +188,7 @@
                     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
                     const context = canvas.getContext('2d', { alpha: false });
                     if (!context) throw new Error('canvas_unavailable');
-                    context.fillStyle = '#ffffff';
+                    context.fillStyle = getComputedStyle(root).getPropertyValue('--media-canvas').trim();
                     context.fillRect(0, 0, canvas.width, canvas.height);
                     context.drawImage(image, 0, 0, canvas.width, canvas.height);
                     for (const quality of [0.82, 0.74, 0.66, 0.58]) {

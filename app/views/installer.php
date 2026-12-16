@@ -1,6 +1,6 @@
 <section class="auth-card">
     <div class="eyebrow">First-run setup</div>
-    <h1>Secure your SMSApp installation</h1>
+    <h1>Set up your Dynalink workspace</h1>
     <p class="muted">Create the first Super Admin account. This one-time setup creates the encrypted settings store, private SQLite database, and protected system folders.</p>
 
     <?php if (!empty($installerErrors)): ?>
