@@ -100,7 +100,7 @@ final class OutboundController
             $this->audit($request, $user, 'outbound.queued', 'scheduled_message', (int) $result['id'], (string) $result['message_type']);
             $when = $result['scheduled_at'] <= gmdate('Y-m-d\TH:i:s\Z') ? 'now' : $result['local_time'] . ' ' . $result['timezone'];
             Flash::put('success', sprintf(
-                '%s queued for %d recipient(s), at %s. Quiet hours and recipient consent are checked again by the worker.',
+                '%s queued for %d recipient(s), at %s. Sender assignment, opt-out status, and quiet hours are checked again by the worker.',
                 strtoupper((string) $result['message_type']),
                 (int) $result['recipient_count'],
                 $when
@@ -149,7 +149,7 @@ final class OutboundController
             );
             $this->audit($request, $user, 'campaign.created', 'campaign', (int) $result['id'], (string) $result['message_type']);
             Flash::put('success', sprintf(
-                'Campaign queued for %d consented recipient(s), starting %s %s. Per-recipient opt-out and consent checks run again before each send.',
+                'Campaign queued for %d recipient(s), starting %s %s. Sender assignment and each recipient’s opt-out status are rechecked before sending.',
                 (int) $result['recipient_count'],
                 $result['local_time'],
                 $result['timezone']
@@ -236,7 +236,7 @@ final class OutboundController
                 'windows' => $windows,
             ]);
             $this->audit($request, $user, 'auto_reply.saved', 'auto_reply', $ruleId, 'rule');
-            Flash::put('success', 'Automatic reply rule saved. Matching inbound messages will be queued for the bounded worker; opt-out and consent are checked again before sending.');
+            Flash::put('success', 'Automatic reply rule saved. Matching inbound messages will be queued for the bounded worker; opted-out recipients remain blocked.');
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }

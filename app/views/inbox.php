@@ -26,33 +26,93 @@ $renderAction = static function (string $action, string $label, string $sessionI
     require __DIR__ . '/partials/inbox-action.php';
 };
 $selectedSessionId = is_array($selectedSession) ? (string) $selectedSession['session_id'] : '';
-$selectedName = is_array($selectedSession)
-    ? (string) ($selectedSession['session_name'] ?: ($selectedSession['remote'] ?: $selectedSession['smsani']))
-    : '';
-$selectedInitialMatches = [];
-$selectedInitial = $selectedName !== '' && preg_match('/^./u', $selectedName, $selectedInitialMatches) === 1
-    ? strtoupper($selectedInitialMatches[0])
-    : '#';
 $threadReplyUrl = $selectedSessionId !== ''
     ? app_url('/app/outbound?' . http_build_query(['session' => $selectedSessionId], '', '&', PHP_QUERY_RFC3986))
     : app_url('/app/outbound');
 $backToListUrl = $inboxUrl();
+$inboxTimezone = new DateTimeZone('UTC');
+try {
+    $inboxTimezone = new DateTimeZone((string) ($currentUser['timezone'] ?? 'UTC'));
+} catch (Throwable) {
+    // An invalid profile timezone falls back to UTC for display only.
+}
+$inboxNow = new DateTimeImmutable('now', $inboxTimezone);
+$formatInboxTime = static function (mixed $value) use ($inboxTimezone, $inboxNow): array {
+    if (!is_string($value) || trim($value) === '') {
+        return ['label' => 'Time unavailable', 'exact' => 'Time unavailable'];
+    }
+    try {
+        $localTime = (new DateTimeImmutable($value, new DateTimeZone('UTC')))->setTimezone($inboxTimezone);
+    } catch (Throwable) {
+        return ['label' => 'Time unavailable', 'exact' => 'Time unavailable'];
+    }
+    $localDate = $localTime->format('Y-m-d');
+    $today = $inboxNow->format('Y-m-d');
+    $yesterday = $inboxNow->modify('-1 day')->format('Y-m-d');
+    $label = $localDate === $today ? $localTime->format('g:i A')
+        : ($localDate === $yesterday ? 'Yesterday' : $localTime->format('M j, Y'));
+    return ['label' => $label, 'exact' => $localTime->format('M j, Y g:i:s A T')];
+};
+$formatPhone = static function (string $value): string {
+    if (preg_match('/\p{L}/u', $value) === 1) {
+        return $value;
+    }
+    $digits = preg_replace('/\D+/', '', $value) ?? '';
+    if (strlen($digits) === 10) {
+        return substr($digits, 0, 3) . ' ' . substr($digits, 3, 3) . ' ' . substr($digits, 6);
+    }
+    if (strlen($digits) === 11 && str_starts_with($digits, '1') && str_starts_with(trim($value), '+')) {
+        return '+1 (' . substr($digits, 1, 3) . ') ' . substr($digits, 4, 3) . '-' . substr($digits, 7);
+    }
+    return $value;
+};
+$formatPhoneList = static function (string $value) use ($formatPhone): string {
+    $parts = preg_split('/\s*([,;|])\s*/', trim($value), -1, PREG_SPLIT_DELIM_CAPTURE) ?: [$value];
+    foreach ($parts as $index => $part) {
+        if (in_array($part, [',', ';'], true)) {
+            $parts[$index] = $part . ' ';
+        } elseif ($part === '|') {
+            $parts[$index] = ' | ';
+        } elseif ($part !== '') {
+            $parts[$index] = $formatPhone($part);
+        }
+    }
+    return trim(implode('', $parts));
+};
+$avatarLabelFor = static function (string $name): string {
+    $letterText = preg_replace('/[^\p{L}]+/u', ' ', trim($name)) ?? '';
+    $words = preg_split('/\s+/u', trim($letterText), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $letters = [];
+    foreach (array_slice($words, 0, 2) as $word) {
+        if (preg_match('/^\p{L}/u', $word, $match) === 1) {
+            $letters[] = strtoupper($match[0]);
+        }
+    }
+    if ($letters !== []) {
+        return implode('', $letters);
+    }
+    $digits = preg_replace('/\D+/', '', $name) ?? '';
+    return strlen($digits) >= 2 ? substr($digits, -2) : ($digits !== '' ? $digits : '•');
+};
+$avatarToneFor = static fn (string $identity): int => hexdec(substr(hash('sha256', $identity), 0, 2)) % 6;
+$mediaLabelFor = static fn (string $mime): string => str_starts_with(strtolower(trim($mime)), 'image/') ? 'Photo' : 'Attachment';
+$formatMediaSize = static function (int $bytes): string {
+    if ($bytes < 1024) {
+        return $bytes . ' B';
+    }
+    if ($bytes < 1024 * 1024) {
+        return number_format($bytes / 1024, 1) . ' KB';
+    }
+    return number_format($bytes / (1024 * 1024), 1) . ' MB';
+};
+$selectedName = is_array($selectedSession)
+    ? $formatPhoneList((string) ($selectedSession['session_name'] ?: ($selectedSession['remote'] ?: $selectedSession['smsani'])))
+    : '';
+$selectedInitial = $avatarLabelFor($selectedName);
+$selectedAvatarTone = $avatarToneFor($selectedSessionId);
+$hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
 ?>
-<section class="page-heading inbox-page-heading">
-    <div>
-        <div class="eyebrow">Conversations</div>
-        <h1>Inbox</h1>
-        <p class="muted">Find a conversation, review its cached history, and keep your workspace organized.</p>
-    </div>
-    <div class="inbox-heading-actions">
-        <span class="inbox-heading-count"><strong><?= count($sessions) ?></strong> shown</span>
-        <a class="button button-secondary" href="<?= e(app_url('/app/messages')) ?>">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6.1 9a7 7 0 0 1 11.8-2L20 12M4 12l2.1 5a7 7 0 0 0 11.8-2"/></svg>
-            <span>Sync settings</span>
-        </a>
-    </div>
-</section>
-
+<h1 class="sr-only">Inbox</h1>
 <div class="inbox-workspace<?= $selectedSessionId !== '' ? ' has-selected' : '' ?>" data-inbox>
     <aside class="inbox-folders" aria-label="Message folders">
         <div class="inbox-folders-heading">
@@ -83,51 +143,57 @@ $backToListUrl = $inboxUrl();
                 <?php endforeach; ?>
             </ul>
         </nav>
-        <p class="inbox-folder-note">Folders and read state are private to your account. Deleted conversations keep their cached history.</p>
-        <a class="inbox-folder-settings" href="<?= e(app_url('/app/messages')) ?>">Manage synchronization <span aria-hidden="true">→</span></a>
+        <a class="inbox-folder-settings" href="<?= e(app_url('/app/messages')) ?>" title="Manage message synchronization">Sync settings <span aria-hidden="true">→</span></a>
     </aside>
 
     <section class="inbox-list-pane" aria-labelledby="inbox-folder-heading">
         <header class="inbox-list-header">
-            <div>
-                <div class="eyebrow">Current folder</div>
-                <h2 id="inbox-folder-heading"><?= e($currentFolderLabel) ?></h2>
-            </div>
-            <span class="inbox-result-count" title="<?= e((string) $currentFolderCount) ?> total conversations in this folder"><?= e((string) $currentFolderCount) ?></span>
+            <h2 id="inbox-folder-heading" class="sr-only"><?= e($currentFolderLabel) ?> conversations</h2>
+            <span class="inbox-result-count" title="<?= e((string) $currentFolderCount) ?> total conversations in <?= e($currentFolderLabel) ?>" aria-label="<?= e((string) $currentFolderCount) ?> total conversations in <?= e($currentFolderLabel) ?>"><?= e((string) $currentFolderCount) ?></span>
         </header>
 
-        <form action="<?= e(app_url('/app/inbox')) ?>" method="get" class="inbox-filter-form" role="search" aria-label="Filter conversations">
+        <form action="<?= e(app_url('/app/inbox')) ?>" method="get" class="inbox-filter-form" role="search" aria-label="Search and filter conversations" data-inbox-filter-form>
             <input type="hidden" name="folder" value="<?= e($filters['folder']) ?>">
-            <div class="inbox-search-field">
-                <label for="inbox-search">Search conversations</label>
+            <div class="inbox-search-row">
+                <label class="sr-only" for="inbox-search">Search conversations</label>
                 <div class="inbox-search-control">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.3 4.3"/></svg>
-                    <input id="inbox-search" name="q" type="search" maxlength="128" value="<?= e($filters['q']) ?>" placeholder="Number or message text" aria-describedby="inbox-search-help">
-                    <kbd aria-hidden="true">/</kbd>
+                    <svg class="inbox-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.3"/><path d="m16 16 4.3 4.3"/></svg>
+                    <input id="inbox-search" name="q" type="search" maxlength="128" value="<?= e($filters['q']) ?>" placeholder="Search conversations" aria-describedby="inbox-search-help">
+                    <span class="sr-only" id="inbox-search-help">Search cached message text and phone numbers. Up to eight terms; all must match one message.</span>
+                    <kbd aria-hidden="true" title="Press slash to focus search">/</kbd>
+                    <span class="inbox-search-tooltip" title="Search cached message text and phone numbers. Up to eight terms; all must match one message." aria-hidden="true">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+                    </span>
                 </div>
-                <span class="field-help" id="inbox-search-help">Search cached message text and phone numbers. Up to eight terms; all must match one message.</span>
-            </div>
-            <div class="inbox-filter-row">
-                <div class="inbox-filter-field">
-                    <label for="inbox-status-filter">Read state</label>
-                    <select id="inbox-status-filter" name="status">
-                        <option value="all" <?= $filters['status'] === 'all' ? 'selected' : '' ?>>All states</option>
-                        <option value="unread" <?= $filters['status'] === 'unread' ? 'selected' : '' ?>>Unread</option>
-                        <option value="read" <?= $filters['status'] === 'read' ? 'selected' : '' ?>>Read / not unread</option>
-                    </select>
-                </div>
-                <div class="inbox-filter-field">
-                    <label for="inbox-type-filter">Type</label>
-                    <select id="inbox-type-filter" name="type">
-                        <option value="all" <?= $filters['type'] === 'all' ? 'selected' : '' ?>>All types</option>
-                        <option value="sms" <?= $filters['type'] === 'sms' ? 'selected' : '' ?>>SMS</option>
-                        <option value="mms" <?= $filters['type'] === 'mms' ? 'selected' : '' ?>>MMS</option>
-                    </select>
-                </div>
-            </div>
-            <div class="inbox-filter-actions">
-                <button class="button button-primary" type="submit">Apply filters</button>
-                <a class="button button-quiet button-small" href="<?= e(app_url('/app/inbox?' . http_build_query(['folder' => $filters['folder']], '', '&', PHP_QUERY_RFC3986))) ?>">Reset</a>
+                <details class="inbox-filter-details">
+                    <summary title="Filter conversations" aria-label="<?= $hasActiveFilters ? 'Filter conversations; filters applied' : 'Filter conversations' ?>">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M7 12h10m-7 6h4"/></svg>
+                        <span>Filter</span>
+                        <?php if ($hasActiveFilters): ?><span class="inbox-filter-active" aria-hidden="true"></span><span class="sr-only">Filters applied</span><?php endif; ?>
+                    </summary>
+                    <div class="inbox-filter-panel">
+                        <div class="inbox-filter-row">
+                            <div class="inbox-filter-field">
+                                <label for="inbox-status-filter">Read state</label>
+                                <select id="inbox-status-filter" name="status" data-inbox-auto-filter>
+                                    <option value="all" <?= $filters['status'] === 'all' ? 'selected' : '' ?>>All states</option>
+                                    <option value="unread" <?= $filters['status'] === 'unread' ? 'selected' : '' ?>>Unread</option>
+                                    <option value="read" <?= $filters['status'] === 'read' ? 'selected' : '' ?>>Read / not unread</option>
+                                </select>
+                            </div>
+                            <div class="inbox-filter-field">
+                                <label for="inbox-type-filter">Type</label>
+                                <select id="inbox-type-filter" name="type" data-inbox-auto-filter>
+                                    <option value="all" <?= $filters['type'] === 'all' ? 'selected' : '' ?>>All types</option>
+                                    <option value="sms" <?= $filters['type'] === 'sms' ? 'selected' : '' ?>>SMS</option>
+                                    <option value="mms" <?= $filters['type'] === 'mms' ? 'selected' : '' ?>>MMS</option>
+                                </select>
+                            </div>
+                        </div>
+                        <a class="inbox-filter-reset" href="<?= e(app_url('/app/inbox?' . http_build_query(['folder' => $filters['folder']], '', '&', PHP_QUERY_RFC3986))) ?>">Reset filters</a>
+                    </div>
+                </details>
+                <button class="sr-only" type="submit">Search</button>
             </div>
         </form>
 
@@ -168,30 +234,32 @@ $backToListUrl = $inboxUrl();
                         $sessionId = (string) $session['session_id'];
                         $isSelected = $selectedSessionId !== '' && $selectedSessionId === $sessionId;
                         $isUnread = strtolower((string) $session['current_status']) === 'unread';
-                        $displayName = (string) ($session['session_name'] !== '' ? $session['session_name'] : ($session['remote'] !== '' ? $session['remote'] : $session['smsani']));
-                        $initialMatches = [];
-                        $initial = $displayName !== '' && preg_match('/^./u', $displayName, $initialMatches) === 1
-                            ? strtoupper($initialMatches[0])
-                            : '#';
+                        $rawDisplayName = (string) ($session['session_name'] !== '' ? $session['session_name'] : ($session['remote'] !== '' ? $session['remote'] : $session['smsani']));
+                        $displayName = $formatPhoneList($rawDisplayName);
+                        $initial = $avatarLabelFor($rawDisplayName);
+                        $avatarTone = $avatarToneFor($sessionId);
                         $preview = (string) $session['last_mesg'];
-                        if ($preview === '' && $session['last_mesg_media_type'] !== '') {
-                            $preview = 'Media attachment · ' . (string) $session['last_mesg_media_type'];
+                        $listMediaType = (string) ($session['last_mesg_media_type'] ?? '');
+                        $listHasMedia = $listMediaType !== '' || strtolower((string) ($session['last_mesg_type'] ?? '')) === 'mms';
+                        if ($preview === '' && $listHasMedia) {
+                            $preview = $mediaLabelFor($listMediaType);
                         } elseif ($preview === '') {
                             $preview = 'No message preview';
                         }
                         $threadUrl = $inboxUrl(['session' => $sessionId]);
                         $messageType = strtoupper((string) ($session['last_mesg_type'] ?: 'SMS'));
-                        $lastSender = (string) ($session['last_sender'] !== '' ? $session['last_sender'] : $session['smsani']);
+                        $timeInfo = $formatInboxTime($session['last_timestamp'] ?? null);
+                        $timeDateTime = is_string($session['last_timestamp'] ?? null) ? (string) $session['last_timestamp'] : '';
                         ?>
                         <li>
                             <article class="conversation-row<?= $isSelected ? ' is-selected' : '' ?><?= $isUnread ? ' is-unread' : '' ?>">
                                 <label class="conversation-select"><input type="checkbox" name="session_ids[]" value="<?= e($sessionId) ?>" form="bulk-export-form"><span class="sr-only">Select <?= e($displayName !== '' ? $displayName : 'conversation') ?> for export</span></label>
                                 <a class="conversation-link" data-inbox-thread href="<?= e($threadUrl) ?>" aria-describedby="inbox-key-help"<?= $isSelected ? ' aria-current="page"' : '' ?>>
-                                    <span class="conversation-avatar" aria-hidden="true"><?= e($initial) ?></span>
+                                    <span class="conversation-avatar avatar-tone-<?= $avatarTone ?>" aria-hidden="true"><?= e($initial) ?></span>
                                     <span class="conversation-copy">
-                                        <span class="conversation-row-heading"><strong><?= e($displayName !== '' ? $displayName : 'Unknown conversation') ?></strong><span class="conversation-time"><?= e($session['last_timestamp'] ?? 'Time unavailable') ?></span></span>
+                                        <span class="conversation-row-heading"><strong><?= e($displayName !== '' ? $displayName : 'Unknown conversation') ?></strong><time class="conversation-time" datetime="<?= e($timeDateTime) ?>" title="<?= e($timeInfo['exact']) ?>"><?= e($timeInfo['label']) ?></time></span>
                                         <span class="conversation-preview"><?= e($preview) ?></span>
-                                        <span class="conversation-details"><span><?= e($lastSender) ?></span><span class="message-type-tag"><?= e($messageType) ?></span><?php if ($session['last_mesg_media_type'] !== ''): ?><span class="media-type-tag"><?= e($session['last_mesg_media_type']) ?></span><?php endif; ?><?php if ($isUnread): ?><span class="unread-label"><span class="unread-indicator" aria-hidden="true"></span>Unread</span><?php endif; ?></span>
+                                        <span class="conversation-details"><span class="message-type-tag"><?= e($messageType) ?></span><?php if ($listHasMedia): ?><span class="media-type-tag"><?= e($mediaLabelFor($listMediaType)) ?></span><?php endif; ?><?php if ($isUnread): ?><span class="unread-label"><span class="unread-indicator" aria-hidden="true"></span>Unread</span><?php endif; ?></span>
                                     </span>
                                 </a>
                                 <details class="conversation-actions">
@@ -227,51 +295,58 @@ $backToListUrl = $inboxUrl();
     <section class="inbox-thread-pane" aria-labelledby="thread-heading">
         <?php if (is_array($selectedSession)): ?>
             <?php
-            $selectedRemote = (string) ($selectedSession['remote'] !== '' ? $selectedSession['remote'] : $selectedSession['smsani']);
-            $selectedSender = (string) ($selectedSession['smsani'] ?? '');
+            $selectedRemote = $formatPhoneList((string) ($selectedSession['remote'] !== '' ? $selectedSession['remote'] : $selectedSession['smsani']));
+            $selectedSender = $formatPhoneList((string) ($selectedSession['smsani'] ?? ''));
+            $selectedFolderKey = (string) ($selectedSession['current_folder_key'] ?? 'inbox');
             ?>
             <header class="thread-header">
-                <a class="thread-back-button" href="<?= e($backToListUrl) ?>" aria-label="Back to conversations">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/><path d="M9 12h11"/></svg><span>Inbox</span>
-                </a>
-                <div class="thread-contact">
-                    <span class="thread-contact-avatar" aria-hidden="true"><?= e($selectedInitial) ?></span>
-                    <div class="thread-contact-copy">
-                        <div class="eyebrow">Conversation</div>
-                        <h2 id="thread-heading"><?= e($selectedName !== '' ? $selectedName : 'Unknown conversation') ?></h2>
-                        <p><?= e($selectedRemote) ?><?php if ($selectedSender !== ''): ?> <span aria-hidden="true">·</span> From <?= e($selectedSender) ?><?php endif; ?></p>
+                <div class="thread-contact-row">
+                    <a class="thread-back-button" href="<?= e($backToListUrl) ?>" aria-label="Back to conversations">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/><path d="M9 12h11"/></svg><span>Back</span>
+                    </a>
+                    <div class="thread-contact">
+                        <span class="thread-contact-avatar avatar-tone-<?= $selectedAvatarTone ?>" aria-hidden="true"><?= e($selectedInitial) ?></span>
+                        <div class="thread-contact-copy">
+                            <div class="eyebrow">Conversation</div>
+                            <h2 id="thread-heading"><?= e($selectedName !== '' ? $selectedName : 'Unknown conversation') ?></h2>
+                            <p><span><?= e($selectedRemote) ?></span><?php if ($selectedSender !== ''): ?> <span aria-hidden="true">·</span> <span class="thread-route-sender">From <?= e($selectedSender) ?></span><?php endif; ?></p>
+                        </div>
                     </div>
                 </div>
-                <a class="button button-primary thread-reply-button" href="<?= e($replyAvailable ? '#inbox-reply' : $threadReplyUrl) ?>"<?= $replyAvailable ? ' data-focus-reply' : '' ?> aria-label="Reply to this conversation">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10.8 13.2"/><path d="m21 3-6.5 18-3.7-7.8L3 9.5 21 3Z"/></svg><span>Reply</span>
-                </a>
+                <div class="thread-actions" role="group" aria-label="Conversation actions">
+                    <?php if (strtolower((string) $selectedSession['current_status']) === 'unread'): ?>
+                        <?php $renderAction('read', 'Mark read', $selectedSessionId, $selectedSessionId); ?>
+                    <?php else: ?>
+                        <?php $renderAction('unread', 'Mark unread', $selectedSessionId, $selectedSessionId); ?>
+                    <?php endif; ?>
+                    <?php if (in_array($selectedFolderKey, ['deleted', 'spam'], true)): ?>
+                        <?php $renderAction('restore', 'Restore', $selectedSessionId, $selectedSessionId); ?>
+                    <?php else: ?>
+                        <?php $renderAction('spam', 'Spam', $selectedSessionId, $selectedSessionId); ?>
+                        <?php $renderAction('delete', 'Delete', $selectedSessionId, $selectedSessionId); ?>
+                    <?php endif; ?>
+                    <details class="thread-tools">
+                        <summary title="Export conversation" aria-label="Export conversation">
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 17v3h14v-3"/></svg><span>Export</span>
+                        </summary>
+                        <div class="thread-tools-menu">
+                            <span class="thread-tools-label">Download conversation</span>
+                            <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'text'], '', '&', PHP_QUERY_RFC3986))) ?>">Text</a>
+                            <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'csv'], '', '&', PHP_QUERY_RFC3986))) ?>">CSV</a>
+                            <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'pdf'], '', '&', PHP_QUERY_RFC3986))) ?>">PDF</a>
+                        </div>
+                    </details>
+                </div>
             </header>
             <div class="thread-meta-bar">
                 <span class="thread-cache-label"><span class="thread-cache-dot" aria-hidden="true"></span>Cached history · <?= e($selectedSession['ns_domain']) ?></span>
-                <details class="thread-tools">
-                    <summary><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg><span>Actions</span></summary>
-                    <div class="thread-tools-menu">
-                        <span class="thread-tools-label">Export conversation</span>
-                        <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'text'], '', '&', PHP_QUERY_RFC3986))) ?>">Download text</a>
-                        <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'csv'], '', '&', PHP_QUERY_RFC3986))) ?>">Download CSV</a>
-                        <a href="<?= e(app_url('/app/conversations/export?' . http_build_query(['session_id' => $selectedSessionId, 'format' => 'pdf'], '', '&', PHP_QUERY_RFC3986))) ?>">Download PDF</a>
-                        <span class="thread-tools-divider" aria-hidden="true"></span>
-                        <?php if (strtolower((string) $selectedSession['current_status']) === 'unread'): ?>
-                            <?php $renderAction('read', 'Mark read', $selectedSessionId, $selectedSessionId); ?>
-                        <?php else: ?>
-                            <?php $renderAction('unread', 'Mark unread', $selectedSessionId, $selectedSessionId); ?>
-                        <?php endif; ?>
-                        <?php if ($selectedSession['current_folder_key'] === 'deleted' || $selectedSession['current_folder_key'] === 'spam'): ?>
-                            <?php $renderAction('restore', 'Restore to Inbox', $selectedSessionId, $selectedSessionId); ?>
-                        <?php else: ?>
-                            <?php $renderAction('spam', 'Move to Spam', $selectedSessionId, $selectedSessionId); ?>
-                            <?php $renderAction('delete', 'Move to Deleted', $selectedSessionId, $selectedSessionId); ?>
-                        <?php endif; ?>
-                    </div>
-                </details>
             </div>
 
             <ol class="message-list" id="thread-messages" aria-label="Messages in <?= e($selectedName !== '' ? $selectedName : 'conversation') ?>" data-message-list data-message-list-latest="<?= $isLatestMessagePage ? 'true' : 'false' ?>" data-session-id="<?= e($selectedSessionId) ?>">
+                <li class="message-history-guidance" role="note">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+                    <span>Older cached or provider history loads here.</span>
+                </li>
                 <?php if ($hasOlderMessages && is_string($olderMessageCursor)): ?>
                     <li class="message-history-loader message-history-loader-cached">
                         <a class="button button-secondary button-small" rel="prev" data-inbox-load-older href="<?= e($inboxUrl(['session' => $selectedSessionId, 'message_cursor' => $olderMessageCursor])) ?>">Load older cached messages</a>
@@ -293,39 +368,47 @@ $backToListUrl = $inboxUrl();
                 <?php else: ?>
                     <?php foreach ($threadMessages as $message): ?>
                         <?php
-                        $direction = (string) ($message['direction'] ?? 'inbound');
+                        $direction = strtolower((string) ($message['direction'] ?? 'inbound')) === 'outbound' ? 'outbound' : 'inbound';
                         $messageText = (string) ($message['text'] ?? '');
                         $mediaType = (string) ($message['media_type'] ?? '');
                         $mediaSize = max(0, (int) ($message['media_size'] ?? 0));
                         $hasMediaMetadata = strtolower((string) ($message['type'] ?? '')) === 'mms' || $mediaType !== '' || $mediaSize > 0;
+                        $messageMediaLabel = $mediaLabelFor($mediaType);
                         $mediaFiles = is_array($message['media_files'] ?? null) ? $message['media_files'] : [];
                         $messageStatus = strtolower(trim((string) ($message['inbox_status'] ?? $message['status'] ?? 'unknown')));
-                        $messageStatusLabel = match ($messageStatus) {
+                        $messageStatusKey = $direction === 'inbound' ? 'received' : match ($messageStatus) {
+                            'queued' => 'queued',
+                            'sending' => 'sending',
+                            'sent' => 'sent',
+                            'delivered', 'complete', 'completed', 'success', 'successful' => 'delivered',
+                            'read', 'seen' => 'read',
+                            'failed', 'failure', 'undelivered', 'un-delivered', 'rejected', 'delivery-failed', 'delivery_failed' => 'failed',
+                            'cancelled', 'canceled' => 'cancelled',
+                            default => 'unknown',
+                        };
+                        $messageStatusLabel = match ($messageStatusKey) {
                             'queued' => 'Queued',
                             'sending' => 'Sending',
                             'sent' => 'Sent',
-                            'delivered', 'complete', 'completed', 'success' => 'Delivered',
-                            'read', 'seen' => 'Read',
+                            'delivered' => 'Delivered',
+                            'read' => 'Read',
                             'received' => 'Received',
-                            'failed', 'failure', 'undelivered', 'un-delivered', 'rejected', 'delivery-failed', 'delivery_failed' => 'Failed',
-                            'cancelled', 'canceled' => 'Cancelled',
-                            'unknown', '' => $direction === 'inbound' ? 'Received' : 'Awaiting provider status',
-                            default => ucfirst(str_replace(['_', '-'], ' ', $messageStatus)),
+                            'failed' => 'Failed',
+                            'cancelled' => 'Cancelled',
+                            default => 'Status unavailable',
                         };
-                        $messageStatusClass = preg_replace('/[^a-z0-9_-]/', '', $messageStatus) ?: 'unknown';
                         $messageId = max(0, (int) ($message['id'] ?? 0));
-                        $fromNumber = (string) ($message['from_num'] ?? '');
-                        $toNumber = (string) ($message['to_num'] ?? '');
+                        $messageOccurredAt = is_string($message['occurred_at'] ?? null) ? (string) $message['occurred_at'] : '';
+                        $messageTimeInfo = $formatInboxTime($messageOccurredAt);
                         if ($messageText === '') {
-                            $messageText = $hasMediaMetadata ? '[Media attachment]' : '[No text content]';
+                            $messageText = $hasMediaMetadata ? '[' . $messageMediaLabel . ' attachment]' : '[No text content]';
                         }
                         ?>
                         <li class="message-item message-<?= e($direction) ?>" data-message-id="<?= $messageId ?>">
                             <article class="message-bubble">
                                 <header class="message-bubble-header">
-                                    <span class="message-direction-label"><?= e(ucfirst($direction)) ?></span>
                                     <span class="message-type-label"><?= e(strtoupper((string) ($message['type'] ?? 'SMS'))) ?></span>
-                                    <time class="message-time"><?= e($message['occurred_at'] ?? 'Time unavailable') ?></time>
+                                    <time class="message-time" datetime="<?= e($messageOccurredAt) ?>" title="<?= e($messageTimeInfo['exact']) ?>"><?= e($messageTimeInfo['label']) ?></time>
                                 </header>
                                 <p class="message-body"><?= e($messageText) ?></p>
                                 <?php if ($mediaFiles !== []): ?>
@@ -337,13 +420,17 @@ $backToListUrl = $inboxUrl();
                                                 continue;
                                             }
                                             $mediaName = (string) ($mediaFile['original_name'] ?? 'Image attachment');
+                                            $attachmentMime = (string) ($mediaFile['mime_type'] ?? '');
+                                            $attachmentLabel = $mediaLabelFor($attachmentMime);
+                                            $attachmentSize = max(0, (int) ($mediaFile['size'] ?? 0));
+                                            $attachmentSummary = $attachmentLabel . ($attachmentSize > 0 ? ' · ' . $formatMediaSize($attachmentSize) : '');
                                             ?>
                                             <figure class="message-attachment-card">
                                                 <a class="message-attachment-preview" href="<?= e(app_url('/app/media/' . (int) $mediaId . '/preview')) ?>" target="_blank" rel="noopener noreferrer" aria-label="Open preview of <?= e($mediaName) ?>">
                                                     <img src="<?= e(app_url('/app/media/' . (int) $mediaId . '/preview')) ?>" alt="Preview of <?= e($mediaName) ?>" loading="lazy" decoding="async" data-message-preview>
                                                 </a>
                                                 <figcaption>
-                                                    <span><strong><?= e($mediaName) ?></strong><small><?= e((string) ($mediaFile['mime_type'] ?? 'image/jpeg')) ?><?php if ((int) ($mediaFile['size'] ?? 0) > 0): ?> · <?= e((string) (int) $mediaFile['size']) ?> bytes<?php endif; ?></small></span>
+                                                    <span><strong><?= e($mediaName) ?></strong><small><?= e($attachmentSummary) ?></small></span>
                                                     <a class="button button-small button-secondary" href="<?= e(app_url('/app/media/' . (int) $mediaId . '/download')) ?>">Download</a>
                                                 </figcaption>
                                             </figure>
@@ -352,12 +439,30 @@ $backToListUrl = $inboxUrl();
                                 <?php elseif ($hasMediaMetadata): ?>
                                     <div class="message-attachment message-attachment-metadata">
                                         <span class="message-attachment-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.3"/><path d="m4 17 5-5 3 3 2-2 6 5"/></svg></span>
-                                        <span><strong>Media metadata only</strong><small><?= e($mediaType !== '' ? $mediaType : 'MMS event') ?><?php if ($mediaSize > 0): ?> · <?= e((string) $mediaSize) ?> bytes<?php endif; ?> · No private image file is available for this provider event.</small></span>
+                                        <span><strong><?= e($messageMediaLabel) ?></strong><small>Provider attachment metadata only<?php if ($mediaSize > 0): ?> · <?= e($formatMediaSize($mediaSize)) ?><?php endif; ?> · No private media file is available for this event.</small></span>
                                     </div>
                                 <?php endif; ?>
                                 <footer class="message-bubble-footer">
-                                    <span class="message-delivery-status status-<?= e($messageStatusClass) ?>"><?= e($messageStatusLabel) ?></span>
-                                    <span class="message-route"><?php if ($fromNumber !== ''): ?><?= e($fromNumber) ?><?php endif; ?><?php if ($fromNumber !== '' && $toNumber !== ''): ?> <span aria-hidden="true">→</span> <?php endif; ?><?php if ($toNumber !== ''): ?><?= e($toNumber) ?><?php endif; ?></span>
+                                    <span class="message-delivery-status status-<?= e($messageStatusKey) ?>" role="img" aria-label="Message status: <?= e($messageStatusLabel) ?>" title="<?= e($messageStatusLabel) ?>">
+                                        <svg class="message-status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                            <?php if (in_array($messageStatusKey, ['queued', 'sending'], true)): ?>
+                                                <circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>
+                                            <?php elseif ($messageStatusKey === 'sent'): ?>
+                                                <path d="m5 12 4 4L19 6"/>
+                                            <?php elseif (in_array($messageStatusKey, ['delivered', 'read'], true)): ?>
+                                                <path d="m3.5 12 4 4L17 6"/><path d="m10 16 1.5 1.5L21 8"/>
+                                            <?php elseif ($messageStatusKey === 'received'): ?>
+                                                <path d="M12 4v11m-4-4 4 4 4-4"/><path d="M5 18v2h14v-2"/>
+                                            <?php elseif ($messageStatusKey === 'failed'): ?>
+                                                <circle cx="12" cy="12" r="8.5"/><path d="M12 7v6M12 16h.01"/>
+                                            <?php elseif ($messageStatusKey === 'cancelled'): ?>
+                                                <circle cx="12" cy="12" r="8.5"/><path d="m8.5 8.5 7 7m0-7-7 7"/>
+                                            <?php else: ?>
+                                                <circle cx="12" cy="12" r="8.5"/><path d="M9.7 9a2.4 2.4 0 1 1 4 1.8c-1 .7-1.7 1.1-1.7 2.7M12 17h.01"/>
+                                            <?php endif; ?>
+                                        </svg>
+                                        <span class="sr-only"><?= e($messageStatusLabel) ?></span>
+                                    </span>
                                 </footer>
                             </article>
                         </li>
@@ -369,7 +474,6 @@ $backToListUrl = $inboxUrl();
                     <a class="button button-quiet button-small" href="<?= e($inboxUrl(['session' => $selectedSessionId])) ?>">Latest messages</a>
                 </div>
             <?php endif; ?>
-            <p class="thread-note">History is cached oldest-to-newest. Scroll to the top to load older cached messages or provider history. Privately stored images remain available through preview and download controls.</p>
             <?php if ($replyAvailable): ?>
                 <form id="inbox-reply" action="<?= e(app_url('/app/outbound/message')) ?>" method="post" enctype="multipart/form-data" class="inbox-reply-composer image-upload-field" aria-label="Reply to <?= e($selectedName !== '' ? $selectedName : 'conversation') ?>">
                     <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
@@ -412,11 +516,17 @@ $backToListUrl = $inboxUrl();
                             <input class="inbox-reply-attachment-input" id="inbox-reply-attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="inbox-reply-image" hidden>
                             <span class="inbox-reply-counter" data-reply-counter>0 / 5,000</span>
                         </div>
+                        <details class="inbox-send-info">
+                            <summary aria-label="Delivery and opt-out information" title="Sender assignment, active opt-outs, and quiet hours are checked before sending.">
+                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>
+                                <span class="sr-only">Delivery information</span>
+                            </summary>
+                            <div class="inbox-send-info-popover" role="note">Replies queue immediately. Sender assignment, active recipient opt-outs, and quiet hours are checked before delivery.</div>
+                        </details>
                         <button class="button button-primary inbox-reply-send" type="submit">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 3 10.8 13.2"/><path d="m21 3-6.5 18-3.7-7.8L3 9.5 21 3Z"/></svg><span>Send reply</span>
                         </button>
                     </div>
-                    <p class="inbox-reply-hint">Queued for immediate delivery. Sender assignment, recipient consent, and quiet-hour checks still apply.</p>
                 </form>
             <?php else: ?>
                 <div class="inbox-reply-unavailable" role="status">
@@ -434,5 +544,3 @@ $backToListUrl = $inboxUrl();
         <?php endif; ?>
     </section>
 </div>
-
-<p class="security-note inbox-security-note">Folders and read/unread controls are private to your account. Provider events and reconciliation refresh cached status; app-side read changes are stored locally.</p>

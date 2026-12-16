@@ -1049,6 +1049,19 @@ $suite->run('outbound timezone preferences require IANA IDs and form limits reta
         1, '15557654321', ['15551234567'], str_repeat('é', 5_000), null, null, '', $service->preferences(1)
     );
     $suite->true((int) $unicodeQueued['id'] > 0);
+
+    $withoutRecordedOptIn = $service->createScheduledMessage(
+        1, '15557654321', ['15559990000'], 'No recorded opt-in required', null, null, '', $service->preferences(1)
+    );
+    $suite->true((int) $withoutRecordedOptIn['id'] > 0);
+    $service->recordConsent(1, '15557654321', '15559990001', 'opted_out', 'STOP reply', 'Recipient asked not to receive messages.', '192.0.2.20');
+    $suite->throws(static fn () => $service->createScheduledMessage(
+        1, '15557654321', ['15559990001'], 'Opted-out recipient remains blocked', null, null, '', $service->preferences(1)
+    ));
+    $service->recordConsent(1, '15557654321', '15559990002', 'revoked', 'Permission revoked', 'Recipient withdrew permission.', '192.0.2.20');
+    $suite->throws(static fn () => $service->createScheduledMessage(
+        1, '15557654321', ['15559990002'], 'Revoked recipient remains blocked', null, null, '', $service->preferences(1)
+    ));
 });
 
 $suite->run('outbound sender assignments and conversation replies remain owner-scoped', function () use ($suite): void {
@@ -1126,13 +1139,10 @@ $suite->run('scheduled group SMS rechecks every recipient opt-out and is idempot
     $service->recordConsent(1, '15557654321', '15557654322', 'opted_in', 'signed form', 'Signed SMS consent on file.', '192.0.2.20');
     $preferences = $service->preferences(1);
     $queued = $service->createScheduledMessage(
-        1, '15557654321', ['15551234567', '15557654322'], 'Group update', null, null, '', $preferences
+        1, '15557654321', ['15551234567', '15557654322', '15559990000'], 'Group update', null, null, '', $preferences
     );
-    $suite->same(2, $queued['recipient_count']);
+    $suite->same(3, $queued['recipient_count']);
     $suite->same('sms', $queued['message_type']);
-    $suite->throws(static fn () => $service->createScheduledMessage(
-        1, '15557654321', ['15559990000'], 'No recorded consent', null, null, '', $preferences
-    ));
 
     $provider = new FakeMessagingProvider();
     $provider->sendOutcomes = [['message-id' => 'provider-scheduled-group']];
@@ -1140,7 +1150,7 @@ $suite->run('scheduled group SMS rechecks every recipient opt-out and is idempot
     $due = (new DateTimeImmutable($queued['scheduled_at'], new DateTimeZone('UTC')))->modify('+2 seconds');
     $result = $worker->run(10, $due);
     $suite->same(1, $result['sent']);
-    $suite->same(['15551234567', '15557654322'], $provider->calls[0]['payload']['destination'] ?? null);
+    $suite->same(['15551234567', '15557654322', '15559990000'], $provider->calls[0]['payload']['destination'] ?? null);
     $worker->run(10, $due);
     $suite->same(1, count($provider->calls));
     $status = $outboundPdo->query('SELECT status, provider_message_id FROM scheduled_messages WHERE id = ' . (int) $queued['id'])->fetch();
@@ -1169,33 +1179,45 @@ $suite->run('campaign sends are throttled per recipient and support pause and re
     $outboundPdo = phase4Database();
     $media = new MediaStorage($outboundPdo);
     $service = new OutboundService($outboundPdo, $media);
-    foreach (['15551234567', '15557654322', '15559990000'] as $number) {
+    foreach (['15551234567', '15557654322'] as $number) {
         $service->recordConsent(1, '15557654321', $number, 'opted_in', 'web form', 'User accepted SMS notices.', '192.0.2.20');
     }
     $preferences = $service->preferences(1);
+    $suite->throws(static fn () => $service->createCampaign(
+        1, 'Missing authorization confirmation', '15557654321', ['15559990000'], 'Campaign update', null, '', 30, false, $preferences
+    ));
     $campaign = $service->createCampaign(
-        1, 'Launch notice', '15557654321', ['15551234567', '15557654322'], 'Campaign update', null, '', 30, true, $preferences
+        1, 'Launch notice', '15557654321', ['15559990000', '15551234567', '15557654322'], 'Campaign update', null, '', 30, true, $preferences
     );
     $provider = new FakeMessagingProvider();
-    $provider->sendOutcomes = [['id' => 'provider-campaign-recipient']];
+    $provider->sendOutcomes = [
+        ['id' => 'provider-campaign-unrecorded-opt-in'],
+        ['id' => 'provider-campaign-recipient'],
+    ];
     $worker = new OutboundWorker($outboundPdo, $provider, $media);
     $firstDue = (new DateTimeImmutable($campaign['scheduled_at'], new DateTimeZone('UTC')))->modify('+2 seconds');
     $first = $worker->run(10, $firstDue);
     $suite->same(1, $first['sent']);
     $suite->same(1, count($provider->calls));
+    $suite->same('15559990000', $provider->calls[0]['payload']['destination'] ?? null);
     $campaignRecipientProviderId = $outboundPdo->query(
-        'SELECT provider_message_id FROM campaign_recipients WHERE campaign_id = ' . (int) $campaign['id'] . " AND status = 'sent'"
+        'SELECT provider_message_id FROM campaign_recipients WHERE campaign_id = ' . (int) $campaign['id'] . " AND recipient_number = '15559990000' AND status = 'sent'"
     )->fetchColumn();
-    $suite->same('provider-campaign-recipient', $campaignRecipientProviderId);
+    $suite->same('provider-campaign-unrecorded-opt-in', $campaignRecipientProviderId);
     $worker->run(10, $firstDue);
     $suite->same(1, count($provider->calls));
     $service->recordConsent(1, '15557654321', '15557654322', 'opted_out', 'STOP reply', 'Recipient asked not to receive messages.', '192.0.2.20');
     $secondDue = $firstDue->modify('+2 seconds');
     $second = $worker->run(10, $secondDue);
-    $suite->same(1, $second['failed']);
-    $suite->same(1, count($provider->calls));
+    $suite->same(1, $second['sent']);
+    $suite->same(2, count($provider->calls));
+    $suite->same('15551234567', $provider->calls[1]['payload']['destination'] ?? null);
+    $thirdDue = $secondDue->modify('+2 seconds');
+    $third = $worker->run(10, $thirdDue);
+    $suite->same(1, $third['failed']);
+    $suite->same(2, count($provider->calls));
     $recipientStatuses = $outboundPdo->query('SELECT status FROM campaign_recipients WHERE campaign_id = ' . (int) $campaign['id'] . ' ORDER BY id')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(['sent', 'opted_out'], $recipientStatuses);
+    $suite->same(['sent', 'sent', 'opted_out'], $recipientStatuses);
     $campaignStatus = $outboundPdo->query('SELECT status FROM campaigns WHERE id = ' . (int) $campaign['id'])->fetchColumn();
     $suite->same('completed', $campaignStatus);
 
@@ -2634,10 +2656,11 @@ $suite->run('Phase 5 classifies reserved keywords and webhook retries produce on
         'Call our support desk during business hours.', ['HELP'], 0, $base->format('Y-m-d'), $base->format('Y-m-d')
     );
     $customHelpTime = $base->modify('+16 seconds')->format('Y-m-d\TH:i:s\Z');
-    $customHelpMessage = insertPhase5InboundMessage($database, 1, 'phase5-custom-help-message', 'HELP with account question', '15551234567', '15557654321', 'example.invalid', $customHelpTime);
+    $customHelpMessage = insertPhase5InboundMessage($database, 1, 'phase5-custom-help-message', 'HELP with account question', '15557654322', '15557654321', 'example.invalid', $customHelpTime);
     $customHelp = $automation->processMessage(1, $customHelpMessage, $customHelpTime);
     $suite->same('help', $customHelp['kind']);
     $suite->same('queued', $customHelp['status']);
+    $suite->same(false, $outbound->consentState(1, '15557654321', '15557654322')['opted_in']);
     $customHelpQuery = $database->prepare('SELECT auto_reply_rule_id, body FROM scheduled_messages WHERE id = :id');
     $customHelpQuery->execute([':id' => (int) $customHelp['scheduled_message_id']]);
     $customHelpRow = $customHelpQuery->fetch(PDO::FETCH_ASSOC);
@@ -2809,34 +2832,43 @@ $suite->run('Phase 5 matching rules never cross owners or sender numbers', funct
     $suite->same(0, (int) $database->query('SELECT COUNT(*) FROM scheduled_messages WHERE source_message_id = ' . $wrongSenderMessage)->fetchColumn());
 });
 
-$suite->run('Phase 5 queued auto-replies are rechecked for opt-out immediately before worker delivery', function () use ($suite): void {
+$suite->run('Phase 5 auto-replies need no recorded opt-in but remain blocked by opt-out at enqueue and send time', function () use ($suite): void {
     $database = phase4Database();
     $media = new MediaStorage($database);
     $outbound = new OutboundService($database, $media);
-    $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_in', 'web form', 'Permission for service reminders.', '192.0.2.20');
     $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
     $nowSql = $now->format('Y-m-d\TH:i:s\Z');
     $today = $now->format('Y-m-d');
     insertPhase5Rule($database, 1, '15557654321', 'Appointment details', 50, 'date_range', 'UTC', 'Please contact the office for an appointment.', ['appointment'], 0, $today, $today);
     $automation = new InboundAutomationService($database);
+
+    // Neither recipient has a recorded opt-in. A queued reply is blocked if a STOP arrives,
+    // while the other recipient's reply is allowed through to the worker.
     $message = insertPhase5InboundMessage($database, 1, 'phase5-optout-before-send', 'appointment details', '15551234567', '15557654321', 'example.invalid', $nowSql);
     $queued = $automation->processMessage(1, $message, $nowSql);
     $suite->same('queued', $queued['status']);
+    $allowedAt = $now->modify('+1 second')->format('Y-m-d\TH:i:s\Z');
+    $allowedMessage = insertPhase5InboundMessage($database, 1, 'phase5-auto-reply-no-opt-in', 'appointment', '15557654322', '15557654321', 'example.invalid', $allowedAt);
+    $allowed = $automation->processMessage(1, $allowedMessage, $allowedAt);
+    $suite->same('queued', $allowed['status']);
 
     $outbound->recordConsent(1, '15557654321', '15551234567', 'opted_out', 'STOP received after queue', 'Recipient requested no more service messages.', '192.0.2.20');
     $provider = new FakeMessagingProvider();
     $worker = new OutboundWorker($database, $provider, $media);
     $result = $worker->run(10, $now->modify('+10 seconds'));
     $suite->same(1, $result['failed']);
-    $suite->same(0, count($provider->calls));
+    $suite->same(1, $result['sent']);
+    $suite->same(1, count($provider->calls));
+    $suite->same('15557654322', $provider->calls[0]['payload']['destination'] ?? null);
     $scheduled = $database->prepare('SELECT status, last_error_code FROM scheduled_messages WHERE id = :id');
     $scheduled->execute([':id' => (int) $queued['scheduled_message_id']]);
     $row = $scheduled->fetch(PDO::FETCH_ASSOC);
     $suite->same('failed', $row['status'] ?? null);
     $suite->same('recipient_opted_out', $row['last_error_code'] ?? null);
     $suite->same('failed', $database->query('SELECT status FROM auto_reply_events WHERE message_id = ' . $message)->fetchColumn());
+    $suite->same('sent', $database->query('SELECT status FROM auto_reply_events WHERE message_id = ' . $allowedMessage)->fetchColumn());
 
-    $later = $now->modify('+1 second')->format('Y-m-d\TH:i:s\Z');
+    $later = $now->modify('+11 seconds')->format('Y-m-d\TH:i:s\Z');
     $blockedMessage = insertPhase5InboundMessage($database, 1, 'phase5-optout-suppresses-new-rule', 'appointment', '15551234567', '15557654321', 'example.invalid', $later);
     $blocked = $automation->processMessage(1, $blockedMessage, $later);
     $suite->same('suppressed', $blocked['status']);

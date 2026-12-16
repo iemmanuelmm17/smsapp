@@ -15,19 +15,19 @@ Outbound writes were checked against the official NetSapiens v44.4 references be
 
 The adapter uses only those documented writes. It does not create a fake provider session, invent an idempotency header, or log request/response bodies. A session-ID send is restricted to a cached conversation owned by the current user, and submitted recipients must match that session's cached participants.
 
-## Sender access, consent, and quiet hours
+## Sender access, opt-out state, and quiet hours
 
 - A Super Admin manually registers a provider-authorized sender number and assigns it to a linked NetSapiens user/domain. The number is usable only when its owner, domain, assignment, and signed-in user's link still match. SMSApp does not discover or provision provider numbers.
-- The compose/campaign UI records consent evidence scoped to the sender number and recipient. Campaign creation also requires an explicit permission-based confirmation. Every campaign recipient is checked again immediately before its individual send; an opt-out/revocation or missing current opt-in blocks that recipient.
-- A group message is rejected as a whole unless every listed recipient has current consent. This avoids silently sending a partial group to a different audience.
-- Consent evidence is retained in `consent_log`; the current gate reads the latest consent event and `opt_outs`. Re-opt-in updates a prior opt-out only when new opt-in evidence is recorded. Inbound STOP/START/HELP processing and scheduled automatic replies are implemented in [Phase 5](PHASE-5.md); both phases still require the native and staging acceptance checks in the test checklist.
+- Consent evidence can be recorded per sender/recipient but is not required to queue one-off messages, Inbox replies, campaigns, or automatic replies. Campaign creation retains a separate authorization confirmation. Every campaign recipient is checked again immediately before its individual send; an active opt-out or revocation blocks that recipient.
+- A group message is rejected as a whole if any listed recipient has an active opt-out. Recipients without a recorded opt-in are not blocked; the application does not silently send a partial group to a different audience.
+- Consent and opt-out history is retained in `consent_log` and `opt_outs`; send eligibility checks the active opt-out state rather than requiring an opt-in record. A later opt-in record with fresh evidence clears a prior opt-out. Inbound STOP/START/HELP processing and scheduled automatic replies are implemented in [Phase 5](PHASE-5.md); both phases still require the native and staging acceptance checks in the test checklist.
 - Quiet hours use an IANA timezone and support windows that cross midnight. Scheduled messages and campaigns are moved to the next allowed local end time at enqueue and rechecked by the worker, so changing a preference also affects already queued work.
 
 ## Images and message types
 
 The browser displays an image preview and attempts client-side JPEG downscaling. The server independently verifies the file, accepts only JPEG/PNG/WebP, limits source uploads to 10 MiB and 16 million pixels, re-encodes to a JPEG no larger than 2.5 MB, and makes a private 320-pixel preview. Original, compressed, and preview files live beneath `storage/media/{owner-id}/`; the image preview route checks the signed-in owner. Enable PHP's GD extension for image upload/compression. The selected image is sent as one MMS attachment; multiple attachments are intentionally not accepted by this provider contract.
 
-Compose supports SMS, MMS, group SMS, and group MMS. Campaigns send individual SMS/MMS requests rather than a provider group send so that each recipient has an independent consent/opt-out check, throttle slot, and delivery outcome.
+Compose supports SMS, MMS, group SMS, and group MMS. Campaigns send individual SMS/MMS requests rather than a provider group send so that each recipient has an independent opt-out check, throttle slot, and delivery outcome.
 
 ## Worker safety and delivery semantics
 

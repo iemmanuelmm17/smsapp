@@ -188,7 +188,7 @@ final class OutboundService
         $sender = $this->assertSender($ownerId, $smsNumber);
         $recipients = $this->normalizeRecipients($recipients, 100);
         $body = $this->validateBody($body);
-        $this->assertConsented($ownerId, $smsNumber, $recipients);
+        $this->assertNotOptedOut($ownerId, $smsNumber, $recipients);
         $this->validateAttachment($ownerId, $mediaId);
         $sessionId = $this->validateSession($ownerId, $sender, $recipients, $sessionId);
         $type = $mediaId === null ? 'sms' : 'mms';
@@ -249,7 +249,7 @@ final class OutboundService
             throw new HttpException(422, 'invalid_campaign_name', 'Campaign names must contain 1 to 100 characters.');
         }
         if (!$consentConfirmed) {
-            throw new HttpException(422, 'campaign_consent_confirmation_required', 'Confirm that the campaign is permission-based before creating it.');
+            throw new HttpException(422, 'campaign_consent_confirmation_required', 'Confirm you are authorized to send this campaign before creating it.');
         }
         if ($throttlePerMinute < 1 || $throttlePerMinute > 60) {
             throw new HttpException(422, 'invalid_campaign_throttle', 'Choose a per-minute throttle between 1 and 60 messages.');
@@ -258,7 +258,7 @@ final class OutboundService
         $this->assertSender($ownerId, $smsNumber);
         $recipients = $this->normalizeRecipients($recipients, 500);
         $body = $this->validateBody($body);
-        $this->assertConsented($ownerId, $smsNumber, $recipients);
+        $this->assertNotOptedOut($ownerId, $smsNumber, $recipients);
         $this->validateAttachment($ownerId, $mediaId);
         $scheduled = $this->resolveSchedule($scheduledLocal, $preferences);
 
@@ -496,7 +496,7 @@ final class OutboundService
         return ['session_id' => (string) $session['session_id'], 'recipients' => $recipients];
     }
 
-    /** @return array{opted_in: bool, status: string} */
+    /** @return array{opted_in: bool, opted_out: bool, status: string} */
     public function consentState(int $ownerId, string $smsNumber, string $remoteNumber): array
     {
         $statement = $this->pdo->prepare(
@@ -510,17 +510,24 @@ final class OutboundService
                 AND remote_number = :remote_number AND (opted_in_at IS NULL OR opted_out_at > opted_in_at) LIMIT 1'
         );
         $optOut->execute([':owner_id' => $ownerId, ':sms_number' => $smsNumber, ':remote_number' => $remoteNumber]);
-        if ($optOut->fetchColumn() !== false || $status !== 'opted_in') {
-            return ['opted_in' => false, 'status' => is_string($status) ? $status : 'unknown'];
+        $optedOut = $optOut->fetchColumn() !== false
+            || in_array($status, ['opted_out', 'revoked'], true);
+        if ($optedOut || $status !== 'opted_in') {
+            return [
+                'opted_in' => false,
+                'opted_out' => $optedOut,
+                'status' => is_string($status) ? $status : 'unknown',
+            ];
         }
-        return ['opted_in' => true, 'status' => 'opted_in'];
+        return ['opted_in' => true, 'opted_out' => false, 'status' => 'opted_in'];
     }
 
-    private function assertConsented(int $ownerId, string $smsNumber, array $recipients): void
+    /** @param list<string> $recipients */
+    private function assertNotOptedOut(int $ownerId, string $smsNumber, array $recipients): void
     {
         foreach ($recipients as $recipient) {
-            if (!$this->consentState($ownerId, $smsNumber, $recipient)['opted_in']) {
-                throw new HttpException(422, 'recipient_consent_required', 'Every recipient must have a current recorded opt-in and must not be opted out before any message is queued.');
+            if ($this->consentState($ownerId, $smsNumber, $recipient)['opted_out']) {
+                throw new HttpException(422, 'recipient_opted_out', 'A recipient who has opted out cannot be messaged unless a later valid opt-in clears the block.');
             }
         }
     }

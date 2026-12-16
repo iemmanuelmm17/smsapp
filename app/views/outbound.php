@@ -51,7 +51,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
     <div class="outbound-hero-copy">
         <div class="eyebrow"><span class="outbound-live-indicator" aria-hidden="true"></span>Outbound workspace · SMS, MMS and automation</div>
         <h1 id="outbound-page-title">Compose and campaigns</h1>
-        <p class="muted">Create a one-time message, schedule a permission-based campaign, or keep your delivery rules in one place. Sender assignment, consent, opt-out state, and quiet hours are rechecked before a provider write.</p>
+        <p class="muted">Create a one-time message, schedule a campaign, or manage delivery rules. Sender assignment, opt-out state, and quiet hours are rechecked before a provider write.</p>
         <div class="outbound-hero-actions">
             <a class="button button-primary" href="#compose">Compose a message</a>
             <a class="button button-secondary" href="#campaign-create">Create a campaign</a>
@@ -77,8 +77,8 @@ $consentLabel = static fn (string $status): string => match ($status) {
 
 <aside class="outbound-safety-strip" aria-label="Delivery safeguards">
     <span class="outbound-safety-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg></span>
-    <div><strong>Permission-first delivery</strong><p>Record genuine consent, respect opt-outs, and review quiet hours. The worker checks sender assignment and recipient consent again immediately before sending.</p></div>
-    <a href="#consent">Review consent controls <span aria-hidden="true">→</span></a>
+    <div><strong>Opt-out-aware delivery</strong><p>A recorded opt-in is not required to queue a message. Active STOP/opt-out blocks, sender assignment, and quiet hours are still enforced before sending.</p></div>
+    <a href="#consent">Review opt-out controls <span aria-hidden="true">→</span></a>
 </aside>
 
 <?php if ($senderOptions === []): ?>
@@ -91,7 +91,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
 <div class="outbound-grid">
     <section class="panel outbound-compose-panel outbound-card" id="compose" aria-labelledby="compose-heading">
         <div class="panel-heading"><div><div class="eyebrow">01 · One-time delivery</div><h2 id="compose-heading">New message</h2></div><span class="outbound-card-mark" aria-hidden="true">SMS <b>+</b> MMS</span></div>
-        <p class="field-help">Enter one or more recipients separated by commas or new lines. Group sends stop as a whole if any recipient is not currently opted in or has opted out.</p>
+        <p class="field-help">Enter one or more recipients separated by commas or new lines. Group sends stop as a whole if any recipient has an active opt-out block.</p>
         <form action="<?= e(app_url('/app/outbound/message')) ?>" method="post" enctype="multipart/form-data" class="form-stack">
             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
             <?php if ($prefillSession !== ''): ?><input type="hidden" name="session_id" value="<?= e($prefillSession) ?>"><div class="notice notice-info">Replying in an existing conversation. Its participant list is checked again when the message is queued.</div><?php endif; ?>
@@ -122,14 +122,14 @@ $consentLabel = static fn (string $status): string => match ($status) {
                 <div class="field"><label for="campaign_schedule">Start at (optional)</label><input id="campaign_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to start as soon as the worker runs.</span></div>
                 <div class="field"><label for="campaign_throttle">Messages per minute</label><input id="campaign_throttle" name="throttle_per_minute" type="number" min="1" max="60" value="30" required></div>
             </div>
-            <div class="field"><label for="campaign_recipients">Recipients</label><textarea id="campaign_recipients" name="recipients" rows="4" maxlength="20000" placeholder="15551234567&#10;15557654321" required></textarea><span class="field-help">Maximum 500 unique numbers. Every number needs its own current opt-in record.</span></div>
+            <div class="field"><label for="campaign_recipients">Recipients</label><textarea id="campaign_recipients" name="recipients" rows="4" maxlength="20000" placeholder="15551234567&#10;15557654321" required></textarea><span class="field-help">Maximum 500 unique numbers. No recorded opt-in is required; active opt-out blocks are enforced per recipient.</span></div>
             <div class="field"><label for="campaign_body">Message</label><textarea id="campaign_body" name="body" rows="3" maxlength="5000" required></textarea></div>
             <div class="field image-upload-field">
                 <label for="campaign_attachment">Image (optional)</label>
                 <input id="campaign_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="campaign_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
                 <div class="image-preview" data-image-preview-container hidden><img id="campaign_image_preview" alt="Selected campaign image preview"><span data-image-preview-status></span></div>
             </div>
-            <label class="checkbox-field"><input type="checkbox" name="confirm_consent" value="1" required><span>I confirm this campaign is permission-based and each listed recipient has granted consent for messages from this sender.</span></label>
+            <label class="checkbox-field"><input type="checkbox" name="confirm_consent" value="1" required><span>I confirm I’m authorized to send this campaign to the listed recipients.</span></label>
             <div class="button-row"><button class="button button-primary" type="submit" <?= $senderOptions === [] ? 'disabled' : '' ?>>Create campaign</button></div>
         </form>
     </section>
@@ -138,7 +138,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
 <div class="outbound-grid outbound-secondary-grid">
     <section class="panel outbound-card" id="consent" aria-labelledby="consent-heading">
         <div class="panel-heading"><div><div class="eyebrow">03 · STOP / START controls</div><h2 id="consent-heading">Record recipient consent</h2></div><span class="outbound-card-mark">Owner-scoped</span></div>
-        <p class="field-help">Record permission only when it was actually obtained. Opt-out or revoked status blocks sends; later opt-in requires fresh evidence. Application-side records do not replace required legal review.</p>
+        <p class="field-help">Consent records are optional for sending. Record preferences accurately; an opted-out or revoked recipient stays blocked until a later opt-in is recorded. Application records do not replace required legal review.</p>
         <form action="<?= e(app_url('/app/outbound/consent')) ?>" method="post" class="form-stack">
             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
             <div class="field-grid">
@@ -179,7 +179,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
 
 <section class="panel outbound-card outbound-rules-card" id="auto-replies" aria-labelledby="auto-replies-heading">
     <div class="panel-heading"><div><div class="eyebrow">05 · Inbound automation</div><h2 id="auto-replies-heading"><?= $editing !== null ? 'Edit automatic reply rule' : 'Automatic reply rules' ?></h2></div><span class="status-pill"><?= count($replyRules) ?> rules</span></div>
-    <p class="field-help">Inbound STOP/START updates the sender-and-recipient consent state before any reply is queued. HELP gets a standard response, or an active matching rule. Other rules are checked by priority (higher number first), then local date/weekly windows. Overnight windows cross into the next weekday. Cooldowns are scoped to this sender, recipient, and rule.</p>
+    <p class="field-help">Inbound STOP/START updates the sender-and-recipient preference before any reply is queued. HELP gets a standard response, or an active matching rule. Custom auto-replies need no recorded opt-in, but active opt-outs suppress them. Rules are checked by priority, local date/weekly windows, and sender/recipient/rule-scoped cooldowns.</p>
     <?php if ($senderOptions === []): ?>
         <div class="notice notice-warning">An active sender number is required before you can create an automatic reply rule.</div>
     <?php else: ?>

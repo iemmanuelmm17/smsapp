@@ -201,8 +201,8 @@ final class OutboundWorker
             }
             $payload = $this->messagePayload($ownerId, $job, $recipients);
 
-            // Consent, opt-out and sender assignment are checked a second time immediately before
-            // the provider write, after message/media preflight has completed.
+            // Active opt-out and sender assignment are checked again immediately before the
+            // provider write, after message/media preflight has completed.
             $sender = $this->senderForOwner($ownerId, (string) $job['sms_number']);
             $eligibility = $this->scheduledEligibility($ownerId, $job, $recipients, $complianceKind);
             if ($eligibility !== 'eligible') {
@@ -726,11 +726,9 @@ final class OutboundWorker
     private function eligibility(int $ownerId, string $smsNumber, array $recipients): string
     {
         foreach ($recipients as $recipient) {
-            $state = $this->outbound->consentState($ownerId, $smsNumber, $recipient);
-            if ($state['opted_in']) {
-                continue;
+            if ($this->outbound->consentState($ownerId, $smsNumber, $recipient)['opted_out']) {
+                return 'recipient_opted_out';
             }
-            return in_array($state['status'], ['opted_out', 'revoked'], true) ? 'recipient_opted_out' : 'consent_required';
         }
         return 'eligible';
     }

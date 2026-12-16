@@ -1,4 +1,4 @@
-<form action="<?= e(app_url('/app/inbox/action')) ?>" method="post" class="inbox-action-form">
+<form action="<?= e(app_url('/app/inbox/action')) ?>" method="post" class="inbox-action-form inbox-action-<?= e($action) ?>">
     <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
     <input type="hidden" name="action" value="<?= e($action) ?>">
     <input type="hidden" name="session_id" value="<?= e($sessionId) ?>">

@@ -10,7 +10,7 @@ Commands are case-insensitive and recognized as the first text token, so punctua
 
 - **STOP:** record an inbound opt-out in `consent_log` and `opt_outs` for the exact local owner, sender number, and remote number. Cancel queued one-off messages, automatic replies, and campaign recipients for that same pair. Queue one transactional confirmation: “You have been unsubscribed and will receive no further messages. Reply START to resubscribe.”
 - **START:** record a new inbound opt-in for that exact pair and queue: “You are subscribed again. Reply STOP to unsubscribe.” A delayed/out-of-order START cannot override a newer STOP; a later START can.
-- **HELP:** use the highest-priority active matching HELP rule when one exists and the recipient has current recorded opt-in; otherwise queue the generic support response: “For assistance, contact the message sender. Reply STOP to unsubscribe.” HELP is treated as a direct, user-initiated support response, even for an opted-out recipient. Review local legal requirements and configure the provider-approved support wording before use.
+- **HELP:** use the highest-priority active matching HELP rule when one exists and is not in cooldown; otherwise queue the generic support response: “For assistance, contact the message sender. Reply STOP to unsubscribe.” HELP is treated as a direct, user-initiated support response, even for an opted-out recipient. Review local legal requirements and configure the provider-approved support wording before use.
 
 The compliance confirmations are queued as immediate SMS work and bypass quiet hours. STOP/START state transitions are committed before the scheduled reply is written. If the sender is no longer assigned, the opt-out/opt-in state still updates, but the reply is suppressed. Existing queued and campaign work is also rechecked immediately before each provider write; a worker claim already in progress cannot be made exactly-once against the provider, whose API has no documented idempotency key.
 
@@ -18,7 +18,7 @@ The compliance confirmations are queued as immediate SMS work and bypass quiet h
 
 Signed-in users manage their own rules on **Compose → Automatic reply rules**. Each rule is tied to an active sender number assigned to that user's linked NetSapiens identity. Keyword triggers are one per line; matching is case-insensitive substring matching against the inbound message body. STOP/START/HELP command classification takes precedence over custom rules.
 
-Higher numeric `priority` runs first; ties use ascending rule ID. The first matching rule whose schedule is active is selected. An inactive higher-priority rule does not prevent a lower-priority active rule from matching. Custom replies (other than a direct HELP response) require a current opt-in and are suppressed for an opted-out recipient.
+Higher numeric `priority` runs first; ties use ascending rule ID. The first matching rule whose schedule is active is selected. An inactive higher-priority rule does not prevent a lower-priority active rule from matching. Custom replies (other than direct HELP support responses) do not require a recorded opt-in and are suppressed for an opted-out recipient.
 
 Rules support:
 
@@ -32,7 +32,7 @@ Rule CRUD, windows, and pending-reply cancellation are owner-scoped. Deleting or
 
 `auto_reply_events` has a unique `(owner_user_id, message_id)` key. Webhook payload deduplication remains in place, and the message-level key also protects against a repeated provider status snapshot that is not byte-identical to the original event. Compliance state, the event record, and a scheduled reply are written in the same database transaction. Reconciliation snapshots do not trigger new replies, which prevents historical imports from sending unsolicited messages.
 
-Before a scheduled reply is delivered, `OutboundWorker` verifies the owner-scoped source message/event, that an ordinary auto-reply rule is still enabled for the sender, the currently assigned sender, current consent/opt-out state for ordinary rules, and the current compliance state for STOP/START confirmations. Checks run again immediately before the provider POST. Ordinary scheduled replies still obey quiet hours. All responses use the existing bounded worker, provider retry policy, and uncertain-delivery handling described in [Phase 4](PHASE-4.md); an ambiguous provider POST is not automatically replayed.
+Before a scheduled reply is delivered, `OutboundWorker` verifies the owner-scoped source message/event, that an ordinary auto-reply rule is still enabled for the sender, the currently assigned sender, current opt-out state for ordinary rules, and the current compliance state for STOP/START confirmations. Checks run again immediately before the provider POST. Ordinary scheduled replies still obey quiet hours. All responses use the existing bounded worker, provider retry policy, and uncertain-delivery handling described in [Phase 4](PHASE-4.md); an ambiguous provider POST is not automatically replayed.
 
 Run one bounded delivery cycle from the project root:
 

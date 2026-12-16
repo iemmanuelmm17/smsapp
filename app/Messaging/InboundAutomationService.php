@@ -91,7 +91,7 @@ final class InboundAutomationService
         if ($keywordKind === null || $keywordKind === 'help') {
             $rule = $this->selectMatchingRule($ownerId, $smsNumber, (string) $message['text'], $occurred);
             if ($rule !== null && $keywordKind === 'help') {
-                $customHelpRule = $this->hasCurrentConsent($ownerId, $smsNumber, $remoteNumber)
+                $customHelpRule = !$this->isOptedOut($ownerId, $smsNumber, $remoteNumber)
                     && !$this->isInCooldown($ownerId, (int) $rule['id'], $smsNumber, $remoteNumber, $now);
                 if (!$customHelpRule) {
                     $rule = null;
@@ -117,9 +117,6 @@ final class InboundAutomationService
             if ($this->isOptedOut($ownerId, $smsNumber, $remoteNumber)) {
                 $initialStatus = 'suppressed';
                 $detail = 'recipient_opted_out';
-            } elseif (!$this->hasCurrentConsent($ownerId, $smsNumber, $remoteNumber)) {
-                $initialStatus = 'suppressed';
-                $detail = 'consent_required';
             } elseif ($rule !== null && $this->isInCooldown($ownerId, (int) $rule['id'], $smsNumber, $remoteNumber, $now)) {
                 $initialStatus = 'suppressed';
                 $detail = 'cooldown';
@@ -382,18 +379,6 @@ final class InboundAutomationService
         );
         $statement->execute([':owner' => $ownerId, ':sms' => $sms]);
         return $statement->fetchColumn() !== false;
-    }
-
-    private function hasCurrentConsent(int $ownerId, string $sms, string $remote): bool
-    {
-        $statement = $this->pdo->prepare(
-            'SELECT consent_status FROM consent_log
-             WHERE owner_user_id = :owner AND sms_number = :sms AND remote_number = :remote
-             ORDER BY occurred_at DESC, id DESC LIMIT 1'
-        );
-        $statement->execute([':owner' => $ownerId, ':sms' => $sms, ':remote' => $remote]);
-        $status = $statement->fetchColumn();
-        return $status === 'opted_in' && !$this->isOptedOut($ownerId, $sms, $remote);
     }
 
     private function currentConsentStatus(int $ownerId, string $sms, string $remote): ?string
