@@ -10,7 +10,6 @@ apache/
   xampp-vhost.conf                 Dedicated XAMPP virtual host with public-only DocumentRoot
   xampp-subdirectory.conf          Public-only /smsapp Alias for the existing IP/site
 app/
-  .htaccess                        Denies direct web access to application source
   Application.php                  Front controller routes, dependency wiring, safe errors/headers
   bootstrap.php                    Small class autoloader, runtime check, private directory/session initialization
   Config/
