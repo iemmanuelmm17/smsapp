@@ -1595,7 +1595,7 @@ $suite->run('uploaded images are re-encoded privately and previews are owner-sco
     @unlink($temporary);
     $suite->true(is_array($record) && (int) $record['id'] > 0);
     $suite->same('image/jpeg', $record['mime_type'] ?? null);
-    $suite->true((int) ($record['compressed_size'] ?? 0) > 0 && (int) $record['compressed_size'] <= 2_500_000);
+    $suite->true((int) ($record['compressed_size'] ?? 0) > 0 && (int) $record['compressed_size'] <= 5_000_000);
     $preview = $media->preview(1, (int) $record['id']);
     $suite->same('image/jpeg', $preview['mime_type'] ?? null);
     $suite->true(str_starts_with((string) ($preview['bytes'] ?? ''), "\xFF\xD8"));

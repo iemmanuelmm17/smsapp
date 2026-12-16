@@ -11,7 +11,7 @@ use Throwable;
 final class MediaStorage
 {
     private const MAX_UPLOAD_BYTES = 10_485_760;
-    private const MAX_COMPRESSED_BYTES = 2_500_000;
+    private const MAX_COMPRESSED_BYTES = 5_000_000;
     private const MAX_PIXELS = 16_000_000;
     private const MAX_DIMENSION = 16_000;
 
