@@ -39,7 +39,6 @@
     display: grid;
     grid-template-columns: minmax(168px, .62fr) minmax(320px, 1.05fr) minmax(0, 1.8fr);
     grid-template-rows: minmax(0, 1fr);
-    grid-template-areas: "folders list thread";
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: var(--radius-card);
@@ -53,7 +52,8 @@
 }
 
 .inbox-folders {
-    grid-area: folders;
+    grid-column: 1;
+    grid-row: 1;
     padding: 19px 13px 14px;
     display: flex;
     flex-direction: column;
@@ -179,7 +179,8 @@
 }
 
 .inbox-list-pane {
-    grid-area: list;
+    grid-column: 2;
+    grid-row: 1;
     min-width: 0;
     min-height: 0;
     display: flex;
@@ -726,7 +727,8 @@
 }
 
 .inbox-thread-pane {
-    grid-area: thread;
+    grid-column: 3;
+    grid-row: 1;
     min-width: 0;
     min-height: 0;
     display: flex;
@@ -1205,12 +1207,11 @@
         min-height: 620px;
         grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr);
         grid-template-rows: 62px minmax(0, 1fr);
-        grid-template-areas:
-            "folders folders"
-            "list thread";
     }
 
     .inbox-folders {
+        grid-column: 1 / -1;
+        grid-row: 1;
         padding: 8px 12px;
         flex-direction: row;
         align-items: center;
@@ -1260,7 +1261,14 @@
     }
 
     .inbox-list-pane {
+        grid-column: 1;
+        grid-row: 2;
         border-bottom: 0;
+    }
+
+    .inbox-thread-pane {
+        grid-column: 2;
+        grid-row: 2;
     }
 
     .thread-header {
@@ -1311,11 +1319,12 @@
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto auto minmax(0, 1fr);
-        grid-template-areas:
-            "folders"
-            "list"
-            "thread";
         overflow: hidden;
+    }
+
+    .inbox-thread-pane {
+        grid-column: 1;
+        grid-row: 3;
     }
 
     .inbox-workspace:not(.has-selected) .inbox-thread-pane {
@@ -1333,6 +1342,8 @@
     }
 
     .inbox-folders {
+        grid-column: 1;
+        grid-row: 1;
         min-height: 62px;
         padding: 8px 12px;
         gap: 12px;
@@ -1355,6 +1366,8 @@
     }
 
     .inbox-list-pane {
+        grid-column: 1;
+        grid-row: 2;
         min-height: 0;
         border-right: 0;
         border-bottom: 1px solid var(--line);
