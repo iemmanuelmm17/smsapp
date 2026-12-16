@@ -38,6 +38,8 @@
     min-height: 560px;
     display: grid;
     grid-template-columns: minmax(168px, .62fr) minmax(320px, 1.05fr) minmax(0, 1.8fr);
+    grid-template-rows: minmax(0, 1fr);
+    grid-template-areas: "folders list thread";
     overflow: hidden;
     border: 1px solid var(--line);
     border-radius: var(--radius-card);
