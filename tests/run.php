@@ -2660,6 +2660,9 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         $suite->same(303, $malformedResponse->status);
         $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'Diagnostic: invalid_contact_identifier_personal_row_2.'));
         $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'personal contacts response row 2'));
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'id-fields[unique-id=absent; unique_id=absent; id=absent]'));
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'fields[name-first-name]'));
+        $suite->true(!str_contains((string) ($malformedFlash['message'] ?? ''), 'Malformed row'));
         $suite->same($beforeMalformedSync, $service->contacts($ownerId));
     } finally {
         $_SESSION = $savedSession;

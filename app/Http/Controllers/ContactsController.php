@@ -390,8 +390,12 @@ final class ContactsController
         if ($status !== null && $status >= 100 && $status <= 599) {
             $diagnostic .= ' (HTTP ' . $status . ')';
         }
-        return 'Contact synchronization failed. ' . $guidance
+        $message = 'Contact synchronization failed. ' . $guidance
             . ' The existing cache was left unchanged. Diagnostic: ' . $diagnostic . '.';
+        if ($hasInvalidIdDetails && $exception->safeDiagnostic !== null) {
+            $message .= ' Provider record shape (values omitted): ' . $exception->safeDiagnostic . '.';
+        }
+        return $message;
     }
 
     private function logProviderFailure(string $event, NetSapiensException $exception): void
@@ -400,6 +404,7 @@ final class ContactsController
             'error_code' => $exception->errorCode,
             'http_status' => $exception->httpStatus,
             'retryable' => $exception->retryable,
+            'safe_diagnostic' => $exception->safeDiagnostic,
         ]);
     }
 

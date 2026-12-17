@@ -1006,9 +1006,47 @@ final class ContactsService
             throw new NetSapiensException(
                 'invalid_contact_identifier_' . $scope . '_row_' . $rowNumber,
                 $exception->httpStatus,
-                $exception->retryable
+                $exception->retryable,
+                $this->contactIdentifierDiagnostic($item)
             );
         }
+    }
+
+    /** @param array<string|int, mixed> $item */
+    private function contactIdentifierDiagnostic(array $item): string
+    {
+        $idStates = [];
+        foreach (['unique-id', 'unique_id', 'id'] as $key) {
+            if (!array_key_exists($key, $item)) {
+                $idStates[] = $key . '=absent';
+                continue;
+            }
+            $value = $item[$key];
+            $type = match (true) {
+                is_string($value) => 'string',
+                is_int($value) || is_float($value) => 'number',
+                is_bool($value) => 'boolean',
+                is_null($value) => 'null',
+                is_array($value) => 'array',
+                is_object($value) => 'object',
+                default => 'unknown',
+            };
+            $length = is_string($value) ? strlen($value)
+                : (is_int($value) || is_float($value) ? strlen((string) $value) : null);
+            $idStates[] = $key . '=' . $type . ($length === null ? '' : ':' . $length);
+        }
+        $fieldNames = [];
+        foreach (array_keys($item) as $key) {
+            if (!is_string($key) || preg_match('/^[A-Za-z0-9_.-]{1,48}$/D', $key) !== 1) {
+                continue;
+            }
+            $fieldNames[] = $key;
+            if (count($fieldNames) >= 24) {
+                break;
+            }
+        }
+        return 'id-fields[' . implode('; ', $idStates) . ']; fields['
+            . ($fieldNames === [] ? 'none' : implode(', ', $fieldNames)) . ']';
     }
 
     /** @param array<string|int, mixed> $item @return array{contact_id:string,data:array<string,string>} */
