@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace SmsApp\Http\Controllers;
 
 use DateTimeZone;
+use SmsApp\Administration\SenderNumberCsv;
 use PDO;
 use PDOException;
 use SmsApp\Database\AuditLog;
@@ -35,7 +36,7 @@ final class UserAdminController
         $tab = $request->query['tab'] ?? 'users';
         $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create'], true) ? $tab : 'users';
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
-        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate);
+        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request));
     }
 
     public function create(Request $request): Response
@@ -390,7 +391,45 @@ final class UserAdminController
         return Response::redirect('/admin/users?tab=senders');
     }
 
-    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0): Response
+    /** @return array<string,string> */
+    private function senderFilters(Request $request): array
+    {
+        $filters = [];
+        foreach (['number', 'identity', 'assigned'] as $field) {
+            $value = $request->query[$field] ?? '';
+            $filters[$field] = is_string($value) ? substr(trim($value), 0, 128) : '';
+        }
+        $status = $request->query['status'] ?? '';
+        $filters['status'] = is_string($status) && in_array($status, ['active', 'inactive'], true) ? $status : '';
+        return $filters;
+    }
+
+    public function exportSmsNumbers(Request $request): Response
+    {
+        $actor = $this->auth->requireRole('super_admin');
+        $content = (new SenderNumberCsv($this->pdo))->export($this->senderFilters($request));
+        (new AuditLog($this->pdo))->record((int) $actor['id'], 'sms_number.exported', 'sms_number', null, 'csv', $request->remoteAddress, $request->userAgent);
+        return new Response(200, $content, ['Content-Type' => 'text/csv; charset=UTF-8', 'Content-Disposition' => 'attachment; filename="sender-numbers-' . gmdate('Ymd') . '.csv"', 'Cache-Control' => 'no-store, private', 'X-Content-Type-Options' => 'nosniff']);
+    }
+
+    public function importSmsNumbers(Request $request): Response
+    {
+        $actor = $this->auth->requireRole('super_admin');
+        try {
+            $upload = $request->uploadedFile('sender_csv');
+            if ($upload === null || $upload['error'] !== UPLOAD_ERR_OK || $upload['tmp_name'] === '') throw new \SmsApp\Support\HttpException(422, 'sender_csv_upload', 'Choose a CSV file to import.');
+            if (strtolower(pathinfo($upload['name'], PATHINFO_EXTENSION)) !== 'csv' || (PHP_SAPI !== 'cli' && !is_uploaded_file($upload['tmp_name']))) throw new \SmsApp\Support\HttpException(422, 'sender_csv_upload', 'Choose a valid uploaded .csv file.');
+            $count = (new SenderNumberCsv($this->pdo))->import($upload['tmp_name'], (int) $actor['id'], $request->remoteAddress, $request->userAgent);
+            Flash::put('success', sprintf('%d sender row(s) imported.', $count));
+        } catch (\SmsApp\Support\HttpException $e) {
+            Flash::put('error', $e->getMessage());
+        } catch (Throwable $e) {
+            Flash::put('error', 'The CSV could not be imported. No rows were saved.');
+        }
+        return Response::redirect('/admin/users?tab=senders');
+    }
+
+    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = []): Response
     {
         $statement = $this->pdo->query(
             'SELECT u.id, u.username, u.email, u.role, u.status, u.timezone, u.created_at,
@@ -400,15 +439,7 @@ final class UserAdminController
         );
         $users = $statement->fetchAll();
         $linkedUsers = array_values(array_filter($users, static fn (array $candidate): bool => is_string($candidate['ns_user'] ?? null) && $candidate['ns_user'] !== '' && is_string($candidate['ns_domain'] ?? null) && $candidate['ns_domain'] !== ''));
-        $numberStatement = $this->pdo->query(
-            "SELECT sn.id, sn.ns_number, sn.ns_domain, sn.owner_ns_user, sn.label, sn.active,
-                    GROUP_CONCAT(u.username, ', ') AS assigned_users
-             FROM sms_numbers sn
-             LEFT JOIN user_numbers un ON un.sms_number_id = sn.id
-             LEFT JOIN users u ON u.id = un.user_id
-             GROUP BY sn.id ORDER BY sn.active DESC, sn.ns_number"
-        );
-        $smsNumbers = $numberStatement->fetchAll();
+        $smsNumbers = (new SenderNumberCsv($this->pdo))->directory($filters);
         $formValues = [];
         foreach (['username', 'email', 'role', 'ns_user', 'ns_domain', 'timezone'] as $field) {
             $value = $input[$field] ?? ($field === 'role' ? 'user' : ($field === 'timezone' ? (string) ($actor['timezone'] ?? 'UTC') : ''));
@@ -423,6 +454,7 @@ final class UserAdminController
             'userErrors' => $errors,
             'activeTab' => $tab,
             'reactivateNumberId' => $reactivate,
+            'senderFilters' => $filters,
             'users' => $users,
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,

@@ -190,6 +190,8 @@ final class Application
         $router->post('/admin/api/netsapiens/test-token', static fn (): Response => $adminController->testToken());
         $router->get('/admin/users', static fn (Request $request): Response => $userAdminController->index($request));
         $router->post('/admin/users', static fn (Request $request): Response => $userAdminController->create($request));
+        $router->get('/admin/sms-numbers/export', static fn (Request $request): Response => $userAdminController->exportSmsNumbers($request));
+        $router->post('/admin/sms-numbers/import', static fn (Request $request): Response => $userAdminController->importSmsNumbers($request));
         $router->post('/admin/sms-numbers', static fn (Request $request): Response => $userAdminController->addSmsNumber($request));
         $router->post('/admin/sms-numbers/{id}/deactivate', static fn (Request $request, array $params): Response => $userAdminController->deactivateSmsNumber($request, $params));
         $router->post('/admin/users/{id}/role', static fn (Request $request, array $params): Response => $userAdminController->setRole($request, $params));

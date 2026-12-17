@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+use SmsApp\Administration\SenderNumberCsv;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -4357,6 +4358,57 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($manila, 'Mar 10, 2024 · 2:30 PM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Mar 10, 2024 · 6:30 AM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
+});
+
+$suite->run('sender CSV filters, import, rollback, and spreadsheet safety', function () use ($suite): void {
+    $pdo = phase4Database();
+    $other = insertPhase5Owner($pdo, 'sender-csv-target', 'sender-csv@example.invalid', 'bob', 'other.invalid', '15550002222');
+    $csv = new SenderNumberCsv($pdo);
+    $suite->same(1, count($csv->directory(['number' => '76543', 'identity' => 'alice@example', 'assigned' => 'outbound-owner', 'status' => 'active'])));
+    $suite->same(0, count($csv->directory(['identity' => 'bob', 'status' => 'inactive'])));
+    $suite->same(1, count($csv->directory(['number' => '+1 (555) 765-4321'])));
+    $pdo->exec("UPDATE sms_numbers SET label = '=DANGEROUS' WHERE id = 1");
+    $export = $csv->export(['assigned' => 'outbound-owner']);
+    $suite->true(str_contains($export, "'=DANGEROUS"));
+    $suite->true(!str_contains($export, '15550002222'));
+    $path = tempnam(sys_get_temp_dir(), 'sender-csv-');
+    try {
+        file_put_contents($path, "number,username,label,status\n15554443333,sender-csv-target,Help,active\n");
+        $suite->same(1, $csv->import($path, 1, '127.0.0.1', 'test'));
+        $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15554443333' AND owner_ns_user = 'bob'")->fetchColumn());
+        $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'sms_number.imported'")->fetchColumn());
+        file_put_contents($path, "number,username,label,status\n15556667777,sender-csv-target,New,active\n15557654321,sender-csv-target,Transfer,active\n");
+        $suite->throws(static fn () => $csv->import($path, 1, '', ''));
+        $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15556667777'")->fetchColumn());
+        $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
+        file_put_contents($path, "number,username,status\n15557654321,outbound-owner,inactive\n");
+        $suite->throws(static fn () => $csv->import($path, 1, '', ''));
+        $suite->same(1, (int) $pdo->query('SELECT active FROM sms_numbers WHERE id = 1')->fetchColumn());
+        file_put_contents($path, "number,username\n15554443333,missing-user\n");
+        $suite->throws(static fn () => $csv->import($path, 1, '', ''));
+    } finally { if (is_string($path)) unlink($path); }
+    $oldSession = $_SESSION;
+    $pdo->exec("UPDATE users SET role = 'super_admin' WHERE id = 1");
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $admin = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $request = new Request('GET', '/admin/users', ['tab' => 'senders', 'assigned' => 'sender-csv-target', 'status' => 'active'], [], [], '', '');
+        $page = $admin->index($request);
+        $suite->true(str_contains($page->body, 'id="sender-filter-assigned"'));
+        $suite->true(str_contains($page->body, 'assigned=sender-csv-target&amp;status=active'));
+        $suite->true(!str_contains($page->body, '15557654321'));
+        $export = $admin->exportSmsNumbers($request);
+        $suite->true(str_contains($export->body, '15550002222'));
+        $suite->true(!str_contains($export->body, '15557654321'));
+        $suite->same('no-store, private', $export->headers['Cache-Control']);
+    } finally { $_SESSION = $oldSession; }
+    $_SESSION = ['user_id' => $other, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $controller = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $request = new Request('GET', '/admin/sms-numbers/export', [], [], [], '', '');
+        $suite->throws(static fn () => $controller->exportSmsNumbers($request));
+        $suite->throws(static fn () => $controller->importSmsNumbers($request));
+    } finally { $_SESSION = $oldSession; }
 });
 
 $suite->run('sender reassignment requires confirmation and revokes old access atomically', function () use ($suite): void {

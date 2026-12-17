@@ -7,6 +7,10 @@ $activeNumbers = count(array_filter($registeredNumbers, static fn (array $number
 $linkedAccounts = is_array($linkedUsers ?? null) ? $linkedUsers : [];
 $userErrors = is_array($userErrors ?? null) ? $userErrors : [];
 $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
+$senderFilters = is_array($senderFilters ?? null) ? $senderFilters : [];
+$senderExportQuery = http_build_query(array_filter($senderFilters, static fn ($value): bool => is_string($value) && $value !== ''), '', '&', PHP_QUERY_RFC3986);
+$senderExportUrl = app_url('/admin/sms-numbers/export' . ($senderExportQuery !== '' ? '?' . $senderExportQuery : ''));
+
 $activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create'], true) ? $activeTab : 'users';
 $reactivateNumber = null;
 foreach ($registeredNumbers as $number) {
@@ -146,7 +150,7 @@ $formatSender = static function (string $number): string {
     <section class="panel user-admin-section" id="sender-numbers" aria-labelledby="sender-numbers-heading">
         <div class="panel-heading user-admin-panel-heading">
             <div><div class="eyebrow">Outbound access</div><h2 id="sender-numbers-heading">Sender numbers</h2></div>
-            <span class="user-admin-count-pill"><?= $activeNumbers ?> active <span aria-hidden="true">·</span> <?= count($registeredNumbers) ?> registered</span>
+            <span class="user-admin-count-pill"><?= $activeNumbers ?> active <span aria-hidden="true">·</span> <?= count($registeredNumbers) ?> shown</span>
         </div>
         <p class="user-admin-section-intro">Register only numbers provisioned for the selected NetSapiens user and domain. SMSApp does not discover or provision provider numbers. Only matching active assignments are available to senders.</p>
         <details class="user-admin-register-panel" id="register-number"<?= $reactivateNumber !== null ? ' open' : '' ?>>
@@ -171,8 +175,30 @@ $formatSender = static function (string $number): string {
                 <?php endif; ?>
             </form>
         </details>
+        <form action="<?= e(app_url('/admin/users')) ?>" method="get" class="user-admin-sender-filters" aria-label="Filter sender numbers">
+            <input type="hidden" name="tab" value="senders">
+            <div class="field"><label for="sender-filter-number">Number or label</label><input id="sender-filter-number" name="number" maxlength="128" value="<?= e((string) ($senderFilters['number'] ?? '')) ?>"></div>
+            <div class="field"><label for="sender-filter-identity">Provider identity</label><input id="sender-filter-identity" name="identity" maxlength="128" value="<?= e((string) ($senderFilters['identity'] ?? '')) ?>" placeholder="user@domain"></div>
+            <div class="field"><label for="sender-filter-assigned">Assigned user</label><input id="sender-filter-assigned" name="assigned" maxlength="128" value="<?= e((string) ($senderFilters['assigned'] ?? '')) ?>"></div>
+            <div class="field"><label for="sender-filter-status">Status</label><select id="sender-filter-status" name="status"><option value="">All statuses</option><option value="active" <?= ($senderFilters['status'] ?? '') === 'active' ? 'selected' : '' ?>>Active</option><option value="inactive" <?= ($senderFilters['status'] ?? '') === 'inactive' ? 'selected' : '' ?>>Inactive</option></select></div>
+            <div class="button-row"><button class="button button-secondary button-small" type="submit">Apply filters</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=senders')) ?>">Clear</a></div>
+        </form>
+        <details class="user-admin-register-panel user-admin-csv-panel">
+            <summary class="user-admin-register-toggle">Import / export CSV</summary>
+            <div class="user-admin-csv-content">
+                <p class="user-admin-inline-help">Import up to 1,000 provider-authorized numbers (1 MB). Required columns: <code>number</code>, <code>username</code>; optional: <code>label</code>, <code>ns_user</code>, <code>ns_domain</code>, <code>status</code> (active or inactive). The username must already be linked. All rows succeed together or none are saved.</p>
+                <p class="user-admin-inline-help">Imports cannot transfer an existing number to another identity or change its status. Use the individual actions instead. Unassigned export rows need a linked username before import. Spreadsheet-safe exports may prefix formula-like text with an apostrophe.</p>
+                <form action="<?= e(app_url('/admin/sms-numbers/import')) ?>" method="post" enctype="multipart/form-data" class="user-admin-csv-form">
+                    <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                    <div class="field"><label for="sender-csv">CSV file</label><input id="sender-csv" name="sender_csv" type="file" accept=".csv,text/csv" required></div>
+                    <button class="button button-primary button-small" type="submit">Import CSV</button>
+                    <a class="button button-secondary button-small" href="<?= e(app_url('/assets/sender-numbers-template.csv')) ?>" download>Download template</a>
+                    <a class="button button-secondary button-small" href="<?= e($senderExportUrl) ?>">Export <?= $senderExportQuery !== '' ? 'filtered ' : '' ?>CSV</a>
+                </form>
+            </div>
+        </details>
         <?php if ($registeredNumbers === []): ?>
-            <div class="user-admin-empty" role="status"><strong>No sender numbers have been registered.</strong><p>Register a provider-authorized number after linking a local account to its NetSapiens identity.</p></div>
+            <div class="user-admin-empty" role="status"><strong>No sender numbers match this view.</strong><p>Clear filters or register a provider-authorized number after linking a local account to its NetSapiens identity.</p></div>
         <?php else: ?>
             <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
                 <thead><tr><th scope="col">Sender number</th><th scope="col">NetSapiens identity</th><th scope="col">Assigned accounts</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
