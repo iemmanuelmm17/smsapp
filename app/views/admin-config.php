@@ -52,7 +52,7 @@ $configValue = static fn (string $key): string => (string) ($configValues[$key] 
                 <div class="admin-config-panel-heading"><span class="admin-config-section-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="8" cy="6" r="1.5" fill="currentColor"/><circle cx="15" cy="12" r="1.5" fill="currentColor"/><circle cx="10" cy="18" r="1.5" fill="currentColor"/></svg></span><div><div class="eyebrow">01 · Application</div><h2 id="general-settings-heading">General settings</h2><p>Set the app identity, default time zone, and canonical public address.</p></div></div>
                 <div class="field-grid admin-config-field-grid">
                     <div class="field"><label for="app_name">Application name</label><input id="app_name" name="app_name" maxlength="60" required value="<?= e($configValue('app_name')) ?>"></div>
-                    <div class="field"><label for="timezone">Default timezone</label><input id="timezone" name="timezone" maxlength="64" required value="<?= e($configValue('timezone')) ?>" aria-describedby="timezone-help"><span class="field-help" id="timezone-help">Use an IANA timezone, for example Asia/Manila.</span></div>
+                    <div class="field"><label for="timezone">Default timezone</label><input id="timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" required value="<?= e($configValue('timezone')) ?>" aria-describedby="timezone-help"><span class="field-help" id="timezone-help">Start typing to search IANA timezones, for example Asia/Manila.</span></div>
                     <div class="field field-wide"><label for="public_url">Canonical public app URL</label><input id="public_url" name="public_url" type="url" maxlength="500" placeholder="https://sms.example.com/smsapp" value="<?= e($configValue('public_url')) ?>" aria-describedby="public-url-help"><span class="field-help" id="public-url-help">Required for event subscriptions. Include the app mount (for example /smsapp), without credentials, query, or fragment. HTTP is allowed for development, but exposes webhook secrets and message data; use HTTPS for production. Email notifications require HTTPS.</span></div>
                 </div>
             </section>
@@ -157,3 +157,4 @@ $configValue = static fn (string $key): string => (string) ($configValues[$key] 
         <?php endif; ?>
     </section>
 </div>
+<?php require __DIR__ . '/partials/timezone-suggestions.php'; ?>

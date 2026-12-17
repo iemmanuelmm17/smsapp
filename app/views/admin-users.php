@@ -115,7 +115,7 @@ $formatSender = static function (string $number): string {
                                     <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                                     <div class="field"><label for="ns_user_<?= $managedUserId ?>">NetSapiens username</label><input id="ns_user_<?= $managedUserId ?>" name="ns_user" maxlength="255" placeholder="Provider username" value="<?= e($providerUser) ?>"></div>
                                     <div class="field"><label for="ns_domain_<?= $managedUserId ?>">NetSapiens domain</label><input id="ns_domain_<?= $managedUserId ?>" name="ns_domain" maxlength="255" placeholder="domain.example" value="<?= e($providerDomain) ?>"></div>
-                                    <div class="field"><label for="ns_timezone_<?= $managedUserId ?>">Provider timezone</label><input id="ns_timezone_<?= $managedUserId ?>" name="timezone" maxlength="64" placeholder="IANA timezone" value="<?= e((string) ($managedUser['ns_timezone'] ?? $managedUser['timezone'] ?? 'UTC')) ?>"></div>
+                                    <div class="field"><label for="ns_timezone_<?= $managedUserId ?>">Provider timezone</label><input id="ns_timezone_<?= $managedUserId ?>" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" placeholder="IANA timezone" value="<?= e((string) ($managedUser['ns_timezone'] ?? $managedUser['timezone'] ?? 'UTC')) ?>"></div>
                                     <button class="button button-small button-secondary" type="submit">Save provider link</button>
                                 </form>
                                 <p class="user-admin-control-help">Enter both username and domain to link. Leave both blank to unlink.</p>
@@ -213,7 +213,7 @@ $formatSender = static function (string $number): string {
                     <div class="field"><label for="new_username">Username</label><input id="new_username" name="username" minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]+" required autocomplete="username" value="<?= e((string) ($userFormValues['username'] ?? '')) ?>"><span class="field-help">3 to 64 letters, numbers, dots, underscores, or hyphens.</span></div>
                     <div class="field"><label for="new_email">Email</label><input id="new_email" name="email" type="email" maxlength="254" autocomplete="email" required value="<?= e((string) ($userFormValues['email'] ?? '')) ?>"></div>
                     <div class="field"><label for="new_role">Role</label><select id="new_role" name="role"><option value="user" <?= ($userFormValues['role'] ?? 'user') === 'user' ? 'selected' : '' ?>>User</option><option value="admin" <?= ($userFormValues['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option><option value="super_admin" <?= ($userFormValues['role'] ?? '') === 'super_admin' ? 'selected' : '' ?>>Super Admin</option></select><span class="field-help">Choose the minimum access needed for this account.</span></div>
-                    <div class="field"><label for="new_timezone">Timezone</label><input id="new_timezone" name="timezone" maxlength="64" list="user-timezones" autocomplete="off" required value="<?= e((string) ($userFormValues['timezone'] ?? 'UTC')) ?>"><span class="field-help">Start typing to search available timezones.</span></div>
+                    <div class="field"><label for="new_timezone">Timezone</label><input id="new_timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" required value="<?= e((string) ($userFormValues['timezone'] ?? 'UTC')) ?>"><span class="field-help">Start typing to search available timezones.</span></div>
                 </div>
             </fieldset>
             <fieldset>
@@ -233,9 +233,9 @@ $formatSender = static function (string $number): string {
                 </div>
                 <p class="user-admin-password-feedback" data-password-feedback aria-live="polite" hidden><span data-password-length>○ At least 14 characters</span> <span data-password-match>○ Passwords match</span></p>
             </fieldset>
-            <datalist id="user-timezones"><?php foreach (($timezones ?? []) as $timezone): ?><option value="<?= e((string) $timezone) ?>"></option><?php endforeach; ?></datalist>
             <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Create account</button></div>
         </form>
     </section>
     <?php endif; ?>
 </div>
+<?php require __DIR__ . '/partials/timezone-suggestions.php'; ?>

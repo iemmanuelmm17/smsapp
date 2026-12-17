@@ -4415,6 +4415,9 @@ $suite->run('user management views separate accounts, creation, and sender actio
     };
     $accounts = $render('users');
     $suite->true(str_contains($accounts, 'data-user-search'));
+    $suite->true(str_contains($accounts, 'id="ns_timezone_1" name="timezone" maxlength="64" list="timezone-suggestions"'));
+    $suite->true(str_contains($accounts, '<option value="Asia/Manila">'));
+
     $suite->true(str_contains($accounts, '&lt;Admin&gt;'));
     $suite->true(str_contains($accounts, '<details class="user-admin-account-card"'));
     $suite->true(str_contains($accounts, '/admin/users/1/password'));
@@ -4428,10 +4431,37 @@ $suite->run('user management views separate accounts, creation, and sender actio
     $suite->true(str_contains($senders, 'Reactivate / assign'));
     $suite->true(!str_contains($senders, 'id="managed-users"'));
     $create = $render('create');
-    $suite->true(str_contains($create, 'list="user-timezones"'));
+    $suite->true(str_contains($create, 'list="timezone-suggestions"'));
     $suite->true(str_contains($create, 'value="Asia/Manila"'));
     $suite->true(str_contains($create, 'data-password-feedback'));
     $suite->true(!str_contains($create, 'id="sender-numbers"'));
+});
+
+$suite->run('timezone suggestions are available across configuration, setup, and automation', function () use ($suite): void {
+    $render = static function (string $view): string {
+        $timezones = ['UTC', 'Asia/Manila', 'America/New_York'];
+        $csrfToken = 'test';
+        $configValues = ['timezone' => 'Asia/Manila'];
+        $installerInput = ['timezone' => 'America/New_York'];
+        $senders = [['ns_number' => '15551234567', 'label' => 'Test']];
+        $activeView = 'automation';
+        $preferences = ['timezone' => 'Asia/Manila'];
+        $editingRule = ['id' => 1, 'timezone' => 'America/New_York'];
+        ob_start();
+        require dirname(__DIR__) . '/app/views/' . $view . '.php';
+        return (string) ob_get_clean();
+    };
+    foreach (['admin-config', 'installer', 'outbound'] as $view) {
+        $html = $render($view);
+        $suite->true(str_contains($html, '<datalist id="timezone-suggestions">'));
+        $suite->true(str_contains($html, '<option value="Asia/Manila">'));
+        $suite->true(str_contains($html, 'list="timezone-suggestions"'));
+    }
+    $suite->true(str_contains($render('admin-config'), 'value="Asia/Manila"'));
+    $suite->true(str_contains($render('installer'), 'value="America/New_York"'));
+    $automation = $render('outbound');
+    $suite->true(str_contains($automation, 'id="quiet_timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" value="Asia/Manila"'));
+    $suite->true(str_contains($automation, 'id="rule_timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" value="America/New_York"'));
 });
 
 $suite->run('Phase 8 security headers are centralized, restrictive, and HTTPS-aware', function () use ($suite): void {

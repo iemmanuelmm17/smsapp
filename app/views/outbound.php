@@ -8,7 +8,6 @@ $replyRules = is_array($autoReplyRules ?? null) ? $autoReplyRules : [];
 $scheduledRows = is_array($scheduledMessages ?? null) ? $scheduledMessages : [];
 $campaignRows = is_array($campaigns ?? null) ? $campaigns : [];
 $recentConsentRows = is_array($recentConsents ?? null) ? $recentConsents : [];
-$timezoneOptions = is_array($timezones ?? null) ? $timezones : ['UTC'];
 $queuedMessageCount = count(array_filter($scheduledRows, static fn (array $row): bool => in_array((string) ($row['status'] ?? ''), ['queued', 'claimed'], true)));
 $activeCampaignCount = count(array_filter($campaignRows, static fn (array $row): bool => in_array((string) ($row['status'] ?? ''), ['queued', 'running'], true)));
 $editing = is_array($editingRule ?? null) ? $editingRule : null;
@@ -242,9 +241,7 @@ $activeViewLabel = $outboundViews[$activeView];
             <div class="field-grid">
                 <div class="field"><label for="quiet_start">Quiet from</label><input id="quiet_start" name="quiet_hours_start" type="time" value="<?= e($preferences['quiet_hours_start'] ?? '21:00') ?>" required></div>
                 <div class="field"><label for="quiet_end">Quiet until</label><input id="quiet_end" name="quiet_hours_end" type="time" value="<?= e($preferences['quiet_hours_end'] ?? '08:00') ?>" required></div>
-                <div class="field"><label for="quiet_timezone">Timezone</label><select id="quiet_timezone" name="timezone" required>
-                    <?php foreach ($timezoneOptions as $timezone): ?><option value="<?= e($timezone) ?>" <?= $timezone === ($preferences['timezone'] ?? 'UTC') ? 'selected' : '' ?>><?= e($timezone) ?></option><?php endforeach; ?>
-                </select></div>
+                <div class="field"><label for="quiet_timezone">Timezone</label><input id="quiet_timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" value="<?= e((string) ($preferences['timezone'] ?? 'UTC')) ?>" required><span class="field-help">Start typing to search available timezones.</span></div>
             </div>
             <div class="button-row"><button class="button button-secondary" type="submit">Save quiet hours</button></div>
         </form>
@@ -267,7 +264,7 @@ $activeViewLabel = $outboundViews[$activeView];
                 <div class="field"><label for="rule_schedule_type">Schedule</label><select id="rule_schedule_type" name="schedule_type" required><option value="weekly" <?= ($editing['schedule_type'] ?? 'weekly') === 'weekly' ? 'selected' : '' ?>>Weekly windows</option><option value="date_range" <?= ($editing['schedule_type'] ?? '') === 'date_range' ? 'selected' : '' ?>>Date range</option></select></div>
                 <div class="field"><label for="rule_starts_at">Active from (optional for weekly)</label><input id="rule_starts_at" name="starts_at" type="date" value="<?= e($editing['starts_at'] ?? '') ?>"></div>
                 <div class="field"><label for="rule_ends_at">Active through (end date inclusive)</label><input id="rule_ends_at" name="ends_at" type="date" value="<?= e($editing['ends_at'] ?? '') ?>"></div>
-                <div class="field"><label for="rule_timezone">Schedule timezone</label><select id="rule_timezone" name="timezone" required><?php foreach ($timezoneOptions as $timezone): ?><option value="<?= e($timezone) ?>" <?= $timezone === $selectedRuleTimezone ? 'selected' : '' ?>><?= e($timezone) ?></option><?php endforeach; ?></select></div>
+                <div class="field"><label for="rule_timezone">Schedule timezone</label><input id="rule_timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" value="<?= e($selectedRuleTimezone) ?>" required><span class="field-help">Start typing to search available timezones.</span></div>
                 <div class="field"><label for="rule_cooldown">Cooldown (hours)</label><input id="rule_cooldown" name="cooldown_hours" type="number" min="0" max="8760" value="<?= e($editing['cooldown_hours'] ?? 24) ?>" required><span class="field-help">Set 0 to disable cooldown.</span></div>
             </div>
             <div class="field"><label for="rule_keywords">Keyword triggers</label><textarea id="rule_keywords" name="keywords" rows="3" maxlength="4000" required placeholder="hours&#10;open now"><?= e($editing !== null ? implode("\n", $editing['triggers'] ?? []) : '') ?></textarea><span class="field-help">One keyword or phrase per line. Matching is case-insensitive and uses substring matching. STOP, START, and HELP are reserved compliance keywords.</span></div>
@@ -366,3 +363,4 @@ $activeViewLabel = $outboundViews[$activeView];
 </section>
 <?php endif; ?>
 </div>
+<?php require __DIR__ . '/partials/timezone-suggestions.php'; ?>

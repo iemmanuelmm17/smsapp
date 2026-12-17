@@ -51,11 +51,7 @@ $installerTimezone = isset($installerInput['timezone']) && is_string($installerI
                 <legend><span class="installer-fieldset-number">01</span>Workspace details</legend>
                 <div class="field-grid installer-field-grid">
                     <div class="field"><label for="app_name">App name</label><input id="app_name" name="app_name" type="text" maxlength="60" required value="<?= e($installerAppName) ?>"></div>
-                    <div class="field"><label for="timezone">Default timezone</label><select id="timezone" name="timezone">
-                        <?php foreach ($timezones as $timezone): ?>
-                            <option value="<?= e((string) $timezone) ?>" <?= $installerTimezone === $timezone ? 'selected' : '' ?>><?= e((string) $timezone) ?></option>
-                        <?php endforeach; ?>
-                    </select></div>
+                    <div class="field"><label for="timezone">Default timezone</label><input id="timezone" name="timezone" maxlength="64" list="timezone-suggestions" autocomplete="off" value="<?= e($installerTimezone) ?>" required><span class="field-help">Start typing to search available timezones.</span></div>
                 </div>
             </fieldset>
 
@@ -79,3 +75,4 @@ $installerTimezone = isset($installerInput['timezone']) && is_string($installerI
         <div><strong>Before exposing the site</strong><p>Configure Apache to serve only the <code>public</code> directory (as a document root or a subdirectory Alias). Do not expose the project root or its private <code>config</code>, <code>data</code>, <code>logs</code>, and <code>storage</code> folders.</p></div>
     </aside>
 </div>
+<?php require __DIR__ . '/partials/timezone-suggestions.php'; ?>
