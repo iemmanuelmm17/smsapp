@@ -136,7 +136,7 @@ final class ContactsService
             $contactId = (string) ($providerData['contact_id'] ?? '');
             unset($providerData['contact_id']);
         } elseif ($scope === 'shared') {
-            $providerData = $this->createRemoteContact('shared', (string) $identity['ns_domain'], '', $data);
+            $providerData = $this->createRemoteContact('shared', (string) $identity['ns_domain'], (string) $identity['ns_user'], $data);
             $contactId = (string) ($providerData['contact_id'] ?? '');
             unset($providerData['contact_id']);
         }
@@ -253,7 +253,7 @@ final class ContactsService
         return $scope;
     }
 
-    /** Fetches both documented address books before replacing any cache rows. @return array{personal:int,shared:int,removed:int} */
+    /** Fetches the linked user's full address book, partitions shared-domain records, and refreshes both scopes atomically. @return array{personal:int,shared:int,removed:int} */
     public function sync(int $ownerId): array
     {
         $identity = $this->identityFor($ownerId);
@@ -261,25 +261,20 @@ final class ContactsService
             throw new HttpException(409, 'netsapiens_link_required', 'Link this account to a NetSapiens user and domain before synchronizing contacts.');
         }
 
-        // The v44.4 user list can include shared rows. The separately documented domain
-        // list is authoritative for shared scope, so filter those IDs out of the personal cache.
-        $personalResponse = $this->provider->listPersonalContacts($identity['ns_domain'], $identity['ns_user']);
-        $sharedResponse = $this->provider->listSharedContacts($identity['ns_domain']);
-        $sharedItems = $this->contactList($sharedResponse);
-        $personalItems = $this->contactList($personalResponse);
-
+        // This user-scoped address book returns both personal and domain-shared contacts.
+        // The reserved shared_domain tag is the provider's marker for the shared cache scope.
+        $providerResponse = $this->provider->listPersonalContacts($identity['ns_domain'], $identity['ns_user']);
+        $providerItems = $this->contactList($providerResponse);
         $shared = [];
-        foreach ($sharedItems as $index => $item) {
-            $parsed = $this->parseSyncedContact($item, 'shared', $index + 1);
-            $shared[$parsed['contact_id']] = $parsed;
-        }
         $personal = [];
-        foreach ($personalItems as $index => $item) {
-            $parsed = $this->parseSyncedContact($item, 'personal', $index + 1);
-            if (isset($shared[$parsed['contact_id']]) || $this->truthy($item['is-shared'] ?? $item['is_shared'] ?? false)) {
-                continue;
+        foreach ($providerItems as $index => $item) {
+            $parsed = $this->parseSyncedContact($item, 'user', $index + 1);
+            if ($this->hasProviderTag($parsed['data']['tags'], 'shared_domain')) {
+                $parsed['data']['tags'] = $this->withoutProviderTag($parsed['data']['tags'], 'shared_domain');
+                $shared[$parsed['contact_id']] = $parsed;
+            } else {
+                $personal[$parsed['contact_id']] = $parsed;
             }
-            $personal[$parsed['contact_id']] = $parsed;
         }
 
         $now = gmdate('Y-m-d\TH:i:s\Z');
@@ -924,13 +919,12 @@ final class ContactsService
             : $this->provider->createSharedContact($domain, $payload);
         $remote = $this->providerContactFromResponse($response);
         if ($remote === null || $remote['contact_id'] === '') {
-            $list = $scope === 'personal'
-                ? $this->provider->listPersonalContacts($domain, $user)
-                : $this->provider->listSharedContacts($domain);
+            $list = $this->provider->listPersonalContacts($domain, $user);
             $matches = [];
             foreach ($this->contactList($list) as $item) {
                 $candidate = $this->parseProviderContact($item);
-                if ($scope === 'personal' && $this->truthy($item['is-shared'] ?? $item['is_shared'] ?? false)) {
+                $isDomainShared = $this->hasProviderTag($candidate['data']['tags'], 'shared_domain');
+                if (($scope === 'shared' && !$isDomainShared) || ($scope === 'personal' && $isDomainShared)) {
                     continue;
                 }
                 if ($this->sameProviderFields($candidate['data'], $input)) {
@@ -942,6 +936,9 @@ final class ContactsService
                 throw new NetSapiensException('contact_create_id_unresolved');
             }
             $remote = $matches[0];
+        }
+        if ($scope === 'shared') {
+            $remote['data']['tags'] = $this->withoutProviderTag($remote['data']['tags'], 'shared_domain');
         }
         $resolved = $input;
         foreach ($remote['data'] as $field => $value) {
@@ -992,6 +989,27 @@ final class ContactsService
             }
         }
         throw new NetSapiensException('invalid_contact_list_response');
+    }
+
+    private function hasProviderTag(string $tagList, string $expectedTag): bool
+    {
+        $tags = preg_split('/\s*[,;|]+\s*/u', trim($tagList), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        foreach ($tags as $tag) {
+            if (strcasecmp(trim($tag), $expectedTag) === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function withoutProviderTag(string $tagList, string $excludedTag): string
+    {
+        $tags = preg_split('/\s*[,;|]+\s*/u', trim($tagList), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $tags = array_values(array_filter(
+            $tags,
+            static fn (string $tag): bool => strcasecmp(trim($tag), $excludedTag) !== 0
+        ));
+        return implode(', ', $tags);
     }
 
     /** @param array<string|int, mixed> $item @return array{contact_id:string,data:array<string,string>} */

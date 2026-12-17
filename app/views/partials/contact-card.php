@@ -13,6 +13,9 @@ $groupIds = is_array($contact['group_ids'] ?? null) ? $contact['group_ids'] : []
 $groupNames = is_array($contact['group_names'] ?? null) ? $contact['group_names'] : [];
 $contactShares = is_array($contact['shares'] ?? null) ? $contact['shares'] : [];
 $tagValues = $formatContactTags($contactData['tags'] ?? '');
+if ($scope === 'shared') {
+    $tagValues = array_values(array_filter($tagValues, static fn (string $tag): bool => strcasecmp($tag, 'shared_domain') !== 0));
+}
 $editableTags = implode(', ', $tagValues);
 $phoneItems = [];
 foreach (['cell_phone' => 'Mobile', 'work_phone' => 'Work', 'home_phone' => 'Home', 'fax_phone' => 'Fax'] as $field => $label) {

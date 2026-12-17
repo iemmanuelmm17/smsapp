@@ -107,7 +107,31 @@ final class FakeMessagingProvider implements MessagingProviderInterface, Provide
         if ($this->contactListFailure !== null) {
             throw $this->contactListFailure;
         }
-        return $this->personalContacts;
+        $contacts = $this->personalContacts;
+        $knownIds = [];
+        foreach ($contacts as $contact) {
+            $id = $contact['unique-id'] ?? $contact['unique_id'] ?? null;
+            if (is_string($id) || is_numeric($id)) {
+                $knownIds[trim((string) $id)] = true;
+            }
+        }
+        foreach ($this->sharedContacts as $contact) {
+            $id = $contact['unique-id'] ?? $contact['unique_id'] ?? null;
+            $id = is_string($id) || is_numeric($id) ? trim((string) $id) : '';
+            if ($id !== '' && isset($knownIds[$id])) {
+                continue;
+            }
+            $tags = trim((string) ($contact['tags'] ?? ''));
+            $tagTokens = preg_split('/\s*[,;|]+\s*/u', $tags, -1, PREG_SPLIT_NO_EMPTY) ?: [];
+            if (!in_array('shared_domain', array_map('strtolower', $tagTokens), true)) {
+                $contact['tags'] = 'shared_domain,' . $tags;
+            }
+            $contacts[] = $contact;
+            if ($id !== '') {
+                $knownIds[$id] = true;
+            }
+        }
+        return $contacts;
     }
 
     public function listSharedContacts(string $domain): array

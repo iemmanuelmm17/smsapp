@@ -2258,7 +2258,7 @@ $suite->run('NetSapiens v44.4 contact methods use documented routes and payloads
     $suite->same(202, $client->createSharedContact('example.invalid', $payload)['code'] ?? null);
     $suite->same(202, $client->updateSharedContact('example.invalid', 'shared-1', $payload)['code'] ?? null);
     $client->deleteSharedContact('example.invalid', 'shared-1');
-    $suite->true(str_ends_with($transport->requests[0]['url'], '/domains/example.invalid/users/alice/contacts?includeDomain=false'));
+    $suite->true(str_ends_with($transport->requests[0]['url'], '/domains/example.invalid/users/alice/contacts'));
     $suite->true(str_ends_with($transport->requests[1]['url'], '/domains/example.invalid/contacts'));
     $suite->same('POST', $transport->requests[4]['method']);
     $suite->true(str_ends_with($transport->requests[4]['url'], '/domains/example.invalid/users/alice/contacts'));
@@ -2316,7 +2316,12 @@ $suite->run('Phase 6 personal and shared contact CRUD preserves app-only metadat
     ]), 'shared');
     $suite->same('shared', $shared['scope']);
     $suite->same(null, $shared['owner_user_id']);
+    $suite->same('shared-1', $shared['ns_contact_id']);
+    $suite->same('', $shared['data']['tags']);
     $suite->same('shared app note', $shared['data']['notes']);
+    $listCalls = array_values(array_filter($provider->calls, static fn (array $call): bool => $call['operation'] === 'listPersonalContacts'));
+    $suite->same('example.invalid/alice', $listCalls[array_key_last($listCalls)]['id'] ?? null);
+    $suite->same([], array_values(array_filter($provider->calls, static fn (array $call): bool => $call['operation'] === 'listSharedContacts')));
     $sharedId = (int) $shared['id'];
     $updatedShared = $service->updateContact($alice, $sharedId, [
         'first_name' => 'Domain', 'middle_name' => '', 'last_name' => 'Contact', 'email' => 'domain@example.invalid',
@@ -2344,7 +2349,11 @@ $suite->run('Phase 6 contact sync is atomic, tenant-scoped, and keeps app metada
         'phonenumber-cell' => '', 'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => 'provider-tag',
         'created-datetime' => '2024-01-02T03:04:05Z',
     ], [
-        'unique-id' => 'shared-1', 'is-shared' => 'yes', 'name-first-name' => 'Domain', 'name-last-name' => 'Shared',
+        'unique-id' => 'shared-1', 'shared' => true,
+        'name-first-name' => 'Domain', 'name-middle-name' => '', 'name-last-name' => 'Shared',
+        'email' => 'shared@example.invalid', 'company' => '', 'phonenumber-work' => '', 'phonenumber-cell' => '',
+        'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => 'shared_domain,,post,',
+        'created-datetime' => '2024-02-03T00:00:00Z',
     ]];
     $provider->sharedContacts = [[
         'unique-id' => 'shared-1', 'name-first-name' => 'Domain', 'name-middle-name' => '', 'name-last-name' => 'Shared',
@@ -2379,6 +2388,7 @@ $suite->run('Phase 6 contact sync is atomic, tenant-scoped, and keeps app metada
     $suite->same('Contact', $legacyContact['data']['last_name'] ?? null);
     $suite->same('15550000001', $legacyContact['data']['work_phone'] ?? null);
     $suite->same('shared-1', $shared['ns_contact_id'] ?? null);
+    $suite->same('post', $shared['data']['tags'] ?? null);
     $suite->same(1, count($service->contacts($alice, '%')));
     $suite->same(1, count($service->contacts($alice, '_')));
     $personalId = (int) $personal['id'];
@@ -2406,10 +2416,10 @@ $suite->run('Phase 6 contact sync is atomic, tenant-scoped, and keeps app metada
     $suite->throws(static fn () => $service->sync($alice));
     $suite->same($beforeFailure, $service->contacts($alice));
     $provider->personalContacts = [];
-    $provider->sharedContactListFailure = new NetSapiensException('provider_error', 503);
+    $provider->personalContactListFailure = new NetSapiensException('provider_error', 503);
     $suite->throws(static fn () => $service->sync($alice));
     $suite->same($beforeFailure, $service->contacts($alice));
-    $provider->sharedContactListFailure = null;
+    $provider->personalContactListFailure = null;
     $provider->sharedContacts = [];
     $result = $service->sync($alice);
     $suite->same(3, $result['removed']);
@@ -2629,16 +2639,29 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         $invalidEdit = $render(['view' => 'groups', 'edit' => (string) $contactId]);
         $suite->true(str_contains($invalidEdit, 'data-auto-edit=""'));
 
+        $provider->personalContacts = [[
+            'unique-id' => 'shared-ui-contact-1',
+            'name-first-name' => 'Domain', 'name-middle-name' => '', 'name-last-name' => 'Contact',
+            'email' => '', 'company' => '', 'phonenumber-work' => '', 'phonenumber-cell' => '15551234567',
+            'phonenumber-fax' => '', 'phonenumber-home' => '', 'tags' => 'shared_domain,,post,',
+            'created-datetime' => '2024-01-02T03:04:05Z',
+        ]];
+        $service->sync($ownerId);
+        $sharedDirectory = $render(['view' => 'directory']);
+        $suite->true(str_contains($sharedDirectory, 'NetSapiens · shared'));
+        $suite->true(str_contains($sharedDirectory, 'class="contact-tag">post</span>'));
+        $suite->true(!str_contains($sharedDirectory, 'class="contact-tag">shared_domain</span>'));
+
         $beforeSyncFailure = $service->contacts($ownerId);
-        $provider->sharedContactListFailure = new NetSapiensException('provider_error', 403);
+        $provider->personalContactListFailure = new NetSapiensException('provider_error', 403);
         $syncResponse = $controller->sync(new Request('POST', '/app/contacts/sync', [], [], [], '127.0.0.1', 'Contacts workspace UI test'));
         $syncFailure = Flash::take();
         $suite->same(303, $syncResponse->status);
         $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'HTTP 403'));
-        $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'personal and domain-shared contacts'));
+        $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'linked user’s contacts request'));
         $suite->same($beforeSyncFailure, $service->contacts($ownerId));
 
-        $provider->sharedContactListFailure = null;
+        $provider->personalContactListFailure = null;
         $provider->sharedContacts = [];
         $provider->personalContacts = [[
             'unique-id' => 'sample-contact-id-1',
@@ -2658,8 +2681,8 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         $malformedResponse = $controller->sync(new Request('POST', '/app/contacts/sync', [], [], [], '127.0.0.1', 'Contacts workspace UI test'));
         $malformedFlash = Flash::take();
         $suite->same(303, $malformedResponse->status);
-        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'Diagnostic: invalid_contact_identifier_personal_row_2.'));
-        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'personal contacts response row 2'));
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'Diagnostic: invalid_contact_identifier_user_row_2.'));
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'user address-book contacts response row 2'));
         $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'id-fields[unique-id=absent; unique_id=absent; id=absent]'));
         $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'fields[name-first-name]'));
         $suite->true(!str_contains((string) ($malformedFlash['message'] ?? ''), 'Malformed row'));

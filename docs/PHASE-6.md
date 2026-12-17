@@ -20,7 +20,7 @@ Provider-shared contacts use a domain-wide cache row. Any app-only note attached
 
 Provider calls were checked against the official [NetSapiens API v2 v44.4 OpenAPI document](https://docs.ns-api.com/v44.4/openapi/netsapiens-api-v2.json) and the official endpoint pages:
 
-- [List contacts for a user](https://docs.ns-api.com/reference/get_domains-domain-users-user-contacts.md) — `GET /domains/{domain}/users/{user}/contacts`; the documented `includeDomain` query parameter is sent as `false` so the personal snapshot is separate from the domain-shared snapshot.
+- [List contacts for a user](https://docs.ns-api.com/reference/get_domains-domain-users-user-contacts.md) — `GET /domains/{domain}/users/{user}/contacts` (without `includeDomain=false`). The returned user address book can contain personal and domain-shared records; records tagged `shared_domain` are stored in the domain-shared cache scope.
 - [Create personal contact](https://docs.ns-api.com/reference/post_domains-domain-users-user-contacts.md) — `POST /domains/{domain}/users/{user}/contacts`.
 - [Read personal contact](https://docs.ns-api.com/reference/get_domains-domain-users-user-contacts-contact-id.md) — `GET /domains/{domain}/users/{user}/contacts/{contact_id}`.
 - [Update personal contact](https://docs.ns-api.com/reference/put_domains-domain-users-user-contacts-contact-id.md) — `PUT /domains/{domain}/users/{user}/contacts/{contact_id}`.
@@ -34,8 +34,8 @@ The create response schema does not guarantee that the generated contact ID is r
 
 ## Cache, import, export, and merge behavior
 
-- Sync fetches both provider scopes before opening a local transaction, then replaces those two cache snapshots and removes stale provider entries. A failure fetching either list leaves both snapshots unchanged. App-only contacts are never removed by provider sync.
-- App notes survive provider refreshes. Provider tags and `created-datetime` are retained as read fields. A migration fallback reconstructs legacy cache records while the new provider payload JSON column is empty.
+- Sync fetches the linked user's contacts list once, partitions `shared_domain`-tagged records into the domain-shared scope, validates the full response, then replaces both provider-cache scopes in one local transaction. A fetch or parse failure leaves both snapshots unchanged. App-only contacts are never removed by provider sync.
+- App notes survive provider refreshes. Provider tags other than the reserved `shared_domain` scope marker, plus `created-datetime`, are retained as read fields; the marker is consumed during cache classification. A migration fallback reconstructs legacy cache records while the new provider payload JSON column is empty.
 - CSV import supports `first_name`, `middle_name`, `last_name`, `email`, `company`, `work_phone`, `cell_phone`, `fax_phone`, `home_phone`, `notes`, and `tags`. It is limited to 1 MiB and 1000 rows. Provider imports are sent one row at a time and stop after an uncertain provider write; provider tags cannot be imported as writes.
 - CSV export uses the signed-in user's visible contacts and prefixes spreadsheet formula-leading text (`=`, `+`, `-`, `@`, including leading whitespace) with an apostrophe. It is returned as a private, no-store download.
 - Duplicate suggestions match a normalized email address or a phone number with at least seven digits, only within the same owner/scope/domain. Merge fills blank fields from the duplicate, combines unique app notes/tags, moves valid group/share links, and removes the duplicate. A personal-provider tag conflict is rejected because v44.4 does not document a tag write field.

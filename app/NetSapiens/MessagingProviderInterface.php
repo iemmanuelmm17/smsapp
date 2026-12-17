@@ -31,7 +31,10 @@ interface MessagingProviderInterface
     /** @return array<string|int, mixed> */
     public function deleteSubscription(string $id): array;
 
-    /** @return array<string|int, mixed> */
+    /**
+     * Returns the linked user's contacts; providers may include shared_domain-tagged rows.
+     * @return array<string|int, mixed>
+     */
     public function listPersonalContacts(string $domain, string $user): array;
 
     /** @return array<string|int, mixed> */

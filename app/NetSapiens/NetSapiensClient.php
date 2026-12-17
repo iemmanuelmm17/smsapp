@@ -96,12 +96,14 @@ final class NetSapiensClient implements MessagingProviderInterface, ProviderMedi
         return $this->requestJson('DELETE', '/subscriptions/' . $this->resourceSegment($id), null, true);
     }
 
-    /** @return array<string|int, mixed> */
+    /**
+     * Fetches the linked user's contact list; domain-shared rows are marked by `shared_domain`.
+     * @return array<string|int, mixed>
+     */
     public function listPersonalContacts(string $domain, string $user): array
     {
         $endpoint = '/domains/' . $this->resourceSegment($domain)
-            . '/users/' . $this->resourceSegment($user) . '/contacts?'
-            . http_build_query(['includeDomain' => 'false'], '', '&', PHP_QUERY_RFC3986);
+            . '/users/' . $this->resourceSegment($user) . '/contacts';
         return $this->requestJson('GET', $endpoint, null, true);
     }
 
