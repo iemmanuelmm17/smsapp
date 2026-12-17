@@ -132,6 +132,7 @@ database/
   migrations/011_message_media_links.sql Provider-message correlation and owner-scoped outbound media links
   migrations/012_outbound_message_dependencies.sql MMS-before-SMS dependency for image-plus-text sends
   migrations/013_private_provider_media_import.sql Bounded provider-image import attempts for private Inbox previews
+  migrations/014_shared_identity_foundation.sql Dormant provider identity and membership foundation
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers

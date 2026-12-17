@@ -8,9 +8,9 @@ Add and test a central per-user number permission check for a matching provider 
 
 Test: run the application test suite and confirm existing single-user inbox, sends and account isolation still work. The isolated permission test checks shared assignments, inactive numbers, cross-identity denial and revocation. Real duplicate identity links must still be rejected at this phase.
 
-## Phase 2 — Shared identity and number assignments
+## Phase 2 — Shared identity and number assignments (foundation in progress)
 
-Migrate provider identity ownership and existing links safely, with a reversible backup/upgrade plan and assignment-specific permission enforcement. Preserve explicitly confirmed transfer semantics for different provider identities. Address sender administration and CSV import/export, authorization on every read/write, user deactivation, unlink and revocation. Do not enable shared access if other phases are incomplete.
+Migration 014 creates dormant provider-identity and membership tables and mirrors existing links; the original one-to-one constraint remains enforced. These tables are not yet authoritative and shared access remains disabled. Migrate provider identity ownership and existing links safely, with a reversible backup/upgrade plan and assignment-specific permission enforcement. Preserve explicitly confirmed transfer semantics for different provider identities. Address sender administration and CSV import/export, authorization on every read/write, user deactivation, unlink and revocation. Do not enable shared access if other phases are incomplete.
 
 Test with two app users on one provider identity, two numbers (only one shared), and an unrelated identity. Verify assignment, unassignment, mismatch rejection, disabled users, inactive senders, cross-identity transfer confirmation and migration integrity. Verify no access to the second number for an unassigned user.
 
