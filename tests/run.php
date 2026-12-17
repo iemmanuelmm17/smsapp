@@ -32,6 +32,7 @@ use SmsApp\Messaging\MediaStorage;
 use SmsApp\Messaging\OutboundService;
 use SmsApp\Messaging\OutboundWorker;
 use SmsApp\Messaging\PhoneNumber;
+use SmsApp\Messaging\SenderAccess;
 use SmsApp\Messaging\QuietHours;
 use SmsApp\Messaging\SubscriptionManager;
 use SmsApp\Messaging\WebhookEventProcessor;
@@ -4358,6 +4359,20 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($manila, 'Mar 10, 2024 · 2:30 PM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Mar 10, 2024 · 6:30 AM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
+});
+
+$suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');
+    $pdo->exec("UPDATE sms_numbers SET active = 0 WHERE ns_number = '15550003333'");
+    $other = insertPhase5Owner($pdo, 'access-other', 'access-other@example.invalid', 'bob', 'example.invalid', '15550004444');
+    $pdo->exec("INSERT INTO user_numbers (user_id, sms_number_id, assigned_at) VALUES ($other, 1, 'now')");
+    $access = new SenderAccess($pdo);
+    $suite->same(['15557654321'], array_column($access->assignedNumbers(1), 'ns_number'));
+    $suite->same(2, count($access->assignedNumbers(1, false)));
+    $suite->same(['15550004444'], array_column($access->assignedNumbers($other), 'ns_number'));
+    $suite->same($access->assignedNumbers(1), (new OutboundService($pdo, new MediaStorage($pdo)))->senderNumbers(1));
+    $suite->same($access->assignedNumbers(1, false), (new InboxService($pdo))->assignedNumbers(1));
 });
 
 $suite->run('inbox filters conversations by assigned local number with owner isolation', function () use ($suite): void {

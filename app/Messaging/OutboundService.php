@@ -21,17 +21,7 @@ final class OutboundService
     /** @return list<array<string, mixed>> */
     public function senderNumbers(int $ownerId): array
     {
-        $statement = $this->pdo->prepare(
-            'SELECT sn.ns_number, sn.ns_domain, sn.owner_ns_user, sn.label
-             FROM user_numbers un
-             JOIN sms_numbers sn ON sn.id = un.sms_number_id
-             JOIN user_ns_links l ON l.user_id = un.user_id
-             WHERE un.user_id = :owner_id AND sn.active = 1
-                AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user
-             ORDER BY sn.label COLLATE NOCASE, sn.ns_number'
-        );
-        $statement->execute([':owner_id' => $ownerId]);
-        return $statement->fetchAll();
+        return (new SenderAccess($this->pdo))->assignedNumbers($ownerId);
     }
 
     /** @return array{quiet_hours_enabled: int, quiet_hours_start: string, quiet_hours_end: string, timezone: string} */

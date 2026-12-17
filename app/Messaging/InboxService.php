@@ -66,13 +66,7 @@ final class InboxService
     /** @return list<array{ns_number:string,label:string,active:int}> */
     public function assignedNumbers(int $ownerId): array
     {
-        $query = $this->pdo->prepare('SELECT sn.ns_number, sn.label, sn.active FROM user_numbers un
-            JOIN sms_numbers sn ON sn.id = un.sms_number_id
-            JOIN user_ns_links l ON l.user_id = un.user_id
-            WHERE un.user_id = :owner_id AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user
-            ORDER BY sn.label COLLATE NOCASE, sn.ns_number');
-        $query->execute([':owner_id' => $ownerId]);
-        return $query->fetchAll();
+        return (new SenderAccess($this->pdo))->assignedNumbers($ownerId, false);
     }
 
     /** @param array<string, mixed> $input @param list<array<string, mixed>> $folders @return array{folder: string, q: string, status: string, type: string} */
