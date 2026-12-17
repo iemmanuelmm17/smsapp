@@ -157,7 +157,7 @@ final class ContactsController
             Flash::put('error', $exception->getMessage());
         } catch (NetSapiensException $exception) {
             $this->logProviderFailure('contact_sync_failed', $exception);
-            Flash::put('error', 'Contact synchronization failed. The existing cache was left unchanged; check provider access and retry.');
+            Flash::put('error', $this->contactSyncFailureMessage($exception));
         }
         return Response::redirect('/app/contacts?view=directory');
     }
@@ -356,6 +356,35 @@ final class ContactsController
             $request->remoteAddress,
             $request->userAgent
         );
+    }
+
+    private function contactSyncFailureMessage(NetSapiensException $exception): string
+    {
+        $code = $exception->errorCode;
+        $status = $exception->httpStatus;
+        $guidance = match (true) {
+            $status === 401 || in_array($code, ['unauthorized', 'missing_api_key', 'missing_oauth_credentials', 'oauth_not_enabled'], true)
+                => 'Check the saved NetSapiens credentials and contact-read authorization.',
+            $status === 403
+                => 'NetSapiens denied a contact-list read. Confirm the configured credentials can read both personal and domain-shared contacts.',
+            $status === 404
+                => 'NetSapiens could not find the linked domain/user or contact-list endpoint. Verify the linked identity and API version.',
+            $status === 429 || $code === 'rate_limited'
+                => 'NetSapiens rate limited the sync; wait briefly, then retry.',
+            $code === 'transport_error'
+                => 'The app could not reach NetSapiens. Check the service URL, TLS settings, and network connectivity.',
+            in_array($code, ['invalid_json_response', 'invalid_contact_list_response', 'invalid_contact_identifier'], true)
+                => 'NetSapiens returned an unexpected contacts response. Check provider API compatibility.',
+            in_array($code, ['service_settings_invalid', 'service_url_invalid', 'service_url_not_configured', 'invalid_resource_identifier'], true)
+                => 'Check the saved NetSapiens service URL and linked domain/user settings.',
+            default => 'Check provider contact-read access and retry.',
+        };
+        $diagnostic = preg_match('/^[a-z0-9_]{1,80}$/D', $code) === 1 ? $code : 'provider_request_failed';
+        if ($status !== null && $status >= 100 && $status <= 599) {
+            $diagnostic .= ' (HTTP ' . $status . ')';
+        }
+        return 'Contact synchronization failed. ' . $guidance
+            . ' The existing cache was left unchanged. Diagnostic: ' . $diagnostic . '.';
     }
 
     private function logProviderFailure(string $event, NetSapiensException $exception): void

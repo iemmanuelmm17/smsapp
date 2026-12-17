@@ -45,6 +45,7 @@ use SmsApp\Security\Csrf;
 use SmsApp\Security\LoginThrottle;
 use SmsApp\Security\PasswordHasher;
 use SmsApp\Support\Crypto;
+use SmsApp\Support\Flash;
 use SmsApp\Support\HttpException;
 use SmsApp\Support\Logger;
 use SmsApp\Support\Paths;
@@ -2557,7 +2558,8 @@ $suite->run('contact CSV import/export validates provider tags and prevents spre
 $suite->run('contacts workspace separates directory, groups, and CSV tools and formats compact contact rows', function () use ($suite): void {
     $pdo = phase6Database();
     $ownerId = insertPhase6User($pdo, 'contacts-workspace-ui', 'example.invalid', 'alice');
-    $service = new ContactsService($pdo, new FakeMessagingProvider());
+    $provider = new FakeMessagingProvider();
+    $service = new ContactsService($pdo, $provider);
     $service->createContact($ownerId, phase6ContactInput([
         'first_name' => 'Peter', 'last_name' => 'Thompson', 'email' => 'peter@example.invalid',
         'company' => 'Example Co', 'cell_phone' => '2123527376', 'work_phone' => '6465885860',
@@ -2626,6 +2628,15 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         $suite->true(str_contains($openEdit, 'data-auto-edit="' . $contactId . '"'));
         $invalidEdit = $render(['view' => 'groups', 'edit' => (string) $contactId]);
         $suite->true(str_contains($invalidEdit, 'data-auto-edit=""'));
+
+        $beforeSyncFailure = $service->contacts($ownerId);
+        $provider->sharedContactListFailure = new NetSapiensException('provider_error', 403);
+        $syncResponse = $controller->sync(new Request('POST', '/app/contacts/sync', [], [], [], '127.0.0.1', 'Contacts workspace UI test'));
+        $syncFailure = Flash::take();
+        $suite->same(303, $syncResponse->status);
+        $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'HTTP 403'));
+        $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'personal and domain-shared contacts'));
+        $suite->same($beforeSyncFailure, $service->contacts($ownerId));
     } finally {
         $_SESSION = $savedSession;
     }
