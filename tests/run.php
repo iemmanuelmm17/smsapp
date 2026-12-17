@@ -4274,6 +4274,64 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
     }
 });
 
+$suite->run('delivery report drilldowns match account, status, period and paginate safely', function () use ($suite): void {
+    $pdo = phase4Database();
+    $other = insertPhase5Owner($pdo, 'reports-detail-other', 'reports-detail-other@example.invalid', 'bob', 'example.invalid', '15550002222');
+    $now = gmdate('Y-m-d\TH:i:s\Z');
+    $old = gmdate('Y-m-d\TH:i:s\Z', time() - 100 * 86400);
+    $scheduled = $pdo->prepare("INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, scheduled_at, timezone, status, attempts, last_error_code, created_at, updated_at, recipients_json)
+        VALUES (:owner, '15557654321', '15551234567', 'PRIVATE BODY', :created, 'UTC', :status, 2, 'safe_test_code', :created, :updated, :recipients)");
+    for ($i = 0; $i < 51; $i++) {
+        $scheduled->execute([':owner' => 1, ':created' => $now, ':updated' => $now, ':status' => 'failed', ':recipients' => '["15551234567","15550001111"]']);
+    }
+    $scheduled->execute([':owner' => $other, ':created' => $now, ':updated' => $now, ':status' => 'failed', ':recipients' => '[]']);
+    $scheduled->execute([':owner' => 1, ':created' => $old, ':updated' => $old, ':status' => 'failed', ':recipients' => '[]']);
+    $scheduled->execute([':owner' => 1, ':created' => $now, ':updated' => $now, ':status' => 'sent', ':recipients' => '[]']);
+    $campaign = $pdo->prepare("INSERT INTO campaigns (owner_user_id, name, sms_number, body, status, created_at, updated_at) VALUES (:owner, :name, '15557654321', 'PRIVATE BODY', 'queued', :now, :now2)");
+    $recipient = $pdo->prepare("INSERT INTO campaign_recipients (campaign_id, recipient_number, status, created_at, updated_at) VALUES (:campaign, '15551234567', 'sent', :now, :now2)");
+    foreach ([1, $other] as $owner) {
+        $campaign->execute([':owner' => $owner, ':name' => $owner === 1 ? '<My campaign>' : 'Other owner', ':now' => $now, ':now2' => $now]);
+        $recipient->execute([':campaign' => (int) $pdo->lastInsertId(), ':now' => $now, ':now2' => $now]);
+    }
+    $messageId = insertPhase5InboundMessage($pdo, 1, 'reports-detail-message', 'PRIVATE MESSAGE', '15551234567', '15557654321');
+    $notifications = new NotificationService($pdo);
+    $notifications->savePreferences(1, true);
+    $suite->true($notifications->queueForInbound(1, $messageId));
+    $pdo->exec("UPDATE smtp_notifications SET status = 'sent'");
+    $service = new OperationsReportService($pdo);
+    $page1 = $service->ownerDeliveryDetails(1, 30, 'scheduled', 'failed');
+    $page2 = $service->ownerDeliveryDetails(1, 30, 'scheduled', 'failed', 2);
+    $suite->same(50, count($page1['rows']));
+    $suite->same(true, $page1['has_more']);
+    $suite->same(1, count($page2['rows']));
+    $suite->same(false, $page2['has_more']);
+    $suite->same('15551234567, 15550001111', $page1['rows'][0]['recipient_display']);
+    $suite->true(!array_key_exists('body', $page1['rows'][0]));
+    $suite->same(1, count($service->ownerDeliveryDetails($other, 30, 'scheduled', 'failed')['rows']));
+    $suite->same(1, count($service->ownerDeliveryDetails(1, 30, 'campaign_recipients', 'sent')['rows']));
+    $suite->same('<My campaign>', $service->ownerDeliveryDetails(1, 30, 'campaign_recipients', 'sent')['rows'][0]['campaign_name']);
+    $suite->same(1, count($service->ownerDeliveryDetails(1, 30, 'email_notifications', 'sent')['rows']));
+    $suite->same(0, count($service->ownerDeliveryDetails($other, 30, 'email_notifications', 'sent')['rows']));
+    $suite->throws(static fn () => $service->ownerDeliveryDetails(1, 30, 'scheduled; DROP TABLE users', 'failed'));
+    $suite->throws(static fn () => $service->ownerDeliveryDetails(1, 30, 'scheduled', "failed' OR 1=1 --"));
+    $report = $service->ownerReport(1, 30);
+    $failed = array_values(array_filter($report['deliveries']['scheduled'], static fn (array $row): bool => $row['status'] === 'failed'));
+    $suite->same(51, (int) $failed[0]['total']);
+
+    $savedSession = $_SESSION;
+    $_SESSION['user_id'] = 1; $_SESSION['auth_version'] = 1; $_SESSION['last_activity'] = time();
+    try {
+        $controller = new OperationsController($service, new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $response = $controller->ownerReports(new Request('GET', '/app/reports', ['days' => '30', 'type' => 'campaign_recipients', 'status' => 'sent'], [], [], '127.0.0.1', 'test'));
+        $suite->true(str_contains($response->body, 'reports-count-link'));
+        $suite->true(str_contains($response->body, 'id="delivery-details"'));
+        $suite->true(str_contains($response->body, '&lt;My campaign&gt;'));
+        $suite->true(!str_contains($response->body, 'PRIVATE BODY'));
+        $suite->true(!str_contains($response->body, 'Other owner'));
+        $suite->throws(static fn () => $controller->ownerReports(new Request('GET', '/app/reports', ['type' => ['scheduled'], 'status' => 'sent'], [], [], '127.0.0.1', 'test')));
+    } finally { $_SESSION = $savedSession; }
+});
+
 $suite->run('Phase 8 security headers are centralized, restrictive, and HTTPS-aware', function () use ($suite): void {
     $http = SecurityHeaders::values(false);
     $https = SecurityHeaders::values(true);

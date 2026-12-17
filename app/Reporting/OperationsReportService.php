@@ -7,6 +7,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use PDO;
 use RuntimeException;
+use SmsApp\Support\HttpException;
 
 /** Aggregated owner-scoped reports and Super Admin operational summaries. */
 final class OperationsReportService
@@ -153,6 +154,61 @@ final class OperationsReportService
             'deliveries' => $deliveries,
             'usage' => $usage,
         ];
+    }
+
+    /** Owner-scoped queue rows matching the same creation window and status as the aggregate. */
+    public function ownerDeliveryDetails(int $ownerId, int $days, string $type, string $status, int $page = 1): array
+    {
+        if ($ownerId < 1) {
+            throw new HttpException(403, 'access_denied', 'A valid account is required.');
+        }
+        $types = [
+            'scheduled' => ['queued', 'claimed', 'sent', 'failed', 'cancelled'],
+            'campaign_recipients' => ['queued', 'sending', 'sent', 'delivered', 'failed', 'opted_out', 'invalid', 'cancelled'],
+            'email_notifications' => ['queued', 'claimed', 'sent', 'failed', 'uncertain', 'cancelled'],
+        ];
+        if (!isset($types[$type]) || !in_array($status, $types[$type], true)) {
+            throw new HttpException(400, 'invalid_delivery_filter', 'Choose a valid delivery type and status.');
+        }
+        [$start, $end] = $this->range($days);
+        $page = max(1, min(100000, $page));
+        $limit = 50;
+        $sql = match ($type) {
+            'scheduled' => "SELECT id, status, created_at, updated_at, sent_at, scheduled_at AS due_at, attempts,
+                    last_error_code, sms_number, recipient_number, recipients_json, message_type, '' AS campaign_name
+                FROM scheduled_messages WHERE owner_user_id = :owner_id AND created_at >= :start_at AND created_at < :end_at AND status = :status
+                ORDER BY created_at DESC, id DESC LIMIT :limit OFFSET :offset",
+            'campaign_recipients' => "SELECT r.id, r.status, r.created_at, r.updated_at, r.sent_at, r.next_attempt_at AS due_at, r.attempts,
+                    r.last_error_code, c.sms_number, r.recipient_number, '' AS recipients_json, '' AS message_type, c.name AS campaign_name
+                FROM campaign_recipients r JOIN campaigns c ON c.id = r.campaign_id
+                WHERE c.owner_user_id = :owner_id AND r.created_at >= :start_at AND r.created_at < :end_at AND r.status = :status
+                ORDER BY r.created_at DESC, r.id DESC LIMIT :limit OFFSET :offset",
+            'email_notifications' => "SELECT n.id, n.status, n.created_at, n.updated_at, n.sent_at, n.next_attempt_at AS due_at, n.attempts,
+                    n.last_error_code, '' AS sms_number, '' AS recipient_number, '' AS recipients_json, '' AS message_type, '' AS campaign_name,
+                    m.session_id
+                FROM smtp_notifications n JOIN messages m ON m.id = n.message_id AND m.owner_user_id = n.owner_user_id
+                WHERE n.owner_user_id = :owner_id AND n.created_at >= :start_at AND n.created_at < :end_at AND n.status = :status
+                ORDER BY n.created_at DESC, n.id DESC LIMIT :limit OFFSET :offset",
+        };
+        $query = $this->pdo->prepare($sql);
+        $query->bindValue(':owner_id', $ownerId, PDO::PARAM_INT);
+        $query->bindValue(':start_at', $start);
+        $query->bindValue(':end_at', $end);
+        $query->bindValue(':status', $status);
+        $query->bindValue(':limit', $limit + 1, PDO::PARAM_INT);
+        $query->bindValue(':offset', ($page - 1) * $limit, PDO::PARAM_INT);
+        $query->execute();
+        $rows = $query->fetchAll(PDO::FETCH_ASSOC);
+        $hasMore = count($rows) > $limit;
+        if ($hasMore) $rows = array_slice($rows, 0, $limit);
+        foreach ($rows as &$row) {
+            $recipients = json_decode((string) ($row['recipients_json'] ?? ''), true);
+            $numbers = is_array($recipients) ? array_values(array_filter($recipients, 'is_string')) : [];
+            $row['recipient_display'] = $numbers !== [] ? implode(', ', $numbers) : (string) ($row['recipient_number'] ?? '');
+            unset($row['recipients_json']);
+        }
+        unset($row);
+        return ['type' => $type, 'status' => $status, 'days' => $this->normalizeDays($days), 'page' => $page, 'has_more' => $hasMore, 'rows' => $rows];
     }
 
     /** @return array<string,mixed> */

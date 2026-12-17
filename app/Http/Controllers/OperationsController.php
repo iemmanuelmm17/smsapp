@@ -10,6 +10,7 @@ use SmsApp\Reporting\OperationsReportService;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Support\Flash;
+use SmsApp\Support\HttpException;
 
 final class OperationsController
 {
@@ -25,6 +26,17 @@ final class OperationsController
     {
         $user = $this->auth->requireUser();
         $days = $this->requestedDays($request);
+        $detail = null;
+        if (array_key_exists('type', $request->query) || array_key_exists('status', $request->query)) {
+            $type = $request->query['type'] ?? null;
+            $status = $request->query['status'] ?? null;
+            $rawPage = $request->query['page'] ?? '1';
+            if (!is_string($type) || !is_string($status) || (!is_string($rawPage) && !is_int($rawPage))
+                || preg_match('/^[1-9][0-9]{0,5}$/D', (string) $rawPage) !== 1) {
+                throw new HttpException(400, 'invalid_delivery_filter', 'Choose a valid delivery type, status, and page.');
+            }
+            $detail = $this->reports->ownerDeliveryDetails((int) $user['id'], $days, $type, $status, (int) $rawPage);
+        }
         return $this->view->page('reports', [
             'title' => 'Delivery and usage reports',
             'appName' => $this->appName,
@@ -32,6 +44,7 @@ final class OperationsController
             'csrfToken' => (new Csrf())->token(),
             'flash' => Flash::take(),
             'report' => $this->reports->ownerReport((int) $user['id'], $days),
+            'deliveryDetail' => $detail,
         ]);
     }
 
