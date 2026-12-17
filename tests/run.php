@@ -16,6 +16,7 @@ use SmsApp\Http\SecurityHeaders;
 use SmsApp\Http\Controllers\ContactsController;
 use SmsApp\Http\Controllers\OperationsController;
 use SmsApp\Http\Controllers\OutboundController;
+use SmsApp\Http\Controllers\UserAdminController;
 use SmsApp\Http\Controllers\WebhookController;
 use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\ContactsService;
@@ -4356,6 +4357,47 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($manila, 'Mar 10, 2024 · 2:30 PM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Mar 10, 2024 · 6:30 AM'));
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
+});
+
+$suite->run('sender reassignment requires confirmation and revokes old access atomically', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role = 'super_admin' WHERE id = 1");
+    $other = insertPhase5Owner($pdo, 'transfer-target', 'target@example.invalid', 'bob', 'other.invalid', '15550002222');
+    $oldSession = $_SESSION;
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $controller = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $request = static fn (array $form): Request => new Request('POST', '/admin/sms-numbers', [], $form, [], '127.0.0.1', 'test');
+        $form = ['user_id' => (string) $other, 'ns_number' => '15557654321', 'label' => 'Transferred'];
+        $controller->addSmsNumber($request($form));
+        $suite->same('error', Flash::take()['type']);
+        $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = 1')->fetchColumn());
+        $controller->addSmsNumber($request($form + ['confirm_transfer' => '1']));
+        $suite->same('success', Flash::take()['type']);
+        $number = $pdo->query('SELECT * FROM sms_numbers WHERE id = 1')->fetch();
+        $suite->same('bob', $number['owner_ns_user']);
+        $suite->same('other.invalid', $number['ns_domain']);
+        $suite->same('Transferred', $number['label']);
+        $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = 1')->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = ' . $other)->fetchColumn());
+        $outbound = new OutboundService($pdo, new MediaStorage($pdo));
+        $suite->same(0, count($outbound->senderNumbers(1)));
+        $suite->same(2, count($outbound->senderNumbers($other)));
+        $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'sms_number.transferred'")->fetchColumn());
+        $controller->addSmsNumber($request(['user_id' => '1', 'ns_number' => '15557654321', 'label' => 'Return', 'confirm_transfer' => '1']));
+        $suite->same('success', Flash::take()['type']);
+        $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = ' . $other)->fetchColumn());
+        $suite->same(1, count($outbound->senderNumbers(1)));
+        $suite->same(1, count($outbound->senderNumbers($other)));
+        $controller->addSmsNumber($request(['user_id' => '99999', 'ns_number' => '15557654321', 'label' => 'Bad', 'confirm_transfer' => '1']));
+        $suite->same('error', Flash::take()['type']);
+        $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
+        $_SESSION['user_id'] = $other;
+        $nonAdmin = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $suite->throws(static fn () => $nonAdmin->addSmsNumber($request($form + ['confirm_transfer' => '1'])));
+        $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
+    } finally { $_SESSION = $oldSession; }
 });
 
 $suite->run('user management views separate accounts, creation, and sender actions', function () use ($suite): void {

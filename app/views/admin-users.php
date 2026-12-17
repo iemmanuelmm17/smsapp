@@ -10,7 +10,7 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
 $activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create'], true) ? $activeTab : 'users';
 $reactivateNumber = null;
 foreach ($registeredNumbers as $number) {
-    if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0) && (int) ($number['active'] ?? 0) === 0) {
+    if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0)) {
         $reactivateNumber = $number;
         break;
     }
@@ -165,6 +165,8 @@ $formatSender = static function (string $number): string {
                         <div class="field"><label for="sms_number_value">SMS sender number</label><input id="sms_number_value" name="ns_number" type="tel" maxlength="24" placeholder="15551234567" value="<?= e((string) ($reactivateNumber['ns_number'] ?? '')) ?>" required><span class="field-help">Enter the provider-authorized number as 7 to 15 digits.</span></div>
                         <div class="field"><label for="sms_number_label">Label <span class="user-admin-optional">Optional</span></label><input id="sms_number_label" name="label" maxlength="80" placeholder="Support line" value="<?= e((string) ($reactivateNumber['label'] ?? '')) ?>"></div>
                     </div>
+                    <label class="user-admin-transfer-confirm"><input type="checkbox" name="confirm_transfer" value="1"> <span>Allow transfer from another NetSapiens identity. I have verified this number is authorized for the selected provider account.</span></label>
+                    <p class="user-admin-inline-help">A transfer removes previous assignments. Their queued sends will fail the sender check; sends already in progress may still complete. SMSApp does not transfer or provision the number with your provider.</p>
                     <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Register and assign</button></div>
                 <?php endif; ?>
             </form>
@@ -182,6 +184,7 @@ $formatSender = static function (string $number): string {
                         <td data-label="Assigned accounts"><?= e((string) (($smsNumber['assigned_users'] ?? '') !== '' ? $smsNumber['assigned_users'] : 'None')) ?></td>
                         <td data-label="Status"><span class="user-admin-status-badge is-<?= $numberIsActive ? 'active' : 'disabled' ?>"><span aria-hidden="true"></span><?= $numberIsActive ? 'Active' : 'Inactive' ?></span></td>
                         <td data-label="Action"><?php if ($numberIsActive): ?>
+                            <a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=senders&reactivate=' . $smsNumberId . '#register-number')) ?>">Edit / reassign</a>
                             <form action="<?= e(app_url('/admin/sms-numbers/' . $smsNumberId . '/deactivate')) ?>" method="post" class="inline-form">
                                 <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                                 <button class="button button-small button-secondary" type="submit">Deactivate</button>

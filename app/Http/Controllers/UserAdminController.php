@@ -299,27 +299,31 @@ final class UserAdminController
             Flash::put('error', $exception->getMessage());
             return Response::redirect('/admin/users?tab=senders');
         }
-        $link = $this->pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :user_id LIMIT 1');
-        $link->execute([':user_id' => $userId]);
-        $identity = $link->fetch();
-        if (!is_array($identity)) {
-            Flash::put('error', 'Link the local account to its NetSapiens user and domain before assigning a sender number.');
-            return Response::redirect('/admin/users?tab=senders');
-        }
-
         $now = gmdate('Y-m-d\TH:i:s\Z');
         try {
             $this->pdo->beginTransaction();
+            $link = $this->pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :user_id LIMIT 1');
+            $link->execute([':user_id' => $userId]);
+            $identity = $link->fetch();
+            if (!is_array($identity)) {
+                throw new \SmsApp\Support\HttpException(409, 'sender_identity_required', 'Link the local account to its NetSapiens user and domain before assigning a sender number.');
+            }
+            $transferred = false;
             $lookup = $this->pdo->prepare('SELECT id, ns_domain, owner_ns_user FROM sms_numbers WHERE ns_number = :number LIMIT 1');
             $lookup->execute([':number' => $number]);
             $existing = $lookup->fetch();
             if (is_array($existing)) {
-                if ($existing['ns_domain'] !== $identity['ns_domain'] || $existing['owner_ns_user'] !== $identity['ns_user']) {
-                    throw new \SmsApp\Support\HttpException(409, 'sender_number_identity_mismatch', 'That sender number is already registered to another NetSapiens identity.');
-                }
                 $smsNumberId = (int) $existing['id'];
-                $updateNumber = $this->pdo->prepare('UPDATE sms_numbers SET label = :label, active = 1, updated_at = :now WHERE id = :id');
-                $updateNumber->execute([':label' => $label, ':now' => $now, ':id' => $smsNumberId]);
+                if ($existing['ns_domain'] !== $identity['ns_domain'] || $existing['owner_ns_user'] !== $identity['ns_user']) {
+                    if ($request->postString('confirm_transfer') !== '1') {
+                        throw new \SmsApp\Support\HttpException(409, 'sender_transfer_confirmation_required', 'This number belongs to another NetSapiens identity. Confirm the transfer after verifying provider authorization.');
+                    }
+                    // Remove old assignments so returning to a former identity cannot restore stale access.
+                    $this->pdo->prepare('DELETE FROM user_numbers WHERE sms_number_id = :id')->execute([':id' => $smsNumberId]);
+                    $transferred = true;
+                }
+                $updateNumber = $this->pdo->prepare('UPDATE sms_numbers SET ns_domain = :domain, owner_ns_user = :owner, label = :label, active = 1, updated_at = :now WHERE id = :id');
+                $updateNumber->execute([':domain' => (string) $identity['ns_domain'], ':owner' => (string) $identity['ns_user'], ':label' => $label, ':now' => $now, ':id' => $smsNumberId]);
             } else {
                 $insertNumber = $this->pdo->prepare(
                     'INSERT INTO sms_numbers (ns_number, ns_domain, owner_ns_user, label, active, created_at, updated_at)
@@ -346,14 +350,18 @@ final class UserAdminController
                 ':assigned_by' => (int) $actor['id'],
                 ':assigned_at' => $now,
             ]);
-            (new AuditLog($this->pdo))->record((int) $actor['id'], 'sms_number.assigned', 'sms_number', (string) $smsNumberId, 'assignment', $request->remoteAddress, $request->userAgent);
+            $audit = new AuditLog($this->pdo);
+            if ($transferred) {
+                $audit->record((int) $actor['id'], 'sms_number.transferred', 'sms_number', (string) $smsNumberId, 'identity', $request->remoteAddress, $request->userAgent);
+            }
+            $audit->record((int) $actor['id'], 'sms_number.assigned', 'sms_number', (string) $smsNumberId, 'assignment', $request->remoteAddress, $request->userAgent);
             $this->pdo->commit();
-            Flash::put('success', 'The sender number is active and assigned to the linked NetSapiens account.');
+            Flash::put('success', $transferred ? 'The sender number was transferred and old assignments were removed. Confirm it is authorized by your provider.' : 'The sender number is active and assigned to the linked NetSapiens account.');
         } catch (PDOException $exception) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();
             }
-            Flash::put('error', 'The sender number could not be saved. Check that it is not already assigned to a different provider identity.');
+            Flash::put('error', 'The sender number could not be saved. Please try again.');
         } catch (\SmsApp\Support\HttpException $exception) {
             if ($this->pdo->inTransaction()) {
                 $this->pdo->rollBack();

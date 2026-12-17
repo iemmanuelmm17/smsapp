@@ -925,3 +925,6 @@
     .user-admin-account-summary .user-admin-status-badge { grid-column: 3; grid-row: 2; }
     .user-admin-manage-label { grid-column: 3; grid-row: 1; }
 }
+
+.user-admin-transfer-confirm { display: flex; align-items: flex-start; gap: 8px; color: var(--text); font-size: .8rem; line-height: 1.45; }
+.user-admin-transfer-confirm input { flex: 0 0 auto; margin-top: 3px; }
