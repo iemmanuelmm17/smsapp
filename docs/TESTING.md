@@ -12,7 +12,7 @@ The no-framework harness verifies:
 
 - [ ] all twelve SQLite migrations apply on a fresh database, FTS5 triggers work, and earlier-version databases—including Phase 4/5 upgrade fixtures—apply pending migrations through Phase 9; owner-scoped outbound media links and scheduled-message dependencies pass foreign-key checks;
 - [ ] libsodium encryption round-trips, tampered ciphertext is rejected, and cached access/refresh tokens remain encrypted in SQLite;
-- [ ] settings validation accepts valid HTTPS callback/public URLs and timezones, rejects insecure or malformed URLs/SMTP hosts/ports, and blank secret inputs preserve saved NetSapiens and SMTP credentials;
+- [ ] settings validation accepts valid HTTP or HTTPS callback/public URLs and timezones, rejects malformed URLs/SMTP hosts/ports, and requires HTTPS when email notifications are enabled, and blank secret inputs preserve saved NetSapiens and SMTP credentials;
 - [ ] SQLite request pacing reserves a shared outbound API slot, the router captures named path parameters, and `/smsapp` URL generation/request-path normalization works;
 - [ ] Argon2id hashes verify and do not verify for a different password;
 - [ ] the login throttle locks after repeated failures and can be cleared;
@@ -65,7 +65,7 @@ Native PHP execution is required for final acceptance. On 2026-12-15, PHP-WASM 8
 
 Use a test NetSapiens account and an HTTPS callback reachable from the provider cluster. Do not use production messaging numbers for synthetic events.
 
-- [ ] Set **Canonical public app URL** to the complete HTTPS install URL, including `/smsapp` for the subdirectory deployment. Try `http://`, a URL with credentials, and query/fragment values; confirm they are rejected.
+- [ ] Set **Canonical public app URL** to the complete HTTPS install URL, including `/smsapp` for the subdirectory deployment. For development, confirm `http://` is accepted when email notifications are disabled. Confirm URLs with credentials or query/fragment values are rejected and email notifications require HTTPS. HTTP exposes webhook secrets and message data; use HTTPS in production.
 - [ ] Confirm the deployed app applies `004_phase2_webhooks.sql` before handling requests and preserves the Phase 1 data. Back up the private database, `config/settings.enc`, and `config/master.key` first.
 - [ ] Link a test local user to one provider user/domain. Create both **Message events** and **Session events** subscriptions. In NetSapiens, verify the post URL contains the `/smsapp/webhooks/` path, filters match only the linked user/domain, and the returned subscription ID appears in the UI.
 - [ ] Use **Verify** and confirm model, scope, callback match, remote status, post/error counters, and last-verified time update. Change the preferred server and update; then delete a subscription and confirm it is removed remotely and locally.

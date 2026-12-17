@@ -1119,6 +1119,8 @@ $suite->run('Phase 7 SMTP configuration requires a canonical secure URL and encr
     $suite->true(in_array('Enter a valid SMTP hostname or IP address without a scheme or path.', $badHost['errors'], true));
     $missingSecureUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => '']), $current);
     $suite->true(in_array('Set the canonical HTTPS app URL before enabling email notifications with secure links.', $missingSecureUrl['errors'], true));
+    $httpWithSmtp = (new SettingsValidator())->validate(array_replace($input, ['public_url' => 'http://sms.example.invalid']), $current);
+    $suite->true(in_array('Set the canonical HTTPS app URL before enabling email notifications with secure links.', $httpWithSmtp['errors'], true));
     $invalidPort = (new SettingsValidator())->validate(array_replace($input, ['smtp_port' => '65536']), $current);
     $suite->true(in_array('Enter a valid SMTP port from 1 to 65535.', $invalidPort['errors'], true));
 });
@@ -2712,8 +2714,13 @@ $suite->run('settings validation preserves blank secret fields', function () use
     $suite->same(['core2-nyc.dynalink.net', 'media.example.invalid'], $result['settings']['netsapiens']['media_hosts']);
     $suite->same('https://sms.example.invalid/smsapp', $result['settings']['app']['public_url']);
     $suite->true(in_array('app.timezone', $result['changed'], true));
-    $invalidPublicUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => 'http://sms.example.invalid']), $current);
-    $suite->true(in_array('Enter the canonical public HTTPS app URL without credentials, query, or fragment.', $invalidPublicUrl['errors'], true));
+    $httpPublicUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => 'http://sms.example.invalid/smsapp/']), $current);
+    $suite->same([], $httpPublicUrl['errors']);
+    $suite->same('http://sms.example.invalid/smsapp', $httpPublicUrl['settings']['app']['public_url']);
+    foreach (['ftp://sms.example.invalid', 'http://user:pass@sms.example.invalid', 'http://sms.example.invalid/?q=1', 'http://sms.example.invalid/#fragment', 'http://sms.example.invalid/../other'] as $badUrl) {
+        $invalidPublicUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => $badUrl]), $current);
+        $suite->true(in_array('Enter a canonical public HTTP or HTTPS app URL without credentials, query, or fragment.', $invalidPublicUrl['errors'], true));
+    }
     $invalidMediaHost = (new SettingsValidator())->validate(array_replace($input, ['media_hosts' => 'https://core2-nyc.dynalink.net/path']), $current);
     $suite->true(in_array('Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.', $invalidMediaHost['errors'], true));
 });
@@ -3234,6 +3241,12 @@ $suite->run('subscription manager creates, verifies, updates and deletes encrypt
     $manager->delete(1, (int) $subscription['id']);
     $suite->same(1, count($manager->listForOwner(1)));
     $suite->same('deleteSubscription', $provider->calls[3]['operation'] ?? null);
+    $settings['app']['public_url'] = 'http://sms.example.invalid/smsapp';
+    $repository->save($settings);
+    $httpSubscription = $manager->create(1, 'messagesession', ['ns_user' => 'alice', 'ns_domain' => 'example.invalid']);
+    $httpCall = $provider->calls[array_key_last($provider->calls)] ?? [];
+    $suite->true(str_starts_with((string) ($httpCall['payload']['post-url'] ?? ''), 'http://sms.example.invalid/smsapp/webhooks/'));
+    $manager->delete(1, (int) $httpSubscription['id']);
     @unlink($tempFile);
 });
 

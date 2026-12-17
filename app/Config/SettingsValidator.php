@@ -30,7 +30,7 @@ final class SettingsValidator
 
         $publicUrl = trim((string) ($input['public_url'] ?? ($settings['app']['public_url'] ?? '')));
         if ($publicUrl !== '' && !$this->validPublicUrl($publicUrl)) {
-            $errors[] = 'Enter the canonical public HTTPS app URL without credentials, query, or fragment.';
+            $errors[] = 'Enter a canonical public HTTP or HTTPS app URL without credentials, query, or fragment.';
         } else {
             $publicUrl = rtrim($publicUrl, '/');
             $this->set($settings, 'app.public_url', $publicUrl, $changed);
@@ -108,7 +108,7 @@ final class SettingsValidator
             if ($smtpHost === '' || $smtpFromEmail === '' || $smtpPort === false || $smtpEncryption === '') {
                 $errors[] = 'Configure an SMTP host, TLS encryption, sender email, and valid port before enabling notifications.';
             }
-            if ($publicUrl === '') {
+            if ($publicUrl === '' || !$this->validPublicUrl($publicUrl) || strtolower((string) parse_url($publicUrl, PHP_URL_SCHEME)) !== 'https') {
                 $errors[] = 'Set the canonical HTTPS app URL before enabling email notifications with secure links.';
             }
             if ($smtpUsername !== '' && (string) ($settings['smtp']['password'] ?? '') === '') {
@@ -265,7 +265,7 @@ final class SettingsValidator
         }
         $parts = parse_url($url);
         if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])
-            || strtolower((string) $parts['scheme']) !== 'https'
+            || !in_array(strtolower((string) $parts['scheme']), ['http', 'https'], true)
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])) {
             return false;
         }

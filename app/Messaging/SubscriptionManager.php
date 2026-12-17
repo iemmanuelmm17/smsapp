@@ -281,7 +281,7 @@ final class SubscriptionManager
         $settings = $this->settings->all();
         $publicUrl = rtrim((string) ($settings['app']['public_url'] ?? ''), '/');
         if ($publicUrl === '') {
-            throw new HttpException(409, 'public_url_required', 'Set the canonical public HTTPS app URL before creating a webhook subscription.');
+            throw new HttpException(409, 'public_url_required', 'Set the canonical public HTTP or HTTPS app URL before creating a webhook subscription.');
         }
         return $publicUrl;
     }

@@ -54,6 +54,7 @@ final class MessagingController
             'nsLink' => $link,
             'subscriptions' => $subscriptions,
             'publicUrlConfigured' => trim((string) ($settings['app']['public_url'] ?? '')) !== '',
+            'publicUrlInsecure' => strtolower((string) parse_url((string) ($settings['app']['public_url'] ?? ''), PHP_URL_SCHEME)) === 'http',
         ]);
     }
 

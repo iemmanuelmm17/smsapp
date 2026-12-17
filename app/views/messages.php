@@ -61,7 +61,13 @@ $subscriptionCount = count($subscriptions);
     <?php elseif (!$publicUrlConfigured): ?>
         <aside class="sync-alert sync-alert-warning" role="status">
             <span class="sync-alert-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 21 20H3L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg></span>
-            <div><strong>Webhook callback URL is not configured</strong><p>A Super Admin must set the canonical public HTTPS app URL before subscriptions can be created. <?php if (($currentUser['role'] ?? '') === 'super_admin'): ?>Set it under <a href="<?= e(app_url('/admin/config')) ?>">Configuration</a>.<?php else: ?>Please contact your Super Admin.<?php endif; ?> Include <code>/smsapp</code> when this app is mounted at that path.</p></div>
+            <div><strong>Webhook callback URL is not configured</strong><p>A Super Admin must set the canonical public HTTP or HTTPS app URL before subscriptions can be created. <?php if (($currentUser['role'] ?? '') === 'super_admin'): ?>Set it under <a href="<?= e(app_url('/admin/config')) ?>">Configuration</a>.<?php else: ?>Please contact your Super Admin.<?php endif; ?> Include <code>/smsapp</code> when this app is mounted at that path.</p></div>
+        </aside>
+    <?php endif; ?>
+
+    <?php if ($publicUrlInsecure ?? false): ?>
+        <aside class="sync-alert sync-alert-warning" role="status">
+            <div><strong>Webhook callback uses HTTP</strong><p>Webhook secrets and message data can be intercepted or altered in transit. Use HTTPS for production.</p></div>
         </aside>
     <?php endif; ?>
 
