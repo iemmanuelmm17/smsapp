@@ -447,6 +447,31 @@ $suite->run('shared identity foundation upgrades and mirrors links without enabl
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared identity readiness reports mirror drift and stale assignments without modifying data', function () use ($suite): void {
+    $pdo = phase4Database();
+    $check = new \SmsApp\Administration\SharedIdentityReadiness($pdo);
+    $normal = $check->inspect();
+    $suite->same(1, $normal['legacy_links']);
+    $suite->same(1, $normal['memberships']);
+    $suite->same(0, $normal['missing_memberships']);
+    $suite->same(0, $normal['extra_memberships']);
+    $suite->same(0, $normal['mismatched_memberships']);
+    $suite->same(0, $normal['assignments_without_matching_identity']);
+    $pdo->exec("UPDATE sms_numbers SET owner_ns_user = 'different' WHERE id = 1");
+    $suite->same(1, $check->inspect()['assignments_without_matching_identity']);
+    $pdo->exec("UPDATE sms_numbers SET owner_ns_user = 'alice' WHERE id = 1");
+    $pdo->exec("INSERT INTO provider_identities (ns_user, ns_domain, created_at) VALUES ('other', 'example.invalid', 'now')");
+    $pdo->exec("UPDATE provider_identity_memberships SET identity_id = (SELECT id FROM provider_identities WHERE ns_user = 'other') WHERE user_id = 1");
+    $suite->same(1, $check->inspect()['mismatched_memberships']);
+    $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id = 1');
+    $suite->same(1, $check->inspect()['missing_memberships']);
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES ('extra','extra@example.invalid','hash','user','active','now','now')");
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) SELECT 2,id,'now','now' FROM provider_identities WHERE ns_user = 'other'");
+    $before = $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships')->fetchColumn();
+    $suite->same(1, $check->inspect()['extra_memberships']);
+    $suite->same($before, $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships')->fetchColumn());
+});
+
 $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued work', function () use ($suite): void {
     $upgradePdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
     $upgradePdo->exec('PRAGMA foreign_keys = ON');

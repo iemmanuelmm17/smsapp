@@ -12,6 +12,8 @@ Test: run the application test suite and confirm existing single-user inbox, sen
 
 Migration 014 creates dormant provider-identity and membership tables and mirrors existing links; the original one-to-one constraint remains enforced. These tables are not yet authoritative and shared access remains disabled. Migrate provider identity ownership and existing links safely, with a reversible backup/upgrade plan and assignment-specific permission enforcement. Preserve explicitly confirmed transfer semantics for different provider identities. Address sender administration and CSV import/export, authorization on every read/write, user deactivation, unlink and revocation. Do not enable shared access if other phases are incomplete.
 
+Before enabling shared access, run `C:\xampp\php\php.exe cli\shared-identity-check.php` from the application directory. It reports aggregate counts only and does not modify the database. Nonzero inconsistency counts require investigation; mismatched or unlinked assignments may be stale and must not be automatically deleted. A zero result is not proof that shared access is safe.
+
 Test with two app users on one provider identity, two numbers (only one shared), and an unrelated identity. Verify assignment, unassignment, mismatch rejection, disabled users, inactive senders, cross-identity transfer confirmation and migration integrity. Verify no access to the second number for an unassigned user.
 
 ## Phase 3 — Shared conversations, shared state and attribution
