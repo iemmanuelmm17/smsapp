@@ -63,6 +63,18 @@ final class InboxService
         return $folders;
     }
 
+    /** @return list<array{ns_number:string,label:string,active:int}> */
+    public function assignedNumbers(int $ownerId): array
+    {
+        $query = $this->pdo->prepare('SELECT sn.ns_number, sn.label, sn.active FROM user_numbers un
+            JOIN sms_numbers sn ON sn.id = un.sms_number_id
+            JOIN user_ns_links l ON l.user_id = un.user_id
+            WHERE un.user_id = :owner_id AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user
+            ORDER BY sn.label COLLATE NOCASE, sn.ns_number');
+        $query->execute([':owner_id' => $ownerId]);
+        return $query->fetchAll();
+    }
+
     /** @param array<string, mixed> $input @param list<array<string, mixed>> $folders @return array{folder: string, q: string, status: string, type: string} */
     public function normalizeFilters(array $input, array $folders): array
     {
@@ -79,7 +91,11 @@ final class InboxService
         if (!in_array($type, ['all', 'sms', 'mms'], true)) {
             $type = 'all';
         }
-        return ['folder' => $folder, 'q' => $query, 'status' => $status, 'type' => $type];
+        $number = $input['number'] ?? '';
+        if (!is_string($number) || ($number !== '' && preg_match('/^[0-9]{7,15}$/D', $number) !== 1)) {
+            throw new HttpException(400, 'invalid_inbox_number', 'Choose a valid assigned number.');
+        }
+        return ['folder' => $folder, 'q' => $query, 'status' => $status, 'type' => $type, 'number' => $number];
     }
 
     /** @param array{folder: string, q: string, status: string, type: string} $filters
@@ -431,6 +447,16 @@ final class InboxService
         } else {
             $conditions[] = 'assigned.folder_key = :folder_key';
             $parameters[':folder_key'] = $folder;
+        }
+        $number = is_string($filters['number'] ?? null) ? $filters['number'] : '';
+        if ($number !== '') {
+            // Match the provider session's local SMS number, never the remote participant.
+            $conditions[] = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(s.smsani, '+', ''), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '') = :inbox_number";
+            $conditions[] = 'EXISTS (SELECT 1 FROM user_numbers un JOIN sms_numbers sn ON sn.id = un.sms_number_id
+                JOIN user_ns_links l ON l.user_id = un.user_id WHERE un.user_id = s.owner_user_id
+                AND sn.ns_number = :assigned_number AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user)';
+            $parameters[':inbox_number'] = $number;
+            $parameters[':assigned_number'] = $number;
         }
         $status = (string) ($filters['status'] ?? 'all');
         if ($status === 'unread') {

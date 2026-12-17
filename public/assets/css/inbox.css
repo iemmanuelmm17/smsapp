@@ -2687,3 +2687,7 @@
 .thread-actions .thread-tools > summary svg { width: 18px; height: 18px; flex: none; }
 .thread-actions .inbox-action-icon:focus-visible,
 .thread-actions .thread-tools > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+
+.inbox-number-filter { min-width: 0; gap: 4px; }
+.inbox-number-filter label { color: var(--muted); font-size: .72rem; font-weight: 700; }
+.inbox-number-filter select { width: 100%; min-height: 36px; font-size: .78rem; }

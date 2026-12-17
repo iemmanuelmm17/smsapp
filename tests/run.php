@@ -4360,6 +4360,50 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
 });
 
+$suite->run('inbox filters conversations by assigned local number with owner isolation', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Second line');
+    $other = insertPhase5Owner($pdo, 'filter-other', 'filter-other@example.invalid', 'bob', 'other.invalid', '15550004444');
+    (new Seeder())->seedFirstUser($pdo, $other);
+    $insert = $pdo->prepare("INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, last_timestamp, last_status, last_mesg_type, created_at, updated_at)
+        VALUES (:owner, 'example.invalid', :session, :remote, :sms, :stamp, :status, :type, 'now', 'now')");
+    foreach ([[1, 'a1', '+1 (555) 765-4321', '2026-01-04T00:00:00Z', 'unread', 'sms'], [1, 'a2', '15557654321', '2026-01-03T00:00:00Z', 'read', 'mms'], [1, 'b1', '15550003333', '2026-01-02T00:00:00Z', 'unread', 'sms'], [$other, 'other', '15557654321', '2026-01-01T00:00:00Z', 'unread', 'sms'], [1, 'remote-only', '', '2026-01-01T00:00:00Z', 'unread', 'sms']] as [$owner, $session, $sms, $stamp, $status, $type]) {
+        $insert->execute([':owner' => $owner, ':session' => $session, ':remote' => '15557654321', ':sms' => $sms, ':stamp' => $stamp, ':status' => $status, ':type' => $type]);
+    }
+    $inbox = new InboxService($pdo);
+    $folders = $inbox->foldersForOwner(1);
+    $suite->same(2, count($inbox->assignedNumbers(1)));
+    $filters = $inbox->normalizeFilters(['number' => '15557654321'], $folders);
+    $first = $inbox->pageSessions(1, $filters, null, 1);
+    $suite->same(['a1'], array_column($first['sessions'], 'session_id'));
+    $suite->true($first['has_more']);
+    $suite->same(['a2'], array_column($inbox->pageSessions(1, $filters, $first['next_cursor'], 1)['sessions'], 'session_id'));
+    $suite->same(null, $inbox->thread(1, 'b1', $filters)['session']);
+    $suite->same('a1', $inbox->thread(1, 'a1', $filters)['session']['session_id']);
+    $suite->same(['b1'], array_column($inbox->pageSessions(1, $inbox->normalizeFilters(['number' => '15550003333', 'status' => 'unread', 'type' => 'sms'], $folders))['sessions'], 'session_id'));
+    $suite->same([], $inbox->pageSessions(1, $inbox->normalizeFilters(['number' => '15550004444'], $folders))['sessions']);
+    $suite->throws(static fn () => $inbox->normalizeFilters(['number' => ['15557654321']], $folders));
+    $oldSession = $_SESSION;
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $provider = new FakeMessagingProvider();
+        $sync = new MessageSyncService($pdo, $provider, new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES))));
+        $controller = new \SmsApp\Http\Controllers\InboxController($inbox, new OutboundService($pdo, new MediaStorage($pdo)), $sync, new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $response = $controller->index(new Request('GET', '/app/inbox', ['number' => '15557654321', 'session' => 'a1'], [], [], '', ''));
+        $suite->true(str_contains($response->body, 'id="inbox-number-filter"'));
+        $suite->true(str_contains($response->body, 'value="15557654321" selected'));
+        $suite->true(str_contains($response->body, 'name="return_number" value="15557654321"'));
+        $suite->true(str_contains($response->body, 'number=15557654321'));
+        $action = new Request('POST', '/app/inbox/action', [], ['session_id' => 'a1', 'action' => 'unread', 'folder' => 'inbox', 'number' => '15557654321', 'return_session' => 'a1'], [], '', '');
+        $suite->true(str_contains($controller->action($action)->headers['Location'], 'number=15557654321'));
+    } finally { $_SESSION = $oldSession; }
+    $inbox->moveToFolder(1, 'a1', 'spam');
+    $suite->same(['a1'], array_column($inbox->pageSessions(1, $inbox->normalizeFilters(['number' => '15557654321', 'folder' => 'spam'], $folders))['sessions'], 'session_id'));
+    $pdo->exec("DELETE FROM user_numbers WHERE user_id = 1 AND sms_number_id = 1");
+    $suite->same([], $inbox->pageSessions(1, $filters)['sessions']);
+});
+
 $suite->run('inbox thread action icons retain accessible labels and form behavior', function () use ($suite): void {
     $render = static function (string $action, string $label, bool $iconOnly): string {
         $csrfToken = 'csrf-test';

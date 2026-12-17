@@ -9,6 +9,10 @@ if ($filters['status'] !== 'all') {
 if ($filters['type'] !== 'all') {
     $baseParameters['type'] = $filters['type'];
 }
+if (($filters['number'] ?? '') !== '') {
+    $baseParameters['number'] = $filters['number'];
+}
+$assignedNumbers = is_array($assignedNumbers ?? null) ? $assignedNumbers : [];
 $pageCursor = $sessionCursor !== '' ? ['cursor' => $sessionCursor] : [];
 $inboxUrl = static function (array $extra = []) use ($baseParameters, $pageCursor): string {
     return app_url('/app/inbox?' . http_build_query(array_merge($baseParameters, $pageCursor, $extra), '', '&', PHP_QUERY_RFC3986));
@@ -124,7 +128,7 @@ $selectedName = is_array($selectedSession)
     : '';
 $selectedInitial = $avatarLabelFor($selectedName);
 $selectedAvatarTone = $avatarToneFor($selectedSessionId);
-$hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
+$hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' || ($filters['number'] ?? '') !== '';
 ?>
 <h1 class="sr-only">Inbox</h1>
 <div class="inbox-workspace<?= $selectedSessionId !== '' ? ' has-selected' : '' ?>" data-inbox>
@@ -139,7 +143,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                     <?php
                     $folderKey = (string) $folder['folder_key'];
                     $folderName = (string) ($folderLabels[$folderKey] ?? $folder['name']);
-                    $folderUrl = app_url('/app/inbox?' . http_build_query(['folder' => $folderKey], '', '&', PHP_QUERY_RFC3986));
+                    $folderUrl = app_url('/app/inbox?' . http_build_query(array_merge(['folder' => $folderKey], ($filters['number'] ?? '') !== '' ? ['number' => $filters['number']] : []), '', '&', PHP_QUERY_RFC3986));
                     ?>
                     <li>
                         <a href="<?= e($folderUrl) ?>"<?= $folderKey === $filters['folder'] ? ' aria-current="page"' : '' ?>>
@@ -167,6 +171,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                 <form action="<?= e(app_url('/app/messages/reconcile')) ?>" method="post" class="inbox-sync-form">
                     <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                     <input type="hidden" name="return_to" value="inbox">
+                    <input type="hidden" name="return_number" value="<?= e((string) ($filters['number'] ?? '')) ?>">
                     <label for="inbox-sync-limit">Sync recent</label>
                     <select id="inbox-sync-limit" name="session_limit" aria-label="Number of recent conversations to sync">
                         <option value="25">25</option><option value="50">50</option><option value="100">100</option>
@@ -179,6 +184,21 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
 
         <form action="<?= e(app_url('/app/inbox')) ?>" method="get" class="inbox-filter-form" role="search" aria-label="Search and filter conversations" data-inbox-filter-form>
             <input type="hidden" name="folder" value="<?= e($filters['folder']) ?>">
+            <?php if (count($assignedNumbers) > 1 || ($filters['number'] ?? '') !== ''): ?>
+                <div class="field inbox-number-filter">
+                    <label for="inbox-number-filter">Assigned number</label>
+                    <select id="inbox-number-filter" name="number" data-inbox-auto-filter>
+                        <option value="">All assigned numbers</option>
+                        <?php if (($filters['number'] ?? '') !== '' && !in_array($filters['number'], array_column($assignedNumbers, 'ns_number'), true)): ?>
+                            <option value="<?= e((string) $filters['number']) ?>" selected>Number no longer assigned</option>
+                        <?php endif; ?>
+                        <?php foreach ($assignedNumbers as $assignedNumber): ?>
+                            <?php $numberValue = (string) ($assignedNumber['ns_number'] ?? ''); $numberLabel = trim((string) ($assignedNumber['label'] ?? '')); ?>
+                            <option value="<?= e($numberValue) ?>" <?= ($filters['number'] ?? '') === $numberValue ? 'selected' : '' ?>><?= e($formatPhone($numberValue)) ?><?= $numberLabel !== '' && $numberLabel !== $numberValue ? ' · ' . e($numberLabel) : '' ?><?= (int) ($assignedNumber['active'] ?? 0) !== 1 ? ' (inactive)' : '' ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+            <?php endif; ?>
             <div class="inbox-search-row">
                 <label class="sr-only" for="inbox-search">Search conversations</label>
                 <div class="inbox-search-control">
@@ -249,7 +269,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
             <div class="inbox-empty" role="status">
                 <span class="inbox-empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5h16v13H4z"/><path d="m4 7 8 6 8-6"/></svg></span>
                 <h3>No conversations found</h3>
-                <p><?= $filters['q'] !== '' ? 'Try fewer or different words, or reset the current filters.' : 'New conversations will appear here as message events arrive or synchronization runs.' ?></p>
+                <p><?= $filters['q'] !== '' || $hasActiveFilters ? 'Try different filters or reset the current filters.' : 'New conversations will appear here as message events arrive or synchronization runs.' ?></p>
             </div>
         <?php else: ?>
             <div class="inbox-list-body">
@@ -455,6 +475,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                                                 <input type="hidden" name="q" value="<?= e((string) ($filters['q'] ?? '')) ?>">
                                                 <input type="hidden" name="status" value="<?= e((string) ($filters['status'] ?? 'all')) ?>">
                                                 <input type="hidden" name="type" value="<?= e((string) ($filters['type'] ?? 'all')) ?>">
+                                                <input type="hidden" name="number" value="<?= e((string) ($filters['number'] ?? '')) ?>">
                                                 <input type="hidden" name="cursor" value="<?= e((string) ($sessionCursor ?? '')) ?>">
                                                 <input type="hidden" name="return_session" value="<?= e($selectedSessionId) ?>">
                                                 <input type="hidden" name="message_cursor" value="<?= e((string) ($messageCursor ?? '')) ?>">
@@ -486,6 +507,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                     <input type="hidden" name="return_q" value="<?= e($filters['q']) ?>">
                     <input type="hidden" name="return_status" value="<?= e($filters['status']) ?>">
                     <input type="hidden" name="return_type" value="<?= e($filters['type']) ?>">
+                    <input type="hidden" name="return_number" value="<?= e((string) ($filters['number'] ?? '')) ?>">
                     <?php if ($sessionCursor !== ''): ?><input type="hidden" name="return_cursor" value="<?= e($sessionCursor) ?>"><?php endif; ?>
                     <label class="sr-only" for="inbox-reply-sender">Send from</label>
                     <select class="inbox-reply-sender" id="inbox-reply-sender" name="sms_number" required>

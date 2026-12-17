@@ -491,6 +491,10 @@ final class OutboundController
         if (in_array($type, ['sms', 'mms'], true)) {
             $parameters['type'] = $type;
         }
+        $number = $request->postString('return_number', '', 15);
+        if (preg_match('/^[0-9]{7,15}$/D', $number) === 1) {
+            $parameters['number'] = $number;
+        }
         $cursor = $request->postString('return_cursor', '', 512);
         if ($cursor !== '' && preg_match('/^[A-Za-z0-9_-]+$/D', $cursor) === 1) {
             $encoded = strtr($cursor, '-_', '+/');

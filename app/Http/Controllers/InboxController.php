@@ -54,6 +54,7 @@ final class InboxController
             'csrfToken' => (new Csrf())->token(),
             'flash' => Flash::take(),
             'folders' => $folders,
+            'assignedNumbers' => $this->inbox->assignedNumbers($ownerId),
             'filters' => $filters,
             'sessions' => $page['sessions'],
             'hasMoreSessions' => $page['has_more'],
@@ -202,6 +203,9 @@ final class InboxController
         }
         if ($filters['type'] !== 'all') {
             $parameters['type'] = $filters['type'];
+        }
+        if ($filters['number'] !== '') {
+            $parameters['number'] = $filters['number'];
         }
         $sessionCursor = $returnFolder === $filters['folder'] ? $request->postString('cursor') : '';
         if ($sessionCursor !== '' && strlen($sessionCursor) <= 512) {

@@ -89,7 +89,11 @@ final class MessagingController
             ]);
             Flash::put('error', 'Synchronization could not be completed. Please retry or contact the administrator.');
         }
-        return Response::redirect($request->postString('return_to', '', 16) === 'inbox' ? '/app/inbox' : '/app/messages');
+        if ($request->postString('return_to', '', 16) === 'inbox') {
+            $number = $request->postString('return_number', '', 15);
+            return Response::redirect('/app/inbox' . (preg_match('/^[0-9]{7,15}$/D', $number) === 1 ? '?number=' . rawurlencode($number) : ''));
+        }
+        return Response::redirect('/app/messages');
     }
 
     public function createSubscription(Request $request, array $params): Response

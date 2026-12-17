@@ -6,6 +6,7 @@
     <input type="hidden" name="q" value="<?= e($filters['q']) ?>">
     <input type="hidden" name="status" value="<?= e($filters['status']) ?>">
     <input type="hidden" name="type" value="<?= e($filters['type']) ?>">
+    <input type="hidden" name="number" value="<?= e((string) ($filters['number'] ?? '')) ?>">
     <?php if ($sessionCursor !== ''): ?><input type="hidden" name="cursor" value="<?= e($sessionCursor) ?>"><?php endif; ?>
     <input type="hidden" name="return_session" value="<?= e($returnSession) ?>">
     <?php if ($messageCursor !== ''): ?><input type="hidden" name="message_cursor" value="<?= e($messageCursor) ?>"><?php endif; ?>
