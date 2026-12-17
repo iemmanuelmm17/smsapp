@@ -129,6 +129,6 @@ $subscriptionCount = count($subscriptions);
 
     <aside class="sync-reconciliation-note" id="sync-reconciliation" aria-labelledby="sync-reconciliation-heading">
         <span class="sync-reconciliation-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg></span>
-        <div><strong id="sync-reconciliation-heading">Reconciliation is a bounded recovery tool</strong><p>Provider event delivery is periodic and may lag changes by several seconds. A reconciliation refreshes up to 25 recent sessions and 100 messages per session; use it to recover missed events, not as a complete historical export.</p></div>
+        <div><strong id="sync-reconciliation-heading">Reconciliation is a bounded recovery tool</strong><p>Provider event delivery is periodic and may lag changes by several seconds. A reconciliation refreshes up to 25 recent sessions by default (or up to 100 when selected in the Inbox) and 100 messages per session; use it to recover missed events, not as a complete historical export.</p></div>
     </aside>
 </div>

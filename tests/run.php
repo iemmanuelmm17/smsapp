@@ -3272,6 +3272,55 @@ $suite->run('reconciliation repairs missed session and message events from provi
     $suite->true(count($provider->calls) >= 2);
 });
 
+$suite->run('inbox shows full escaped previews and aligns messages using the conversation number', function () use ($suite): void {
+    $pdo = phase4Database();
+    $incomingId = insertPhase5InboundMessage($pdo, 1, 'inbox-alignment', 'Other party says "hello" <there>', '15551234567', '15557654321');
+    $pdo->exec("UPDATE messages SET direction = 'outbound' WHERE id = " . $incomingId);
+    $pdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, from_num, to_num, occurred_at, created_at, updated_at)
+        VALUES (1, 'phase5-session-inbox-alignment', 'inbox-alignment-out', 'inbound', 'My reply', '15557654321', '15551234567', '2026-12-16', '2026-12-16', '2026-12-16')");
+    $provider = new FakeMessagingProvider();
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $savedSession = $_SESSION;
+    $_SESSION['user_id'] = 1;
+    $_SESSION['auth_version'] = 1;
+    $_SESSION['last_activity'] = time();
+    try {
+        $controller = new \SmsApp\Http\Controllers\InboxController(
+            new InboxService($pdo), new OutboundService($pdo, new MediaStorage($pdo)), new MessageSyncService($pdo, $provider, $processor),
+            new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test'
+        );
+        $html = $controller->index(new Request('GET', '/app/inbox', ['session' => 'phase5-session-inbox-alignment'], [], [], '127.0.0.1', 'test'))->body;
+        $suite->true(str_contains($html, 'class="message-item message-inbound" data-message-id="' . $incomingId . '"'));
+        $suite->true(str_contains($html, 'class="message-item message-outbound"'));
+        $suite->true(str_contains($html, 'title="Other party says &quot;hello&quot; &lt;there&gt;"'));
+        $suite->true(str_contains($html, 'name="session_limit"'));
+        $suite->true(str_contains($html, '<option value="100">100</option>'));
+    } finally {
+        $_SESSION = $savedSession;
+    }
+});
+
+$suite->run('inbox reconciliation can fetch more than 25 sessions with a bounded limit', function () use ($suite): void {
+    $pdo = phase4Database();
+    $provider = new FakeMessagingProvider();
+    for ($i = 1; $i <= 35; $i++) {
+        $provider->messageSessions[] = [
+            'messagesession-id' => 'more-sessions-' . $i,
+            'domain' => 'example.invalid', 'user' => 'alice',
+        ];
+    }
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $sync = new MessageSyncService($pdo, $provider, $processor);
+    $suite->same(25, $sync->reconcile(1)['sessions']);
+    $suite->same(35, $sync->reconcile(1, 50)['sessions']);
+    $listCalls = array_values(array_filter($provider->calls, static fn (array $call): bool => $call['operation'] === 'listMessageSessions'));
+    $suite->same(25, $listCalls[0]['limit'] ?? null);
+    $suite->same(50, $listCalls[1]['limit'] ?? null);
+    $sync->reconcile(1, 500);
+    $listCalls = array_values(array_filter($provider->calls, static fn (array $call): bool => $call['operation'] === 'listMessageSessions'));
+    $suite->same(100, $listCalls[2]['limit'] ?? null);
+});
+
 $suite->run('provider MMS images import to private owner-scoped storage from reconciliation, history, and webhooks', function () use ($suite): void {
     $pdo = phase4Database();
     $provider = new FakeMessagingProvider();

@@ -19,7 +19,7 @@ The UI/server target PHP 8.5. No PHP framework or Composer packages are used. Ne
 - NetSapiens v2 event-subscription list/create/read/update/delete operations and user/domain-scoped `message` and `messagesession` subscriptions.
 - HTTPS callback URLs built from the configured canonical app URL. Each subscription uses a random 256-bit path secret, an encrypted stored callback, a hashed lookup key, and the provider `X-Correlation-ID` subscription check.
 - JSON-array webhook ingestion with body/event limits, encrypted event queue storage, idempotent event handling, message ID uniqueness, message status refresh, inbound SMS/MMS metadata, session read/unread changes, and remote session deletion tracking.
-- Per-user session/message cache synchronization and a manual reconciliation that pulls up to 25 recent sessions and 100 messages per session to repair missed events; browse the cache in the Phase 3 Inbox.
+- Per-user session/message cache synchronization and a manual reconciliation that pulls up to 25 recent sessions by default (up to 100 selected in Inbox) and 100 messages per session to repair missed events; browse the cache in the Phase 3 Inbox.
 - Existing browser POSTs remain CSRF-protected; only the explicit machine webhook route bypasses CSRF. Existing installations apply pending SQL migrations from the installed application before serving routes.
 
 ## Phase 3 includes

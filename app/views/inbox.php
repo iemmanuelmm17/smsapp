@@ -149,6 +149,17 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
     <section class="inbox-list-pane" aria-labelledby="inbox-folder-heading">
         <header class="inbox-list-header">
             <h2 id="inbox-folder-heading" class="sr-only"><?= e($currentFolderLabel) ?> conversations</h2>
+            <?php if ($canLoadProviderHistory): ?>
+                <form action="<?= e(app_url('/app/messages/reconcile')) ?>" method="post" class="inbox-sync-form">
+                    <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                    <input type="hidden" name="return_to" value="inbox">
+                    <label for="inbox-sync-limit">Sync recent</label>
+                    <select id="inbox-sync-limit" name="session_limit" aria-label="Number of recent conversations to sync">
+                        <option value="25">25</option><option value="50">50</option><option value="100">100</option>
+                    </select>
+                    <button type="submit" class="button button-secondary button-small">Sync</button>
+                </form>
+            <?php endif; ?>
             <span class="inbox-result-count" title="<?= e((string) $currentFolderCount) ?> total conversations in <?= e($currentFolderLabel) ?>" aria-label="<?= e((string) $currentFolderCount) ?> total conversations in <?= e($currentFolderLabel) ?>"><?= e((string) $currentFolderCount) ?></span>
         </header>
 
@@ -258,7 +269,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                                     <span class="conversation-avatar avatar-tone-<?= $avatarTone ?>" aria-hidden="true"><?= e($initial) ?></span>
                                     <span class="conversation-copy">
                                         <span class="conversation-row-heading"><strong><?= e($displayName !== '' ? $displayName : 'Unknown conversation') ?></strong><time class="conversation-time" datetime="<?= e($timeDateTime) ?>" title="<?= e($timeInfo['exact']) ?>"><?= e($timeInfo['label']) ?></time></span>
-                                        <span class="conversation-preview"><?= e($preview) ?></span>
+                                        <span class="conversation-preview" title="<?= e($preview) ?>"><?= e($preview) ?></span>
                                         <span class="conversation-details"><span class="message-type-tag"><?= e($messageType) ?></span><?php if ($listHasMedia): ?><span class="media-type-tag"><?= e($mediaLabelFor($listMediaType)) ?></span><?php endif; ?><?php if ($isUnread): ?><span class="unread-label"><span class="unread-indicator" aria-hidden="true"></span>Unread</span><?php endif; ?></span>
                                     </span>
                                 </a>
@@ -369,6 +380,25 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                     <?php foreach ($threadMessages as $message): ?>
                         <?php
                         $direction = strtolower((string) ($message['direction'] ?? 'inbound')) === 'outbound' ? 'outbound' : 'inbound';
+                        // Prefer an unambiguous match to this conversation's own number for display,
+                        // including cached provider records whose direction was incorrectly inferred.
+                        $numberKey = static function (mixed $number): string {
+                            $number = trim((string) $number);
+                            if ($number === '' || preg_match('/[^0-9+().\s-]/', $number) === 1) {
+                                return '';
+                            }
+                            $digits = preg_replace('/\D+/', '', $number) ?? '';
+                            if (strlen($digits) === 11 && str_starts_with($digits, '1')) {
+                                $digits = substr($digits, 1);
+                            }
+                            return strlen($digits) >= 7 ? $digits : '';
+                        };
+                        $ownNumber = $numberKey($selectedSession['smsani'] ?? '');
+                        $fromNumber = $numberKey($message['from_num'] ?? '');
+                        $toNumber = $numberKey($message['to_num'] ?? '');
+                        if ($ownNumber !== '' && (($fromNumber === $ownNumber) xor ($toNumber === $ownNumber))) {
+                            $direction = $fromNumber === $ownNumber ? 'outbound' : 'inbound';
+                        }
                         $messageText = (string) ($message['text'] ?? '');
                         $mediaType = (string) ($message['media_type'] ?? '');
                         $mediaSize = max(0, (int) ($message['media_size'] ?? 0));

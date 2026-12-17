@@ -57,7 +57,7 @@ final class MessagingController
         ]);
     }
 
-    public function reconcile(): Response
+    public function reconcile(Request $request): Response
     {
         $user = $this->auth->requireUser();
         try {
@@ -66,7 +66,9 @@ final class MessagingController
                 $this->provider,
                 new WebhookEventProcessor($this->pdo, $this->crypto, $this->provider)
             );
-            $result = $service->reconcile((int) $user['id']);
+            $requestedLimit = $request->postString('session_limit', '25', 3);
+            $limit = in_array($requestedLimit, ['25', '50', '100'], true) ? (int) $requestedLimit : 25;
+            $result = $service->reconcile((int) $user['id'], $limit);
             Flash::put('success', sprintf(
                 'Reconciliation finished: %d sessions and %d messages refreshed; %d event(s) ignored and %d issue(s) recorded.',
                 $result['sessions'],
@@ -86,7 +88,7 @@ final class MessagingController
             ]);
             Flash::put('error', 'Synchronization could not be completed. Please retry or contact the administrator.');
         }
-        return Response::redirect('/app/messages');
+        return Response::redirect($request->postString('return_to', '', 16) === 'inbox' ? '/app/inbox' : '/app/messages');
     }
 
     public function createSubscription(Request $request, array $params): Response

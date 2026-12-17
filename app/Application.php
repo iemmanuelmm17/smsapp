@@ -176,7 +176,7 @@ final class Application
         $router->get('/app/media/{id}/preview', static fn (Request $request, array $params): Response => $outboundController->mediaPreview($params));
         $router->get('/app/media/{id}/download', static fn (Request $request, array $params): Response => $outboundController->mediaDownload($params));
         $router->get('/app/messages', static fn (): Response => $messagingController->index());
-        $router->post('/app/messages/reconcile', static fn (): Response => $messagingController->reconcile());
+        $router->post('/app/messages/reconcile', static fn (Request $request): Response => $messagingController->reconcile($request));
         $router->post('/app/messages/subscriptions/{model}/create', static fn (Request $request, array $params): Response => $messagingController->createSubscription($request, $params));
         $router->post('/app/messages/subscriptions/{id}/verify', static fn (Request $request, array $params): Response => $messagingController->verifySubscription($request, $params));
         $router->post('/app/messages/subscriptions/{id}/update', static fn (Request $request, array $params): Response => $messagingController->updateSubscription($request, $params));

@@ -236,7 +236,7 @@ final class FakeMessagingProvider implements MessagingProviderInterface, Provide
 
     public function listMessageSessions(string $domain, string $user, int $limit = 100): array
     {
-        $this->calls[] = ['operation' => 'listMessageSessions'];
+        $this->calls[] = ['operation' => 'listMessageSessions', 'limit' => $limit];
         return array_slice($this->messageSessions, 0, $limit);
     }
 

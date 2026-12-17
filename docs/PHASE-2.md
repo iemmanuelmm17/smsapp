@@ -31,7 +31,7 @@ The secret is part of the callback URL path, so a web-server access log that rec
 
 ## Reconciliation limits
 
-**Reconcile recent messages** first processes queued events and then pulls at most 25 recent sessions and 100 messages per session using the linked provider identity. It upserts into the same tenant-scoped cache and is safe to repeat. Provider-media imports are separately capped at three image attempts per reconciliation/history batch; a message outside those fetched pages or after that cap keeps a null import-attempt row until a later provider history page includes it. Reconciliation is deliberately bounded and is not a complete history import; Phase 3 adds keyset pagination over cached inbox/thread rows, but it does not expand the provider backfill limit. Automatic scheduled reconciliation and reporting remain future work. The NetSapiens API rate limiter still applies.
+**Reconcile recent messages** first processes queued events and then pulls up to 25 recent sessions by default (or 100 when selected in Inbox) and 100 messages per session using the linked provider identity. It upserts into the same tenant-scoped cache and is safe to repeat. Provider-media imports are separately capped at three image attempts per reconciliation/history batch; a message outside those fetched pages or after that cap keeps a null import-attempt row until a later provider history page includes it. Reconciliation is deliberately bounded and is not a complete history import; Phase 3 adds keyset pagination over cached inbox/thread rows, but it does not expand the provider backfill limit. Automatic scheduled reconciliation and reporting remain future work. The NetSapiens API rate limiter still applies.
 
 ## Data and deployment notes
 

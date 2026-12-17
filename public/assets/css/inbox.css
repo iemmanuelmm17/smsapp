@@ -2676,3 +2676,40 @@
         font-size: .59rem;
     }
 }
+
+/* Keep the list usable at intermediate widths; compact rules above must not restore three columns. */
+@media (max-width: 1280px) {
+    .inbox-workspace {
+        grid-template-columns: minmax(290px, .9fr) minmax(0, 1.25fr);
+        grid-template-rows: 62px minmax(0, 1fr);
+    }
+}
+@media (max-width: 760px) {
+    .inbox-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: auto auto minmax(0, 1fr);
+    }
+    .inbox-workspace.has-selected {
+        height: min(820px, calc(100dvh - 170px));
+        min-height: 460px;
+        grid-template-rows: minmax(0, 1fr);
+    }
+}
+.inbox-sync-form {
+    min-width: 0;
+    margin-right: auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    color: var(--muted);
+    font-size: .7rem;
+}
+.inbox-sync-form select {
+    width: auto;
+    min-height: 30px;
+    padding: 3px 22px 3px 6px;
+    font-size: .75rem;
+}
+.message-list > .message-inbound { align-self: flex-start; margin-right: auto; }
+.message-list > .message-outbound { align-self: flex-end; margin-left: auto; }

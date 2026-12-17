@@ -19,7 +19,7 @@ The NetSapiens v44.4 Messages reference returns `messagesession-last-status` on 
 
 ## Thread-history limit
 
-The inbox and thread view paginate every message row currently present in the local cache; there is no fixed 100-message *view* limit. Phase 2 reconciliation intentionally fetches at most 100 messages for each of up to 25 recent sessions, so it does not guarantee a full historical import from NetSapiens. Events received after subscription continue to add/update cached rows. Historical backfill beyond that synchronization bound remains a future improvement.
+The inbox and thread view paginate every message row currently present in the local cache; there is no fixed 100-message *view* limit. Phase 2 reconciliation intentionally fetches at most 100 messages for each of up to 25 recent sessions by default (or 100 when selected in Inbox), so it does not guarantee a full historical import from NetSapiens. Events received after subscription continue to add/update cached rows. Historical backfill beyond that synchronization bound remains a future improvement.
 
 ## Schema change
 

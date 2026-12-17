@@ -11,7 +11,8 @@ use SmsApp\Support\HttpException;
 /** Bounded provider pull used to repair sessions/messages missed by event delivery. */
 final class MessageSyncService
 {
-    private const SESSION_LIMIT = 25;
+    private const DEFAULT_SESSION_LIMIT = 25;
+    private const MAX_SESSION_LIMIT = 100;
     private const MESSAGE_LIMIT = 100;
     private const HISTORY_PAGE_SIZE = 25;
     private const MEDIA_RETRY_PAGE_SIZE = 100;
@@ -30,7 +31,7 @@ final class MessageSyncService
     }
 
     /** @return array{sessions: int, messages: int, event_processed: int, event_ignored: int, errors: int} */
-    public function reconcile(int $ownerId): array
+    public function reconcile(int $ownerId, int $sessionLimit = self::DEFAULT_SESSION_LIMIT): array
     {
         $linkQuery = $this->pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :user_id LIMIT 1');
         $linkQuery->execute([':user_id' => $ownerId]);
@@ -39,11 +40,12 @@ final class MessageSyncService
             throw new HttpException(409, 'netsapiens_link_required', 'A NetSapiens user and domain link is required before synchronization.');
         }
 
+        $sessionLimit = max(1, min(self::MAX_SESSION_LIMIT, $sessionLimit));
         $before = $this->processor->processPending($ownerId, 100);
         $sessions = $this->collection($this->provider->listMessageSessions(
             (string) $link['ns_domain'],
             (string) $link['ns_user'],
-            self::SESSION_LIMIT
+            $sessionLimit
         ));
         $counts = [
             'sessions' => 0,
@@ -55,7 +57,7 @@ final class MessageSyncService
         $syncedAt = gmdate('Y-m-d\TH:i:s\Z');
         $mediaImportAttempts = 0;
 
-        foreach (array_slice($sessions, 0, self::SESSION_LIMIT) as $session) {
+        foreach (array_slice($sessions, 0, $sessionLimit) as $session) {
             if (!is_array($session) || array_is_list($session)) {
                 continue;
             }
