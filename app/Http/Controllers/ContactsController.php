@@ -33,6 +33,10 @@ final class ContactsController
     {
         $user = $this->auth->requireUser();
         $ownerId = (int) $user['id'];
+        $activeView = $this->queryString($request, 'view', 24);
+        if (!in_array($activeView, ['directory', 'groups', 'import'], true)) {
+            $activeView = 'directory';
+        }
         $search = $this->queryString($request, 'q', 128);
         $contacts = $this->contacts->contacts($ownerId, $search);
         foreach ($contacts as &$contact) {
@@ -41,8 +45,21 @@ final class ContactsController
                 : [];
         }
         unset($contact);
+        $openContactId = filter_var($this->queryString($request, 'edit', 12), FILTER_VALIDATE_INT);
+        $openContactId = $openContactId !== false && $openContactId > 0 ? (int) $openContactId : null;
+        if ($openContactId !== null && ($activeView !== 'directory' || !array_filter(
+            $contacts,
+            static fn (array $contact): bool => (int) ($contact['id'] ?? 0) === $openContactId
+                && (string) ($contact['permission'] ?? 'read') === 'edit'
+        ))) {
+            $openContactId = null;
+        }
+        $openAddContact = $activeView === 'directory' && $this->queryString($request, 'add', 1) === '1';
 
         return $this->view->page('contacts', [
+            'activeView' => $activeView,
+            'openContactId' => $openContactId,
+            'openAddContact' => $openAddContact,
             'title' => 'Contacts',
             'appName' => $this->appName,
             'currentUser' => $user,
@@ -60,24 +77,28 @@ final class ContactsController
     public function create(Request $request): Response
     {
         $user = $this->auth->requireUser();
+        $reopen = false;
         try {
             $scope = $request->postString('scope', 'app_shared', 32);
             $contact = $this->contacts->createContact((int) $user['id'], $this->formFields($request), $scope);
             $this->audit($request, $user, 'contact.created', 'contact', (int) $contact['id'], (string) $contact['scope']);
             Flash::put('success', $this->providerWriteMessage((string) $contact['scope'], 'created'));
         } catch (HttpException $exception) {
+            $reopen = true;
             Flash::put('error', $exception->getMessage());
         } catch (NetSapiensException $exception) {
+            $reopen = true;
             $this->logProviderFailure('contact_create_failed', $exception);
             Flash::put('error', 'The provider contact write could not be confirmed. Synchronize contacts before retrying to avoid creating a duplicate.');
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory' . ($reopen ? '&add=1' : ''));
     }
 
     public function update(Request $request, array $params): Response
     {
         $user = $this->auth->requireUser();
         $contactId = $this->localId($params);
+        $reopen = false;
         try {
             if ($contactId === null) {
                 throw new HttpException(404, 'contact_not_found', 'The contact could not be found.');
@@ -86,12 +107,18 @@ final class ContactsController
             $this->audit($request, $user, 'contact.updated', 'contact', $contactId, (string) $contact['scope']);
             Flash::put('success', $this->providerWriteMessage((string) $contact['scope'], 'updated'));
         } catch (HttpException $exception) {
+            $reopen = true;
             Flash::put('error', $exception->getMessage());
         } catch (NetSapiensException $exception) {
+            $reopen = true;
             $this->logProviderFailure('contact_update_failed', $exception);
             Flash::put('error', 'The provider rejected or could not confirm this contact update. The cached contact was not changed.');
         }
-        return Response::redirect('/app/contacts');
+        $return = '/app/contacts?view=directory';
+        if ($reopen && $contactId !== null) {
+            $return .= '&edit=' . $contactId;
+        }
+        return Response::redirect($return);
     }
 
     public function delete(Request $request, array $params): Response
@@ -111,7 +138,7 @@ final class ContactsController
             $this->logProviderFailure('contact_delete_failed', $exception);
             Flash::put('error', 'The provider did not confirm deletion. The cached contact was retained.');
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory');
     }
 
     public function sync(Request $request): Response
@@ -132,7 +159,7 @@ final class ContactsController
             $this->logProviderFailure('contact_sync_failed', $exception);
             Flash::put('error', 'Contact synchronization failed. The existing cache was left unchanged; check provider access and retry.');
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory');
     }
 
     public function import(Request $request): Response
@@ -175,7 +202,7 @@ final class ContactsController
             $this->logProviderFailure('contact_import_failed', $exception);
             Flash::put('error', 'The provider import stopped after an unconfirmed contact write. Synchronize the address book before retrying.');
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=import');
     }
 
     public function export(Request $request): Response
@@ -210,7 +237,7 @@ final class ContactsController
             $this->logProviderFailure('contact_merge_failed', $exception);
             Flash::put('error', 'The provider merge could not be confirmed. The local contacts were retained; synchronize before retrying.');
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory');
     }
 
     public function createGroup(Request $request): Response
@@ -223,7 +250,7 @@ final class ContactsController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=groups');
     }
 
     public function deleteGroup(Request $request, array $params): Response
@@ -240,7 +267,7 @@ final class ContactsController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=groups');
     }
 
     public function groupMember(Request $request, array $params): Response
@@ -262,7 +289,7 @@ final class ContactsController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory');
     }
 
     public function share(Request $request, array $params): Response
@@ -281,7 +308,7 @@ final class ContactsController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/contacts');
+        return Response::redirect('/app/contacts?view=directory');
     }
 
     /** @return array<string, string> */

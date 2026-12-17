@@ -39,25 +39,188 @@
         });
     });
 
-    const contactScope = document.querySelector('[data-contact-scope]');
-    const contactTagsField = document.querySelector('[data-contact-tags-field]');
-    const contactTagsInput = contactTagsField?.querySelector('input[name="tags"]');
-    if (contactScope instanceof HTMLSelectElement && contactTagsField instanceof HTMLElement) {
+    const bindContactForm = (form) => {
+        if (!(form instanceof HTMLFormElement)) return;
+        const scopeSelect = form.querySelector('[data-contact-scope]');
+        const fixedScope = form.dataset.contactScopeFixed || 'app_shared';
+        const tagsField = form.querySelector('[data-contact-tags-field]');
+        const tagsInput = tagsField?.querySelector('input[name="tags"]');
+        const firstName = form.querySelector('[data-contact-first-name]');
+        const lastName = form.querySelector('[data-contact-last-name]');
         const updateContactFields = () => {
-            const appOnly = contactScope.value === 'app_shared';
-            contactTagsField.hidden = !appOnly;
-            if (!appOnly && contactTagsInput instanceof HTMLInputElement) contactTagsInput.value = '';
+            const scope = scopeSelect instanceof HTMLSelectElement ? scopeSelect.value : fixedScope;
+            const appOnly = scope === 'app_shared';
+            const providerContact = scope === 'personal' || scope === 'shared';
+            if (tagsField instanceof HTMLElement) tagsField.hidden = !appOnly;
+            if (tagsInput instanceof HTMLInputElement) tagsInput.disabled = !appOnly;
+            if (firstName instanceof HTMLInputElement) firstName.required = providerContact;
+            if (lastName instanceof HTMLInputElement) lastName.required = providerContact;
         };
-        contactScope.addEventListener('change', updateContactFields);
+        if (scopeSelect instanceof HTMLSelectElement) scopeSelect.addEventListener('change', updateContactFields);
         updateContactFields();
+    };
+    document.querySelectorAll('[data-contact-form]').forEach(bindContactForm);
+
+    const contactsWorkspace = document.querySelector('[data-contacts-workspace]');
+    if (contactsWorkspace instanceof HTMLElement) {
+        const contactDrawer = contactsWorkspace.querySelector('[data-contact-drawer]');
+        const drawerTitle = contactDrawer?.querySelector('[data-contact-drawer-title]');
+        const drawerContent = contactDrawer?.querySelector('[data-contact-drawer-content]');
+        let contactDrawerTrigger = null;
+
+        const openContactDrawer = (template, title, trigger, focusSelector = '[name="first_name"]') => {
+            if (!(contactDrawer instanceof HTMLDialogElement)
+                || !(drawerTitle instanceof HTMLElement)
+                || !(drawerContent instanceof HTMLElement)
+                || !(template instanceof HTMLTemplateElement)) return;
+            contactDrawerTrigger = trigger instanceof HTMLElement ? trigger : null;
+            drawerTitle.textContent = title;
+            drawerContent.replaceChildren(template.content.cloneNode(true));
+            bindContactForm(drawerContent.querySelector('[data-contact-form]'));
+            if (!contactDrawer.open) {
+                if (typeof contactDrawer.showModal === 'function') contactDrawer.showModal();
+                else contactDrawer.setAttribute('open', '');
+            }
+            window.requestAnimationFrame(() => {
+                const focusTarget = drawerContent.querySelector(focusSelector);
+                if (focusTarget instanceof HTMLElement) focusTarget.focus();
+            });
+        };
+
+        if (contactDrawer instanceof HTMLDialogElement) {
+            contactDrawer.addEventListener('close', () => {
+                if (contactDrawerTrigger instanceof HTMLElement && contactDrawerTrigger.isConnected) {
+                    contactDrawerTrigger.focus();
+                }
+                contactDrawerTrigger = null;
+            });
+            contactDrawer.addEventListener('click', (event) => {
+                if (event.target === contactDrawer && contactDrawer.open) contactDrawer.close();
+            });
+        }
+
+        contactsWorkspace.addEventListener('click', (event) => {
+            const target = event.target instanceof Element ? event.target : null;
+            if (!target) return;
+            const closeButton = target.closest('[data-contact-drawer-close]');
+            if (closeButton && contactDrawer instanceof HTMLDialogElement && contactDrawer.open) {
+                contactDrawer.close();
+                return;
+            }
+            const addButton = target.closest('[data-contact-open-add]');
+            if (addButton) {
+                const template = contactsWorkspace.querySelector('[data-contact-add-template]');
+                openContactDrawer(template, 'Add a contact', addButton);
+                return;
+            }
+            const editButton = target.closest('[data-contact-edit-trigger]');
+            if (editButton) {
+                const row = editButton.closest('[data-contact-row]');
+                const template = row?.querySelector('[data-contact-edit-template]');
+                const name = row?.querySelector('.contact-person-name')?.textContent?.trim() || 'contact';
+                openContactDrawer(template, `Edit ${name}`, editButton);
+                row?.querySelector('[data-contact-actions-menu]')?.removeAttribute('open');
+                return;
+            }
+            const browseButton = target.closest('[data-contact-csv-browse]');
+            if (browseButton) {
+                const fileInput = contactsWorkspace.querySelector('[data-contact-csv-input]');
+                if (fileInput instanceof HTMLInputElement) fileInput.click();
+            }
+        });
+
+        const autoEditId = contactDrawer?.dataset.autoEdit || '';
+        if (autoEditId !== '' && /^\d+$/.test(autoEditId)) {
+            const template = contactsWorkspace.querySelector(`[data-contact-edit-template="${autoEditId}"]`);
+            const row = template?.closest('[data-contact-row]');
+            const trigger = row?.querySelector('[data-contact-edit-trigger]');
+            const name = row?.querySelector('.contact-person-name')?.textContent?.trim() || 'contact';
+            openContactDrawer(template, `Edit ${name}`, trigger);
+        } else if (contactDrawer?.dataset.autoOpen === 'add') {
+            openContactDrawer(contactsWorkspace.querySelector('[data-contact-add-template]'), 'Add a contact', null);
+        }
+
+        const csvInput = contactsWorkspace.querySelector('[data-contact-csv-input]');
+        const csvDropzone = contactsWorkspace.querySelector('[data-contact-csv-dropzone]');
+        const csvStatus = contactsWorkspace.querySelector('[data-contact-csv-status]');
+        const setCsvStatus = (message, state = '') => {
+            if (csvStatus instanceof HTMLElement) {
+                csvStatus.textContent = message;
+                if (state) csvStatus.dataset.state = state;
+                else delete csvStatus.dataset.state;
+            }
+        };
+        if (csvInput instanceof HTMLInputElement && csvDropzone instanceof HTMLElement) {
+            const defaultStatus = 'CSV only · Up to 1 MB · Maximum 1,000 rows';
+            const checkCsvFile = (file) => {
+                csvInput.setCustomValidity('');
+                csvDropzone.classList.remove('has-error');
+                if (!file.name.toLowerCase().endsWith('.csv')) {
+                    csvInput.setCustomValidity('Choose a .csv file.');
+                    csvDropzone.classList.add('has-error');
+                    setCsvStatus('Choose a file with the .csv extension.', 'error');
+                    return false;
+                }
+                if (file.size < 1 || file.size > 1_048_576) {
+                    csvInput.setCustomValidity('Choose a non-empty CSV file no larger than 1 MB.');
+                    csvDropzone.classList.add('has-error');
+                    setCsvStatus('CSV files must be non-empty and 1 MB or smaller.', 'error');
+                    return false;
+                }
+                const size = file.size < 1024 ? `${file.size} B` : `${(file.size / 1024).toFixed(0)} KB`;
+                setCsvStatus(`${file.name} · ${size} · Ready to import.`, 'success');
+                return true;
+            };
+            csvInput.addEventListener('change', () => {
+                const file = csvInput.files?.[0];
+                if (file instanceof File) checkCsvFile(file);
+                else {
+                    csvInput.setCustomValidity('');
+                    setCsvStatus(defaultStatus);
+                }
+            });
+            csvDropzone.addEventListener('keydown', (event) => {
+                if (!['Enter', ' '].includes(event.key) || event.target instanceof HTMLButtonElement) return;
+                event.preventDefault();
+                csvInput.click();
+            });
+            ['dragenter', 'dragover'].forEach((eventName) => csvDropzone.addEventListener(eventName, (event) => {
+                event.preventDefault();
+                csvDropzone.classList.add('is-dragging');
+            }));
+            ['dragleave', 'dragend'].forEach((eventName) => csvDropzone.addEventListener(eventName, (event) => {
+                if (eventName === 'dragleave' && event.relatedTarget instanceof Node && csvDropzone.contains(event.relatedTarget)) return;
+                csvDropzone.classList.remove('is-dragging');
+            }));
+            csvDropzone.addEventListener('drop', (event) => {
+                event.preventDefault();
+                csvDropzone.classList.remove('is-dragging');
+                const file = event.dataTransfer?.files?.[0];
+                if (!(file instanceof File)) return;
+                try {
+                    const transfer = new DataTransfer();
+                    transfer.items.add(file);
+                    csvInput.files = transfer.files;
+                    csvInput.dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (_) {
+                    setCsvStatus('Drag and drop is unavailable in this browser. Use Browse files instead.', 'error');
+                }
+            });
+        }
     }
 
-    document.querySelectorAll('form[method="post"], form[method="POST"]').forEach((form) => {
-        form.addEventListener('submit', () => {
-            document.body.classList.add('is-busy');
-            document.body.setAttribute('aria-busy', 'true');
-        });
-    });
+    document.addEventListener('submit', (event) => {
+        const form = event.target;
+        if (!(form instanceof HTMLFormElement) || form.method.toLowerCase() !== 'post') return;
+        const confirmation = form.dataset.contactConfirm;
+        if (confirmation && !window.confirm(confirmation)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            return;
+        }
+        document.body.classList.add('is-busy');
+        document.body.setAttribute('aria-busy', 'true');
+    }, true);
 
     const inbox = document.querySelector('[data-inbox]');
     if (inbox) {

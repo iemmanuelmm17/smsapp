@@ -11,7 +11,9 @@ use SmsApp\Database\SqliteTokenCache;
 use SmsApp\Http\Request;
 use SmsApp\Http\Response;
 use SmsApp\Http\Router;
+use SmsApp\Http\View;
 use SmsApp\Http\SecurityHeaders;
+use SmsApp\Http\Controllers\ContactsController;
 use SmsApp\Http\Controllers\OperationsController;
 use SmsApp\Http\Controllers\OutboundController;
 use SmsApp\Http\Controllers\WebhookController;
@@ -2550,6 +2552,83 @@ $suite->run('contact CSV import/export validates provider tags and prevents spre
     $suite->same(1, $providerImport['failed']);
     $suite->same('provider_tags_not_writable', $providerImport['errors'][0]['code'] ?? null);
     @unlink($path);
+});
+
+$suite->run('contacts workspace separates directory, groups, and CSV tools and formats compact contact rows', function () use ($suite): void {
+    $pdo = phase6Database();
+    $ownerId = insertPhase6User($pdo, 'contacts-workspace-ui', 'example.invalid', 'alice');
+    $service = new ContactsService($pdo, new FakeMessagingProvider());
+    $service->createContact($ownerId, phase6ContactInput([
+        'first_name' => 'Peter', 'last_name' => 'Thompson', 'email' => 'peter@example.invalid',
+        'company' => 'Example Co', 'cell_phone' => '2123527376', 'work_phone' => '6465885860',
+        'tags' => ',post,',
+    ]), 'app_shared');
+    $groupId = $service->createGroup($ownerId, 'Field team');
+    $contactId = (int) ($service->contacts($ownerId)[0]['id'] ?? 0);
+    $service->setGroupMember($ownerId, $groupId, $contactId, true);
+
+    $savedSession = $_SESSION;
+    $_SESSION['user_id'] = $ownerId;
+    $_SESSION['auth_version'] = 1;
+    $_SESSION['last_activity'] = time();
+    try {
+        $controller = new ContactsController(
+            $pdo,
+            $service,
+            new Auth($pdo, new Csrf()),
+            new View(dirname(__DIR__) . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'views'),
+            new Logger(sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-contacts-ui-test.log'),
+            'Test'
+        );
+        $render = static fn (array $query): string => $controller->index(new Request(
+            'GET',
+            '/app/contacts',
+            $query,
+            [],
+            [],
+            '127.0.0.1',
+            'Contacts workspace UI test'
+        ))->body;
+
+        $directory = $render(['view' => 'directory']);
+        $suite->true(str_contains($directory, '<table class="contacts-table">'));
+        $suite->true(str_contains($directory, 'Peter Thompson'));
+        $suite->true(str_contains($directory, '+1 (212) 352-7376'));
+        $suite->true(str_contains($directory, '+1 (646) 588-5860'));
+        $suite->true(str_contains($directory, 'class="contact-tag">post</span>'));
+        $suite->true(!str_contains($directory, 'class="contact-tag"></span>'));
+        $suite->true(str_contains($directory, 'view=compose&amp;to=2123527376'));
+        $suite->true(str_contains($directory, 'data-contact-add-template'));
+        $suite->true(str_contains($directory, 'Show more fields'));
+        $suite->true(str_contains($directory, 'aria-current="page">Directory</a>'));
+        $suite->same(1, substr_count($directory, 'data-contact-open-add'));
+        $suite->true(!str_contains($directory, 'Download CSV template'));
+        $suite->true(str_contains($directory, 'Group membership'));
+
+        $groups = $render(['view' => 'groups']);
+        $suite->true(str_contains($groups, 'contacts-groups-view'));
+        $suite->true(str_contains($groups, 'Field team'));
+        $suite->true(str_contains($groups, 'Create a group'));
+        $suite->true(!str_contains($groups, '<table class="contacts-table">'));
+        $suite->true(str_contains($groups, 'aria-current="page">Groups</a>'));
+
+        $imports = $render(['view' => 'import']);
+        $suite->true(str_contains($imports, 'data-contact-csv-dropzone'));
+        $suite->true(str_contains($imports, 'Download CSV template'));
+        $suite->true(str_contains($imports, 'Download contacts CSV'));
+        $suite->true(is_file(dirname(__DIR__) . DIRECTORY_SEPARATOR . 'public' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'contacts-template.csv'));
+        $suite->true(!str_contains($imports, '<table class="contacts-table">'));
+        $suite->true(str_contains($imports, 'aria-current="page">Import / export</a>'));
+
+        $openAdd = $render(['view' => 'directory', 'add' => '1']);
+        $suite->true(str_contains($openAdd, 'data-auto-open="add"'));
+        $openEdit = $render(['view' => 'directory', 'edit' => (string) $contactId]);
+        $suite->true(str_contains($openEdit, 'data-auto-edit="' . $contactId . '"'));
+        $invalidEdit = $render(['view' => 'groups', 'edit' => (string) $contactId]);
+        $suite->true(str_contains($invalidEdit, 'data-auto-edit=""'));
+    } finally {
+        $_SESSION = $savedSession;
+    }
 });
 
 $suite->run('settings validation preserves blank secret fields', function () use ($suite): void {
