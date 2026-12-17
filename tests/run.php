@@ -4469,6 +4469,8 @@ $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', func
     $suite->same(1, count($csv->directory(['number' => '76543', 'identity' => 'alice@example', 'assigned' => 'outbound-owner', 'status' => 'active'])));
     $suite->same(0, count($csv->directory(['identity' => 'bob', 'status' => 'inactive'])));
     $suite->same(1, count($csv->directory(['number' => '+1 (555) 765-4321'])));
+    $suite->same(1, count($csv->directory(['q' => 'outbound-owner'])));
+    $suite->same(1, count($csv->directory(['q' => 'alice@example.invalid'])));
     $pdo->exec("UPDATE sms_numbers SET label = '=DANGEROUS' WHERE id = 1");
     $export = $csv->export(['assigned' => 'outbound-owner']);
     $suite->true(str_contains($export, "'=DANGEROUS"));
@@ -4496,7 +4498,7 @@ $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', func
         $admin = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
         $request = new Request('GET', '/admin/users', ['tab' => 'senders', 'assigned' => 'sender-csv-target', 'status' => 'active'], [], [], '', '');
         $page = $admin->index($request);
-        $suite->true(str_contains($page->body, 'id="sender-filter-assigned"'));
+        $suite->true(str_contains($page->body, 'id="sender-search"'));
         $suite->true(str_contains($page->body, 'assigned=sender-csv-target&amp;status=active'));
         $suite->true(!str_contains($page->body, '15557654321'));
         $export = $admin->exportSmsNumbers($request);
@@ -4580,8 +4582,10 @@ $suite->run('user management views separate accounts, creation, and sender actio
     $senders = $render('senders', 2);
     $suite->true(str_contains($senders, '+1 (212) 352-7376'));
     $suite->true(str_contains($senders, 'Support &lt;line&gt;'));
-    $suite->true(str_contains($senders, 'id="register-number" open'));
-    $suite->true(str_contains($senders, 'value="2123527376"'));
+    $suite->true(!str_contains($senders, 'id="register-number"'));
+    $registration = $render('register', 2);
+    $suite->true(str_contains($registration, 'id="register-number"'));
+    $suite->true(str_contains($registration, 'value="2123527376"'));
     $suite->true(str_contains($senders, 'Reactivate / assign'));
     $suite->true(!str_contains($senders, 'id="managed-users"'));
     $create = $render('create');

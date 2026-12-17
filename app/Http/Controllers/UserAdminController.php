@@ -34,7 +34,7 @@ final class UserAdminController
     {
         $actor = $this->auth->requireRole('super_admin');
         $tab = $request->query['tab'] ?? 'users';
-        $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create'], true) ? $tab : 'users';
+        $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create', 'register'], true) ? $tab : 'users';
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
         return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request));
     }
@@ -395,7 +395,7 @@ final class UserAdminController
     private function senderFilters(Request $request): array
     {
         $filters = [];
-        foreach (['number', 'identity', 'assigned'] as $field) {
+        foreach (['q', 'number', 'identity', 'assigned'] as $field) {
             $value = $request->query[$field] ?? '';
             $filters[$field] = is_string($value) ? substr(trim($value), 0, 128) : '';
         }

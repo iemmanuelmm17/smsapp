@@ -21,6 +21,13 @@ final class SenderNumberCsv
             LEFT JOIN user_numbers un ON un.sms_number_id = sn.id LEFT JOIN users u ON u.id = un.user_id
             GROUP BY sn.id ORDER BY sn.active DESC, sn.ns_number")->fetchAll();
         return array_values(array_filter($rows, static function (array $row) use ($filters): bool {
+            $query = (string) ($filters['q'] ?? '');
+            if ($query !== '') {
+                if (in_array(strtolower($query), ['active', 'inactive'], true) && (strtolower($query) !== ((int) $row['active'] === 1 ? 'active' : 'inactive'))) return false;
+                $text = implode(' ', [(string) $row['ns_number'], (string) $row['label'], (string) $row['owner_ns_user'] . '@' . (string) $row['ns_domain'], (string) ($row['assigned_users'] ?? ''), (int) $row['active'] === 1 ? 'active' : 'inactive']);
+                $digits = preg_replace('/\D+/', '', $query) ?? '';
+                if (stripos($text, $query) === false && !($digits !== '' && preg_match('/^[\d\s()+.-]+$/D', $query) === 1 && str_contains((string) $row['ns_number'], $digits))) return false;
+            }
             foreach (['number' => (string) $row['ns_number'] . ' ' . (string) $row['label'], 'identity' => (string) $row['owner_ns_user'] . '@' . (string) $row['ns_domain'], 'assigned' => (string) ($row['assigned_users'] ?? '')] as $key => $haystack) {
                 $term = (string) ($filters[$key] ?? '');
                 if ($term !== '' && stripos($haystack, $term) === false) {

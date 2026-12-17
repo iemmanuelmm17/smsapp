@@ -11,7 +11,7 @@ $senderFilters = is_array($senderFilters ?? null) ? $senderFilters : [];
 $senderExportQuery = http_build_query(array_filter($senderFilters, static fn ($value): bool => is_string($value) && $value !== ''), '', '&', PHP_QUERY_RFC3986);
 $senderExportUrl = app_url('/admin/sms-numbers/export' . ($senderExportQuery !== '' ? '?' . $senderExportQuery : ''));
 
-$activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create'], true) ? $activeTab : 'users';
+$activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create', 'register'], true) ? $activeTab : 'users';
 $reactivateNumber = null;
 foreach ($registeredNumbers as $number) {
     if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0)) {
@@ -45,7 +45,7 @@ $formatSender = static function (string $number): string {
 
     <nav class="user-admin-section-nav" aria-label="User management sections">
         <a href="<?= e(app_url('/admin/users')) ?>"<?= $activeTab === 'users' || $activeTab === 'create' ? ' aria-current="page"' : '' ?>>User accounts</a>
-        <a href="<?= e(app_url('/admin/users?tab=senders')) ?>"<?= $activeTab === 'senders' ? ' aria-current="page"' : '' ?>>Sender numbers</a>
+        <a href="<?= e(app_url('/admin/users?tab=senders')) ?>"<?= in_array($activeTab, ['senders', 'register'], true) ? ' aria-current="page"' : '' ?>>Sender numbers</a>
     </nav>
 
     <?php if ($userErrors !== []): ?>
@@ -150,38 +150,13 @@ $formatSender = static function (string $number): string {
     <section class="panel user-admin-section" id="sender-numbers" aria-labelledby="sender-numbers-heading">
         <div class="panel-heading user-admin-panel-heading">
             <div><div class="eyebrow">Outbound access</div><h2 id="sender-numbers-heading">Sender numbers</h2></div>
-            <span class="user-admin-count-pill"><?= $activeNumbers ?> active <span aria-hidden="true">·</span> <?= count($registeredNumbers) ?> shown</span>
+            <div class="user-admin-header-actions"><span class="user-admin-count-pill"><?= $activeNumbers ?> active · <?= count($registeredNumbers) ?> shown</span><a class="button button-primary button-small" href="<?= e(app_url('/admin/users?tab=register')) ?>">+ Register / assign number</a></div>
         </div>
         <p class="user-admin-section-intro">Register only numbers provisioned for the selected NetSapiens user and domain. SMSApp does not discover or provision provider numbers. Only matching active assignments are available to senders.</p>
-        <details class="user-admin-register-panel" id="register-number"<?= $reactivateNumber !== null ? ' open' : '' ?>>
-            <summary class="user-admin-register-toggle">+ Register or assign number</summary>
-            <div class="user-admin-register-heading"><span class="user-admin-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span><div><h3>Register a sender number</h3><p>Assign an existing provider number to a linked local account.</p></div></div>
-            <form action="<?= e(app_url('/admin/sms-numbers')) ?>" method="post" class="form-stack user-admin-number-form">
-                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
-                <?php if ($linkedAccounts === []): ?>
-                    <p class="user-admin-inline-help">Create or link an account to NetSapiens first. Once linked, it will appear here.</p>
-                <?php else: ?>
-                    <div class="field-grid user-admin-number-fields">
-                        <div class="field"><label for="sms_number_user">Linked local account</label><select id="sms_number_user" name="user_id" required>
-                            <option value="">Choose a linked account</option>
-                            <?php foreach ($linkedAccounts as $linkedUser): ?><option value="<?= (int) $linkedUser['id'] ?>"><?= e((string) $linkedUser['username']) ?> · <?= e((string) $linkedUser['ns_user']) ?>@<?= e((string) $linkedUser['ns_domain']) ?></option><?php endforeach; ?>
-                        </select></div>
-                        <div class="field"><label for="sms_number_value">SMS sender number</label><input id="sms_number_value" name="ns_number" type="tel" maxlength="24" placeholder="15551234567" value="<?= e((string) ($reactivateNumber['ns_number'] ?? '')) ?>" required><span class="field-help">Enter the provider-authorized number as 7 to 15 digits.</span></div>
-                        <div class="field"><label for="sms_number_label">Label <span class="user-admin-optional">Optional</span></label><input id="sms_number_label" name="label" maxlength="80" placeholder="Support line" value="<?= e((string) ($reactivateNumber['label'] ?? '')) ?>"></div>
-                    </div>
-                    <label class="user-admin-transfer-confirm"><input type="checkbox" name="confirm_transfer" value="1"> <span>Allow transfer from another NetSapiens identity. I have verified this number is authorized for the selected provider account.</span></label>
-                    <p class="user-admin-inline-help">A transfer removes previous assignments. Their queued sends will fail the sender check; sends already in progress may still complete. SMSApp does not transfer or provision the number with your provider.</p>
-                    <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Register and assign</button></div>
-                <?php endif; ?>
-            </form>
-        </details>
-        <form action="<?= e(app_url('/admin/users')) ?>" method="get" class="user-admin-sender-filters" aria-label="Filter sender numbers">
+        <form action="<?= e(app_url('/admin/users')) ?>" method="get" class="user-admin-sender-search" role="search" aria-label="Search sender numbers">
             <input type="hidden" name="tab" value="senders">
-            <div class="field"><label for="sender-filter-number">Number or label</label><input id="sender-filter-number" name="number" maxlength="128" value="<?= e((string) ($senderFilters['number'] ?? '')) ?>"></div>
-            <div class="field"><label for="sender-filter-identity">Provider identity</label><input id="sender-filter-identity" name="identity" maxlength="128" value="<?= e((string) ($senderFilters['identity'] ?? '')) ?>" placeholder="user@domain"></div>
-            <div class="field"><label for="sender-filter-assigned">Assigned user</label><input id="sender-filter-assigned" name="assigned" maxlength="128" value="<?= e((string) ($senderFilters['assigned'] ?? '')) ?>"></div>
-            <div class="field"><label for="sender-filter-status">Status</label><select id="sender-filter-status" name="status"><option value="">All statuses</option><option value="active" <?= ($senderFilters['status'] ?? '') === 'active' ? 'selected' : '' ?>>Active</option><option value="inactive" <?= ($senderFilters['status'] ?? '') === 'inactive' ? 'selected' : '' ?>>Inactive</option></select></div>
-            <div class="button-row"><button class="button button-secondary button-small" type="submit">Apply filters</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=senders')) ?>">Clear</a></div>
+            <div class="field"><label for="sender-search">Search sender numbers</label><input type="search" id="sender-search" name="q" maxlength="128" value="<?= e((string) ($senderFilters['q'] ?? '')) ?>" placeholder="Number, label, identity, user, or status"></div>
+            <div class="button-row"><button class="button button-secondary button-small" type="submit">Search</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=senders')) ?>">Clear</a></div>
         </form>
         <details class="user-admin-register-panel user-admin-csv-panel">
             <summary class="user-admin-register-toggle">Import / export CSV</summary>
@@ -210,17 +185,42 @@ $formatSender = static function (string $number): string {
                         <td data-label="Assigned accounts"><?= e((string) (($smsNumber['assigned_users'] ?? '') !== '' ? $smsNumber['assigned_users'] : 'None')) ?></td>
                         <td data-label="Status"><span class="user-admin-status-badge is-<?= $numberIsActive ? 'active' : 'disabled' ?>"><span aria-hidden="true"></span><?= $numberIsActive ? 'Active' : 'Inactive' ?></span></td>
                         <td data-label="Action"><?php if ($numberIsActive): ?>
-                            <a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=senders&reactivate=' . $smsNumberId . '#register-number')) ?>">Edit / reassign</a>
+                            <a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=register&reactivate=' . $smsNumberId . '#register-number')) ?>">Edit / reassign</a>
                             <form action="<?= e(app_url('/admin/sms-numbers/' . $smsNumberId . '/deactivate')) ?>" method="post" class="inline-form">
                                 <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
                                 <button class="button button-small button-secondary" type="submit">Deactivate</button>
                             </form>
-                        <?php else: ?><a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=senders&reactivate=' . $smsNumberId . '#register-number')) ?>">Reactivate / assign</a><?php endif; ?></td>
+                        <?php else: ?><a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=register&reactivate=' . $smsNumberId . '#register-number')) ?>">Reactivate / assign</a><?php endif; ?></td>
                     </tr>
                 <?php endforeach; ?></tbody>
             </table></div>
         <?php endif; ?>
 
+    </section>
+    <?php endif; ?>
+
+    <?php if ($activeTab === 'register'): ?>
+    <section class="panel user-admin-section user-admin-create-section" id="register-number" aria-labelledby="register-number-heading">
+        <div class="panel-heading user-admin-panel-heading"><div><div class="eyebrow">Outbound access</div><h2 id="register-number-heading"><?= $reactivateNumber !== null ? 'Edit or reassign sender number' : 'Register a sender number' ?></h2></div><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=senders')) ?>">← Back to sender numbers</a></div>
+            <div class="user-admin-register-heading"><span class="user-admin-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span><div><h3>Register a sender number</h3><p>Assign an existing provider number to a linked local account.</p></div></div>
+            <form action="<?= e(app_url('/admin/sms-numbers')) ?>" method="post" class="form-stack user-admin-number-form">
+                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                <?php if ($linkedAccounts === []): ?>
+                    <p class="user-admin-inline-help">Create or link an account to NetSapiens first. Once linked, it will appear here.</p>
+                <?php else: ?>
+                    <div class="field-grid user-admin-number-fields">
+                        <div class="field"><label for="sms_number_user">Linked local account</label><select id="sms_number_user" name="user_id" required>
+                            <option value="">Choose a linked account</option>
+                            <?php foreach ($linkedAccounts as $linkedUser): ?><option value="<?= (int) $linkedUser['id'] ?>"><?= e((string) $linkedUser['username']) ?> · <?= e((string) $linkedUser['ns_user']) ?>@<?= e((string) $linkedUser['ns_domain']) ?></option><?php endforeach; ?>
+                        </select></div>
+                        <div class="field"><label for="sms_number_value">SMS sender number</label><input id="sms_number_value" name="ns_number" type="tel" maxlength="24" placeholder="15551234567" value="<?= e((string) ($reactivateNumber['ns_number'] ?? '')) ?>" required><span class="field-help">Enter the provider-authorized number as 7 to 15 digits.</span></div>
+                        <div class="field"><label for="sms_number_label">Label <span class="user-admin-optional">Optional</span></label><input id="sms_number_label" name="label" maxlength="80" placeholder="Support line" value="<?= e((string) ($reactivateNumber['label'] ?? '')) ?>"></div>
+                    </div>
+                    <label class="user-admin-transfer-confirm"><input type="checkbox" name="confirm_transfer" value="1"> <span>Allow transfer from another NetSapiens identity. I have verified this number is authorized for the selected provider account.</span></label>
+                    <p class="user-admin-inline-help">A transfer removes previous assignments. Their queued sends will fail the sender check; sends already in progress may still complete. SMSApp does not transfer or provision the number with your provider.</p>
+                    <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Register and assign</button></div>
+                <?php endif; ?>
+            </form>
     </section>
     <?php endif; ?>
 
