@@ -78,9 +78,10 @@ $contactInitials = static function (string $name): string {
 <div class="contacts-page" data-contacts-workspace>
     <header class="contacts-header" aria-labelledby="contacts-page-title">
         <div class="contacts-header-copy">
-            <div class="eyebrow">Workspace · People</div>
+            <div class="eyebrow"><span class="contacts-hero-indicator" aria-hidden="true"></span>Contacts workspace · People</div>
             <h1 id="contacts-page-title">Contacts</h1>
             <p class="muted">Search your address book, organize private groups, and manage contact files.</p>
+            <div class="contacts-header-actions"><a class="button button-quiet" href="<?= e(app_url('/app/inbox')) ?>">Back to Inbox</a></div>
         </div>
         <dl class="contacts-summary" aria-label="Contact counts in the current results">
             <div><dt>Shown</dt><dd><?= $contactCount ?></dd></div>

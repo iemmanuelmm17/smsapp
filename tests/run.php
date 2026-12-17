@@ -2603,6 +2603,9 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         ))->body;
 
         $directory = $render(['view' => 'directory']);
+        $suite->true(str_contains($directory, 'Contacts workspace · People'));
+        $suite->true(str_contains($directory, 'class="contacts-summary"'));
+        $suite->true(str_contains($directory, 'Back to Inbox</a>'));
         $suite->true(str_contains($directory, '<table class="contacts-table">'));
         $suite->true(str_contains($directory, 'Peter Thompson'));
         $suite->true(str_contains($directory, '+1 (212) 352-7376'));
