@@ -4385,6 +4385,9 @@ $suite->run('inbox thread action icons retain accessible labels and form behavio
     $suite->true(is_string($view) && str_contains($view, 'aria-label="Export conversation"'));
     $suite->true(preg_match('/<summary title="Export conversation"[^>]*>.*?<\/summary>/s', (string) $view, $exportSummary) === 1);
     $suite->true(!str_contains($exportSummary[0], '<span>Export</span>'));
+    $suite->true(!str_contains((string) $view, 'class="conversation-actions"'));
+    $suite->true(str_contains((string) $view, "\$renderAction('spam', 'Spam', \$selectedSessionId, \$selectedSessionId, true)"));
+    $suite->true(str_contains((string) $view, "\$renderAction('delete', 'Delete', \$selectedSessionId, \$selectedSessionId, true)"));
 });
 
 $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', function () use ($suite): void {

@@ -419,7 +419,7 @@
     min-width: 0;
     padding: 13px 12px;
     display: grid;
-    grid-template-columns: 19px minmax(0, 1fr) 32px;
+    grid-template-columns: 19px minmax(0, 1fr);
     align-items: start;
     gap: 0 7px;
     border-bottom: 1px solid var(--line);
@@ -595,74 +595,6 @@
     flex: 0 0 7px;
     border-radius: 50%;
     background: var(--primary);
-}
-
-.conversation-actions {
-    position: absolute;
-    top: 10px;
-    right: 8px;
-    z-index: 2;
-}
-
-.conversation-actions > summary {
-    width: 30px;
-    height: 30px;
-    display: inline-grid;
-    place-items: center;
-    border-radius: 8px;
-    color: var(--muted);
-    cursor: pointer;
-    list-style: none;
-}
-
-.conversation-actions > summary::-webkit-details-marker {
-    display: none;
-}
-
-.conversation-actions > summary:hover,
-.conversation-actions[open] > summary {
-    color: var(--primary);
-    background: var(--primary-soft);
-}
-
-.conversation-actions > summary svg {
-    width: 17px;
-    height: 17px;
-}
-
-.conversation-actions[open] {
-    position: static;
-    grid-column: 1 / -1;
-    margin-top: 8px;
-    display: block;
-}
-
-.conversation-actions[open] > summary {
-    margin-left: auto;
-}
-
-.conversation-action-menu {
-    display: none;
-}
-
-.conversation-actions[open] .conversation-action-menu {
-    padding: 8px 0 2px;
-    display: flex;
-    justify-content: flex-end;
-    flex-wrap: wrap;
-    gap: 5px;
-    border-top: 1px solid var(--line);
-}
-
-.conversation-action-menu .inbox-action-form {
-    display: inline-flex;
-    margin: 0;
-}
-
-.conversation-action-menu .button {
-    min-height: 32px;
-    padding: 5px 8px;
-    font-size: .69rem;
 }
 
 .inbox-empty {
@@ -1715,7 +1647,7 @@
 
     .conversation-row {
         padding: 12px 10px;
-        grid-template-columns: 21px minmax(0, 1fr) 32px;
+        grid-template-columns: 21px minmax(0, 1fr);
     }
 
     .conversation-preview {

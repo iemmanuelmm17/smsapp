@@ -287,22 +287,6 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                                         <span class="conversation-details"><span class="message-type-tag"><?= e($messageType) ?></span><?php if ($listHasMedia): ?><span class="media-type-tag"><?= e($mediaLabelFor($listMediaType)) ?></span><?php endif; ?><?php if ($isUnread): ?><span class="unread-label"><span class="unread-indicator" aria-hidden="true"></span>Unread</span><?php endif; ?></span>
                                     </span>
                                 </a>
-                                <details class="conversation-actions">
-                                    <summary aria-label="More actions for <?= e($displayName !== '' ? $displayName : 'conversation') ?>"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></summary>
-                                    <div class="conversation-action-menu">
-                                        <?php if ($filters['folder'] === 'deleted' || $filters['folder'] === 'spam'): ?>
-                                            <?php $renderAction('restore', 'Restore to Inbox', $sessionId); ?>
-                                        <?php else: ?>
-                                            <?php $renderAction('spam', 'Move to Spam', $sessionId); ?>
-                                            <?php $renderAction('delete', 'Move to Deleted', $sessionId); ?>
-                                        <?php endif; ?>
-                                        <?php if ($isUnread): ?>
-                                            <?php $renderAction('read', 'Mark read', $sessionId); ?>
-                                        <?php else: ?>
-                                            <?php $renderAction('unread', 'Mark unread', $sessionId); ?>
-                                        <?php endif; ?>
-                                    </div>
-                                </details>
                             </article>
                         </li>
                     <?php endforeach; ?>
