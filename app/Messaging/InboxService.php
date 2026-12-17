@@ -450,12 +450,29 @@ final class InboxService
         }
         $number = is_string($filters['number'] ?? null) ? $filters['number'] : '';
         if ($number !== '') {
-            // Match the provider session's local SMS number, never the remote participant.
-            $conditions[] = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(s.smsani, '+', ''), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '') = :inbox_number";
+            // Provider data may omit the session number or use NANP numbers with/without country code.
+            // Prefer an explicit session number. If absent, use only direction-specific local
+            // message endpoints; never infer a local number from the remote participant.
+            $alternate = strlen($number) === 10 ? '1' . $number
+                : (strlen($number) === 11 && str_starts_with($number, '1') ? substr($number, 1) : $number);
+            $normalize = static fn (string $column): string => "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(TRIM($column), '+', ''), ' ', ''), '-', ''), '(', ''), ')', ''), '.', '')";
+            $sessionNumber = $normalize('s.smsani');
+            $localTo = $normalize('m.to_num');
+            $localFrom = $normalize('m.from_num');
+            $conditions[] = "(($sessionNumber IN (:inbox_number, :inbox_alternate)) OR
+                ($sessionNumber = '' AND EXISTS (SELECT 1 FROM messages m
+                    WHERE m.owner_user_id = s.owner_user_id AND m.session_id = s.session_id AND m.deleted_at IS NULL
+                    AND ((m.direction = 'inbound' AND $localTo IN (:inbound_number, :inbound_alternate))
+                      OR (m.direction = 'outbound' AND $localFrom IN (:outbound_number, :outbound_alternate))))))";
             $conditions[] = 'EXISTS (SELECT 1 FROM user_numbers un JOIN sms_numbers sn ON sn.id = un.sms_number_id
                 JOIN user_ns_links l ON l.user_id = un.user_id WHERE un.user_id = s.owner_user_id
                 AND sn.ns_number = :assigned_number AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user)';
             $parameters[':inbox_number'] = $number;
+            $parameters[':inbox_alternate'] = $alternate;
+            $parameters[':inbound_number'] = $number;
+            $parameters[':inbound_alternate'] = $alternate;
+            $parameters[':outbound_number'] = $number;
+            $parameters[':outbound_alternate'] = $alternate;
             $parameters[':assigned_number'] = $number;
         }
         $status = (string) ($filters['status'] ?? 'all');

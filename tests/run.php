@@ -4404,6 +4404,34 @@ $suite->run('inbox filters conversations by assigned local number with owner iso
     $suite->same([], $inbox->pageSessions(1, $filters)['sessions']);
 });
 
+$suite->run('inbox number filter matches provider formats and missing session numbers safely', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $insert = $pdo->prepare("INSERT INTO sessions_cache (owner_user_id, ns_domain, session_id, remote, smsani, last_timestamp, last_status, created_at, updated_at)
+        VALUES (1, 'example.invalid', :id, '15557654321', :sms, '2026-01-01T00:00:00Z', 'unread', 'now', 'now')");
+    foreach (['ten-digit' => '5557654321', 'inbound' => '', 'outbound' => '', 'remote-only' => '', 'deleted-message' => '', 'other-line' => '15550003333'] as $id => $sms) {
+        $insert->execute([':id' => $id, ':sms' => $sms]);
+    }
+    $message = $pdo->prepare("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, from_num, to_num, occurred_at, deleted_at, created_at, updated_at)
+        VALUES (1, :session, :message, :direction, :from, :to, '2026-01-01T00:00:00Z', :deleted, 'now', 'now')");
+    foreach ([['inbound', 'inbound', '15551234567', '(555) 765-4321', null], ['outbound', 'outbound', '+1 555 765 4321', '15551234567', null], ['remote-only', 'inbound', '15557654321', '15550003333', null], ['deleted-message', 'inbound', '15551234567', '15557654321', '2026-01-02'], ['other-line', 'inbound', '15551234567', '15557654321', null]] as [$id, $direction, $from, $to, $deleted]) {
+        $message->execute([':session' => $id, ':message' => 'filter-' . $id, ':direction' => $direction, ':from' => $from, ':to' => $to, ':deleted' => $deleted]);
+    }
+    $inbox = new InboxService($pdo);
+    $filters = $inbox->normalizeFilters(['number' => '15557654321'], $inbox->foldersForOwner(1));
+    $ids = array_column($inbox->pageSessions(1, $filters)['sessions'], 'session_id');
+    sort($ids);
+    $suite->same(['inbound', 'outbound', 'ten-digit'], $ids);
+    $suite->same('inbound', $inbox->thread(1, 'inbound', $filters)['session']['session_id']);
+    $suite->same(null, $inbox->thread(1, 'other-line', $filters)['session']);
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $suite->true($processor->applyReconciledSession(1, ['ns_user' => 'alice', 'ns_domain' => 'example.invalid'], ['messagesession-id' => 'alias', 'messagesession-smsani' => '5557654321', 'domain' => 'example.invalid', 'user' => 'alice'], '2026-01-01T00:00:00Z'));
+    $suite->same('alias', $inbox->thread(1, 'alias', $filters)['session']['session_id']);
+    $pdo->exec("UPDATE sms_numbers SET ns_number = '5557654321' WHERE id = 1");
+    $tenDigitFilter = $inbox->normalizeFilters(['number' => '5557654321'], $inbox->foldersForOwner(1));
+    $suite->same('outbound', $inbox->thread(1, 'outbound', $tenDigitFilter)['session']['session_id']);
+});
+
 $suite->run('inbox thread action icons retain accessible labels and form behavior', function () use ($suite): void {
     $render = static function (string $action, string $label, bool $iconOnly): string {
         $csrfToken = 'csrf-test';

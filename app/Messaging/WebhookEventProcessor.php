@@ -323,7 +323,7 @@ final class WebhookEventProcessor
             ':ns_domain' => $this->firstText($payload, ['domain', 'messagesession-domain'], 255) ?: (string) $link['ns_domain'],
             ':session_id' => $sessionId,
             ':remote' => $get(['messagesession-remote', 'remote'], 2048),
-            ':smsani' => $get(['messagesession-sms-number', 'sms-number', 'smsani'], 255),
+            ':smsani' => $get(['messagesession-sms-number', 'messagesession_sms_number', 'messagesession-smsani', 'messagesession_smsani', 'sms-number', 'smsani'], 255),
             ':last_timestamp' => $lastTimestamp,
             ':start_timestamp' => $startTimestamp,
             ':last_mesg' => $get(['messagesession-last-message', 'last_mesg', 'text'], 65535),
