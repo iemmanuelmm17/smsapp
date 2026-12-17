@@ -124,6 +124,37 @@ final class SettingsValidator
             $this->set($settings, 'netsapiens.base_url', $baseUrl, $changed);
         }
 
+        $savedMediaHosts = $settings['netsapiens']['media_hosts'] ?? [];
+        if (!is_array($savedMediaHosts)) {
+            $savedMediaHosts = [];
+        }
+        $savedMediaHosts = array_values(array_filter($savedMediaHosts, 'is_string'));
+        $mediaHostsRaw = $input['media_hosts'] ?? implode("\n", $savedMediaHosts);
+        if (!is_string($mediaHostsRaw) || strlen($mediaHostsRaw) > 2048
+            || preg_match('/[^\x20-\x7E\r\n]/', $mediaHostsRaw) === 1) {
+            $errors[] = 'Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.';
+        } else {
+            $mediaHosts = [];
+            foreach (preg_split('/[,\r\n]+/', $mediaHostsRaw) ?: [] as $mediaHost) {
+                $mediaHost = strtolower(rtrim(trim($mediaHost), '.'));
+                if ($mediaHost === '') {
+                    continue;
+                }
+                if (!$this->validProviderMediaHostname($mediaHost)) {
+                    $errors[] = 'Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.';
+                    break;
+                }
+                $mediaHosts[] = $mediaHost;
+            }
+            $mediaHosts = array_values(array_unique($mediaHosts));
+            if (count($mediaHosts) > 10) {
+                $errors[] = 'Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.';
+            }
+            if (!in_array('Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.', $errors, true)) {
+                $this->set($settings, 'netsapiens.media_hosts', $mediaHosts, $changed);
+            }
+        }
+
         $apiPath = trim((string) ($input['api_version_path'] ?? '/ns-api/v2'));
         if (!preg_match('#^/[A-Za-z0-9._~/-]+$#D', $apiPath) || str_contains($apiPath, '..') || str_contains($apiPath, '//')) {
             $errors[] = 'Enter a valid API version path, for example /ns-api/v2.';
@@ -195,6 +226,13 @@ final class SettingsValidator
             return true;
         }
         return preg_match('/^(?=.{1,255}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.?$/D', $host) === 1;
+    }
+
+    private function validProviderMediaHostname(string $host): bool
+    {
+        return $host !== '' && strlen($host) <= 253
+            && filter_var($host, FILTER_VALIDATE_IP) === false
+            && filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
     }
 
     private function validBaseUrl(string $url): bool

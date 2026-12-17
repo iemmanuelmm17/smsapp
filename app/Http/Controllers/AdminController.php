@@ -112,6 +112,9 @@ final class AdminController
         $app = $saved['app'];
         $ns = $saved['netsapiens'];
         $smtp = $saved['smtp'];
+        $mediaHosts = is_array($ns['media_hosts'] ?? null)
+            ? array_values(array_filter($ns['media_hosts'], 'is_string'))
+            : [];
         $values = [
             'app_name' => $this->inputValue($input, 'app_name', (string) $app['name']),
             'timezone' => $this->inputValue($input, 'timezone', (string) $app['timezone']),
@@ -126,6 +129,7 @@ final class AdminController
             'smtp_from_name' => $this->inputValue($input, 'smtp_from_name', (string) ($smtp['from_name'] ?? 'SMSApp')),
             'smtp_timeout' => $this->inputValue($input, 'smtp_timeout', (string) ($smtp['timeout'] ?? 15)),
             'base_url' => $this->inputValue($input, 'base_url', (string) $ns['base_url']),
+            'media_hosts' => $this->inputValue($input, 'media_hosts', implode("\n", $mediaHosts)),
             'api_version_path' => $this->inputValue($input, 'api_version_path', (string) $ns['api_version_path']),
             'auth_mode' => $this->inputValue($input, 'auth_mode', (string) $ns['auth_mode']),
             'api_key_mask' => $this->settings->maskSecret((string) $ns['api_key']),

@@ -2496,6 +2496,7 @@ $suite->run('settings validation preserves blank secret fields', function () use
     $input = [
         'app_name' => 'SMSApp', 'timezone' => 'Asia/Manila', 'public_url' => 'https://sms.example.invalid/smsapp', 'base_url' => 'https://pbx.example.invalid',
         'api_version_path' => '/ns-api/v2', 'auth_mode' => 'api_key', 'verify_tls' => '1',
+        'media_hosts' => "core2-nyc.dynalink.net\nmedia.example.invalid",
         'connect_timeout' => '5', 'request_timeout' => '20', 'rate_limit_per_minute' => '60',
         'api_key' => '', 'client_secret' => '', 'password' => '', 'client_id' => '',
         'username' => '', 'default_domain' => '', 'reseller' => '',
@@ -2503,10 +2504,13 @@ $suite->run('settings validation preserves blank secret fields', function () use
     $result = (new SettingsValidator())->validate($input, $current);
     $suite->same([], $result['errors']);
     $suite->same('keep-this-key', $result['settings']['netsapiens']['api_key']);
+    $suite->same(['core2-nyc.dynalink.net', 'media.example.invalid'], $result['settings']['netsapiens']['media_hosts']);
     $suite->same('https://sms.example.invalid/smsapp', $result['settings']['app']['public_url']);
     $suite->true(in_array('app.timezone', $result['changed'], true));
     $invalidPublicUrl = (new SettingsValidator())->validate(array_replace($input, ['public_url' => 'http://sms.example.invalid']), $current);
     $suite->true(in_array('Enter the canonical public HTTPS app URL without credentials, query, or fragment.', $invalidPublicUrl['errors'], true));
+    $invalidMediaHost = (new SettingsValidator())->validate(array_replace($input, ['media_hosts' => 'https://core2-nyc.dynalink.net/path']), $current);
+    $suite->true(in_array('Enter up to 10 exact media hostnames (DNS names only), one per line; no scheme, port, or path.', $invalidMediaHost['errors'], true));
 });
 
 $suite->run('Argon2id password hash verifies and rejects a wrong value', function () use ($suite): void {
@@ -2562,12 +2566,13 @@ $suite->run('API key connection and token checks use documented endpoints', func
     @unlink($tempFile);
 });
 
-$suite->run('provider media downloads are HTTPS same-origin, authenticated, and byte-bounded', function () use ($suite): void {
+$suite->run('provider media downloads are TLS-verified, origin/allowlist-scoped, and byte-bounded', function () use ($suite): void {
     $tempFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'smsapp-media-test-' . bin2hex(random_bytes(6)) . '.enc';
     $repository = new SettingsRepository($tempFile, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
     $settings = SettingsRepository::defaults();
     $settings['netsapiens']['base_url'] = 'https://pbx.example.invalid';
     $settings['netsapiens']['api_key'] = 'test-api-key';
+    $settings['netsapiens']['media_hosts'] = ['media.example.invalid'];
     $repository->save($settings);
     $transport = new FakeHttpTransport(static function (string $method, string $url, array $headers): HttpResponse {
         return new HttpResponse(200, ['content-type' => 'image/jpeg'], 'private-image-bytes');
@@ -2578,16 +2583,24 @@ $suite->run('provider media downloads are HTTPS same-origin, authenticated, and 
     $suite->same('GET', $transport->requests[0]['method'] ?? null);
     $suite->same($safeUrl, $transport->requests[0]['url'] ?? null);
     $suite->true(in_array('Authorization: Bearer test-api-key', $transport->requests[0]['headers'] ?? [], true));
+    $externalUrl = 'https://media.example.invalid/ns-api/?object=message&action=read_media&auth=signed-test-token';
+    $suite->same(['mime_type' => 'image/jpeg', 'bytes' => 'private-image-bytes'], $client->fetchProviderMedia($externalUrl));
+    $suite->same($externalUrl, $transport->requests[1]['url'] ?? null);
+    $suite->true(!array_filter(
+        $transport->requests[1]['headers'] ?? [],
+        static fn (string $header): bool => str_starts_with(strtolower($header), 'authorization:')
+    ));
     foreach ([
         'http://pbx.example.invalid/file-access',
         'https://pbx.example.invalid.evil.invalid/file-access',
         'https://user@pbx.example.invalid/file-access',
         'https://other.example.invalid/file-access',
+        'https://media.example.invalid.evil.invalid/file-access',
         '/ns-api/v2/file-access',
     ] as $unsafeUrl) {
         $suite->same(null, $client->fetchProviderMedia($unsafeUrl));
     }
-    $suite->same(1, count($transport->requests));
+    $suite->same(2, count($transport->requests));
     $largeTransport = new FakeHttpTransport(static fn (): HttpResponse => new HttpResponse(
         200,
         ['content-type' => 'image/jpeg'],
@@ -3092,6 +3105,20 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
         'media-size' => strlen($jpegBytes),
         'file-access-url' => $fileAccessUrl,
         'timestamp' => $now,
+    ], [
+        'id' => 'provider-media-import-missing-url',
+        'messagesession-id' => $sessionId,
+        'domain' => 'example.invalid',
+        'user' => 'alice',
+        'direction' => 'inbound',
+        'type' => 'mms',
+        'status' => 'received',
+        'text' => '',
+        'from-number' => '15551234567',
+        'terminating-number' => '15557654321',
+        'media-type' => 'image/jpeg',
+        'media-size' => 1234,
+        'timestamp' => gmdate('Y-m-d\\TH:i:s\\Z', time() - 60),
     ]];
     $provider->providerMediaAssets[$fileAccessUrl] = ['mime_type' => 'image/jpeg', 'bytes' => $jpegBytes];
     $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
@@ -3102,6 +3129,9 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
     $result = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $messageId)->fetchColumn();
     $attemptedAt = $pdo->query('SELECT attempted_at FROM message_media_import_attempts WHERE message_id = ' . $messageId)->fetchColumn();
     $suite->true(is_string($attemptedAt) && preg_match('/^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$/D', $attemptedAt) === 1);
+    $missingUrlMessageId = (int) $pdo->query("SELECT id FROM messages WHERE ns_message_id = 'provider-media-import-missing-url'")->fetchColumn();
+    $missingUrlResult = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $missingUrlMessageId)->fetchColumn();
+    $suite->same('unavailable', $missingUrlResult);
     if ($hasImageProcessing) {
         $suite->same('imported', $result);
         $media = new MediaStorage($pdo);
@@ -3115,7 +3145,11 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
         $thread = (new InboxService($pdo, $media))->thread(1, $sessionId, [
             'folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all',
         ]);
-        $suite->same($linkedMediaId, (int) ($thread['messages'][0]['media_files'][0]['id'] ?? 0));
+        $linkedThreadMessage = array_values(array_filter(
+            $thread['messages'],
+            static fn (array $item): bool => ($item['ns_message_id'] ?? '') === 'provider-media-import-message'
+        ))[0] ?? [];
+        $suite->same($linkedMediaId, (int) ($linkedThreadMessage['media_files'][0]['id'] ?? 0));
         $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
             ->execute([':message_id' => $messageId, ':media_id' => $linkedMediaId]);
         $media->removeIfUnattached(1, $linkedMediaId);
@@ -3135,7 +3169,7 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
     }
     $pdo->exec("UPDATE message_media_import_attempts SET attempted_at = '2000-01-01T00:00:00Z', result = 'unavailable' WHERE message_id = " . $messageId);
     $historyPage = $sync->loadOlderMessages(1, $sessionId, 1);
-    $suite->same(1, $historyPage['provider_count']);
+    $suite->same(2, $historyPage['provider_count']);
     $suite->same(3, count($provider->providerMediaCalls));
     if ($hasImageProcessing) {
         $historyMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $messageId)->fetchColumn();

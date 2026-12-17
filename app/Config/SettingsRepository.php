@@ -37,6 +37,7 @@ final class SettingsRepository
             ],
             'netsapiens' => [
                 'base_url' => '',
+                'media_hosts' => [],
                 'api_version_path' => '/ns-api/v2',
                 'auth_mode' => 'api_key',
                 'api_key' => '',

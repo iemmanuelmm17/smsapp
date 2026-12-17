@@ -39,7 +39,7 @@ final class ProviderMediaImporter
             ['messagesession-id', 'messagesession_id', 'session-id', 'session_id'],
             255
         );
-        if ($fileAccessUrl === '' || $providerMessageId === '' || $sessionId === '') {
+        if ($providerMessageId === '' || $sessionId === '') {
             return;
         }
 
@@ -78,7 +78,8 @@ final class ProviderMediaImporter
                  VALUES (:owner_id, :message_id, :attempted_at, \'pending\')
                  ON CONFLICT(owner_user_id, message_id) DO UPDATE SET
                     attempted_at = excluded.attempted_at, result = \'pending\'
-                 WHERE message_media_import_attempts.attempted_at <= :retry_before'
+                 WHERE message_media_import_attempts.attempted_at <= :retry_before
+                    OR message_media_import_attempts.result = \'unavailable\''
             );
             $claim->execute([
                 ':owner_id' => $ownerId,
@@ -94,42 +95,44 @@ final class ProviderMediaImporter
             return;
         }
 
-        $attempts++;
         $result = 'unavailable';
         $createdMediaId = null;
-        try {
-            $asset = $this->provider->fetchProviderMedia($fileAccessUrl);
-            if ($asset !== null) {
-                $mimeType = is_string($asset['mime_type'] ?? null)
-                    ? strtolower(trim($asset['mime_type']))
-                    : '';
-                $bytes = is_string($asset['bytes'] ?? null) ? $asset['bytes'] : '';
-                if (!in_array($mimeType, ['image/jpeg', 'image/png', 'image/webp'], true)
-                    || $bytes === '' || strlen($bytes) > self::MAX_MEDIA_BYTES) {
-                    $result = 'rejected';
-                } else {
-                    $stored = $this->media->storeProviderImage($ownerId, $bytes);
-                    $createdMediaId = (int) ($stored['id'] ?? 0);
-                    if ($createdMediaId > 0 && $this->media->linkProviderImageToMessage($ownerId, $messageId, $createdMediaId)) {
-                        $result = 'imported';
+        if ($fileAccessUrl !== '') {
+            $attempts++;
+            try {
+                $asset = $this->provider->fetchProviderMedia($fileAccessUrl);
+                if ($asset !== null) {
+                    $mimeType = is_string($asset['mime_type'] ?? null)
+                        ? strtolower(trim($asset['mime_type']))
+                        : '';
+                    $bytes = is_string($asset['bytes'] ?? null) ? $asset['bytes'] : '';
+                    if (!in_array($mimeType, ['image/jpeg', 'image/png', 'image/webp'], true)
+                        || $bytes === '' || strlen($bytes) > self::MAX_MEDIA_BYTES) {
+                        $result = 'rejected';
                     } else {
-                        if ($createdMediaId > 0) {
-                            $this->media->removeIfUnattached($ownerId, $createdMediaId);
+                        $stored = $this->media->storeProviderImage($ownerId, $bytes);
+                        $createdMediaId = (int) ($stored['id'] ?? 0);
+                        if ($createdMediaId > 0 && $this->media->linkProviderImageToMessage($ownerId, $messageId, $createdMediaId)) {
+                            $result = 'imported';
+                        } else {
+                            if ($createdMediaId > 0) {
+                                $this->media->removeIfUnattached($ownerId, $createdMediaId);
+                            }
+                            $createdMediaId = null;
+                            $result = $this->media->hasAvailableMessageMedia($ownerId, $messageId)
+                                ? 'imported'
+                                : 'unavailable';
                         }
-                        $createdMediaId = null;
-                        $result = $this->media->hasAvailableMessageMedia($ownerId, $messageId)
-                            ? 'imported'
-                            : 'unavailable';
                     }
                 }
-            }
-        } catch (Throwable) {
-            $result = 'rejected';
-            if ($createdMediaId !== null && $createdMediaId > 0) {
-                try {
-                    $this->media->removeIfUnattached($ownerId, $createdMediaId);
-                } catch (Throwable) {
-                    // A failed cleanup must not escape into message ingestion.
+            } catch (Throwable) {
+                $result = 'rejected';
+                if ($createdMediaId !== null && $createdMediaId > 0) {
+                    try {
+                        $this->media->removeIfUnattached($ownerId, $createdMediaId);
+                    } catch (Throwable) {
+                        // A failed cleanup must not escape into message ingestion.
+                    }
                 }
             }
         }

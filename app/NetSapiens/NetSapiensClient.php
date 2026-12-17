@@ -267,23 +267,28 @@ final class NetSapiensClient implements MessagingProviderInterface, ProviderMedi
     }
 
     /**
-     * Copy an image from a provider message URL only when it is hosted on the
-     * configured HTTPS provider origin. Redirects are disabled by the transport,
-     * responses are byte-bounded, and the URL is never exposed to the browser.
+     * Copy an image from the configured provider origin or an explicitly trusted
+     * media hostname. Cross-origin hosts receive no provider Authorization header;
+     * provider-issued file-access URLs are used as-is. Redirects are disabled and responses
+     * are byte-bounded. The URL is never exposed to the browser or logged.
      * @return array{mime_type: string, bytes: string}|null
      */
     public function fetchProviderMedia(string $fileAccessUrl): ?array
     {
         try {
             $config = $this->nsConfig();
-            if (!filter_var($config['verify_tls'] ?? true, FILTER_VALIDATE_BOOL)
-                || !$this->sameProviderOrigin($fileAccessUrl, (string) ($config['base_url'] ?? ''))) {
+            $accessMode = $this->providerMediaAccessMode(
+                $fileAccessUrl,
+                (string) ($config['base_url'] ?? ''),
+                $config['media_hosts'] ?? []
+            );
+            if (!filter_var($config['verify_tls'] ?? true, FILTER_VALIDATE_BOOL) || $accessMode === null) {
                 return null;
             }
-            $headers = [
-                'Accept: image/jpeg, image/png, image/webp',
-                'Authorization: Bearer ' . $this->bearerToken((string) ($config['auth_mode'] ?? 'api_key')),
-            ];
+            $headers = ['Accept: image/jpeg, image/png, image/webp'];
+            if ($accessMode === 'same_origin') {
+                $headers[] = 'Authorization: Bearer ' . $this->bearerToken((string) ($config['auth_mode'] ?? 'api_key'));
+            }
             $response = $this->transport->send(
                 'GET',
                 $fileAccessUrl,
@@ -307,27 +312,50 @@ final class NetSapiensClient implements MessagingProviderInterface, ProviderMedi
         return ['mime_type' => $mimeType, 'bytes' => $response->body];
     }
 
-    private function sameProviderOrigin(string $url, string $baseUrl): bool
+    /** @param mixed $trustedMediaHosts */
+    private function providerMediaAccessMode(string $url, string $baseUrl, mixed $trustedMediaHosts): ?string
     {
         if ($url === '' || strlen($url) > 4096 || preg_match('/[\x00-\x20\x7f]/', $url) === 1 || str_contains($url, chr(92))) {
-            return false;
+            return null;
         }
-        $base = parse_url($baseUrl);
         $target = parse_url($url);
-        if (!is_array($base) || !is_array($target)
-            || strtolower((string) ($base['scheme'] ?? '')) !== 'https'
-            || strtolower((string) ($target['scheme'] ?? '')) !== 'https'
-            || !isset($base['host'], $target['host'])
-            || isset($base['user']) || isset($base['pass']) || isset($base['query']) || isset($base['fragment'])
-            || isset($target['user']) || isset($target['pass']) || isset($target['fragment'])) {
-            return false;
+        if (!is_array($target) || strtolower((string) ($target['scheme'] ?? '')) !== 'https'
+            || !isset($target['host']) || isset($target['user']) || isset($target['pass']) || isset($target['fragment'])) {
+            return null;
         }
-        $baseHost = strtolower(rtrim((string) $base['host'], '.'));
         $targetHost = strtolower(rtrim((string) $target['host'], '.'));
-        $basePort = isset($base['port']) ? (int) $base['port'] : 443;
         $targetPort = isset($target['port']) ? (int) $target['port'] : 443;
-        return $baseHost !== '' && hash_equals($baseHost, $targetHost)
-            && $basePort >= 1 && $basePort <= 65535 && $basePort === $targetPort;
+        if ($targetHost === '' || $targetPort < 1 || $targetPort > 65535) {
+            return null;
+        }
+
+        $base = parse_url($baseUrl);
+        if (is_array($base) && strtolower((string) ($base['scheme'] ?? '')) === 'https'
+            && isset($base['host']) && !isset($base['user']) && !isset($base['pass'])
+            && !isset($base['query']) && !isset($base['fragment'])) {
+            $baseHost = strtolower(rtrim((string) $base['host'], '.'));
+            $basePort = isset($base['port']) ? (int) $base['port'] : 443;
+            if ($baseHost !== '' && $basePort >= 1 && $basePort <= 65535
+                && hash_equals($baseHost, $targetHost) && $basePort === $targetPort) {
+                return 'same_origin';
+            }
+        }
+
+        if ($targetPort !== 443 || !is_array($trustedMediaHosts)) {
+            return null;
+        }
+        foreach ($trustedMediaHosts as $trustedHost) {
+            if (!is_string($trustedHost) || $trustedHost === '' || strlen($trustedHost) > 253
+                || filter_var($trustedHost, FILTER_VALIDATE_IP) !== false
+                || filter_var($trustedHost, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) === false) {
+                continue;
+            }
+            $trustedHost = strtolower(rtrim($trustedHost, '.'));
+            if ($trustedHost !== '' && hash_equals($trustedHost, $targetHost)) {
+                return 'trusted_media_host';
+            }
+        }
+        return null;
     }
 
     private function resourceSegment(string $value): string
