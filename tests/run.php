@@ -1032,6 +1032,9 @@ $suite->run('Phase 7 opt-in notifications include seven chronological messages a
         $suite->same('group-photo.jpg', $download['filename'] ?? null);
         $suite->same(null, (new MediaStorage($pdo))->download(2, $mediaId));
 
+        $pdo->prepare('UPDATE messages SET text = :text WHERE id = :id')->execute([
+            ':text' => '<script>alert("test")</script>\nNext line', ':id' => $messageIds[7],
+        ]);
         $fakeSmtp = new FakeSmtpTransport();
         $fakeSmtp->failures = ['smtp_connect_failed'];
         $smtpSettings = [
@@ -1052,6 +1055,13 @@ $suite->run('Phase 7 opt-in notifications include seven chronological messages a
         $suite->true(str_contains($fakeSmtp->sent[0]['text'], 'Message 2'));
         $suite->true(str_contains($fakeSmtp->sent[0]['text'], 'Message 8'));
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Alice, Bob, Carol'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'role="presentation"'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'align="left"'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'align="right"'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], $publicUrl . '/app/inbox?session=phase7-group-session'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Open conversation'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], '&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt;'));
+        $suite->true(!str_contains($fakeSmtp->sent[0]['html'], '<script>'));
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], $publicUrl . '/app/media/' . $mediaId . '/download'));
 
         $deletedSessionMessage = $pdo->prepare(

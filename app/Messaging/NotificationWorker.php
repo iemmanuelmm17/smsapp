@@ -233,27 +233,63 @@ final class NotificationWorker
         $esc = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
         $title = $esc((string) $snapshot['title']);
         $participants = array_map($esc, $snapshot['participants']);
-        $html = '<!doctype html><html><body><h1>New message in ' . $title . '</h1><p><strong>Group participants:</strong> '
-            . ($participants === [] ? 'Not recorded' : implode(', ', $participants)) . '</p><ol>';
+        $sessionId = (string) ($snapshot['session']['session_id'] ?? '');
+        $inboxUrl = $publicUrl !== '' && $sessionId !== ''
+            ? rtrim($publicUrl, '/') . '/app/inbox?' . http_build_query(['session' => $sessionId], '', '&', PHP_QUERY_RFC3986)
+            : '';
+
+        // Inline styles and presentation tables are intentionally used for email clients,
+        // including clients that ignore embedded stylesheets and modern layout features.
+        $html = '<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">'
+            . '<meta http-equiv="Content-Type" content="text/html; charset=UTF-8"><title>New message</title></head>'
+            . '<body style="margin:0;padding:0;background-color:#eef2f7;font-family:Arial,Helvetica,sans-serif;color:#17243a;">'
+            . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="background-color:#eef2f7;"><tr><td align="center" style="padding:28px 12px;">'
+            . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#ffffff;border:1px solid #dce4ef;border-radius:16px;">'
+            . '<tr><td style="padding:24px 24px 20px;background-color:#142c4a;color:#ffffff;border-radius:15px 15px 0 0;">'
+            . '<p style="margin:0 0 8px;font-size:11px;font-weight:bold;letter-spacing:1.4px;text-transform:uppercase;color:#93dcd3;">SMSApp &nbsp;·&nbsp; New message</p>'
+            . '<h1 style="margin:0;font-size:24px;line-height:1.3;overflow-wrap:anywhere;">' . $title . '</h1>'
+            . '<p style="margin:8px 0 0;color:#c5d5e8;font-size:13px;line-height:1.5;">Recent messages in your conversation</p>'
+            . '</td></tr>';
+        if ($participants !== []) {
+            $html .= '<tr><td style="padding:14px 24px;border-bottom:1px solid #e5ebf2;color:#64748b;font-size:12px;line-height:1.5;">'
+                . '<strong style="color:#35465d;">Participants:</strong> ' . implode(', ', $participants) . '</td></tr>';
+        }
+        $html .= '<tr><td style="padding:20px 16px;background-color:#f6f8fc;">'
+            . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">';
         foreach ($snapshot['messages'] as $message) {
-            $html .= '<li><p><time>' . $esc((string) $message['occurred_at']) . '</time> · '
-                . $esc(strtoupper((string) $message['direction'])) . ' · ' . $esc(strtoupper((string) $message['type']))
-                . ' · ' . $esc((string) $message['status']) . '</p><p>From ' . $esc((string) $message['from_num'])
-                . ' to ' . $esc((string) $message['to_num']) . '</p><blockquote>'
-                . nl2br($esc((string) ($message['text'] !== '' ? $message['text'] : '[No text content]')))
-                . '</blockquote>';
+            $outbound = strtolower((string) $message['direction']) === 'outbound';
+            $align = $outbound ? 'right' : 'left';
+            $bubbleColor = $outbound ? '#dbeafe' : '#ffffff';
+            $sender = $outbound ? 'You' : trim((string) $message['from_num']);
+            if ($sender === '') {
+                $sender = $outbound ? 'You' : 'Contact';
+            }
+            $html .= '<tr><td align="' . $align . '" style="padding:0 0 14px;">'
+                . '<table role="presentation" cellspacing="0" cellpadding="0" border="0" style="max-width:85%;"><tr><td align="' . $align . '" style="padding:0 4px 5px;color:#64748b;font-size:11px;line-height:1.4;">'
+                . '<strong>' . $esc($sender) . '</strong> &nbsp;·&nbsp; ' . $esc((string) $message['occurred_at'])
+                . '</td></tr><tr><td style="padding:12px 15px;background-color:' . $bubbleColor . ';border:1px solid #dbe5f0;border-radius:14px;color:#17243a;font-size:14px;line-height:1.55;word-break:break-word;">'
+                . nl2br($esc((string) ($message['text'] !== '' ? $message['text'] : '[No text content]')));
             if ((string) $message['media_type'] !== '') {
-                $html .= '<p>Media: ' . $esc((string) $message['media_type']) . ' (' . (int) $message['media_size'] . ' bytes)</p>';
+                $html .= '<p style="margin:10px 0 0;color:#516176;font-size:12px;">Attachment: ' . $esc((string) $message['media_type']) . ' (' . (int) $message['media_size'] . ' bytes)</p>';
             }
             foreach ($message['media_files'] as $media) {
                 $url = $publicUrl === '' ? '' : rtrim($publicUrl, '/') . '/app/media/' . (int) $media['id'] . '/download';
                 if ($url !== '') {
-                    $html .= '<p><a href="' . $esc($url) . '">Open secure attachment: ' . $esc((string) $media['original_name']) . '</a></p>';
+                    $html .= '<p style="margin:10px 0 0;font-size:12px;"><a style="color:#245bb5;text-decoration:underline;" href="' . $esc($url) . '">Open secure attachment: ' . $esc((string) $media['original_name']) . '</a></p>';
                 }
             }
-            $html .= '</li>';
+            $html .= '</td></tr><tr><td align="' . $align . '" style="padding:5px 4px 0;color:#74849a;font-size:10px;line-height:1.4;">'
+                . $esc(strtoupper((string) $message['type'])) . ' &nbsp;·&nbsp; ' . $esc((string) $message['status'])
+                . '</td></tr></table></td></tr>';
         }
-        return $html . '</ol><p>Sign in to SMSApp to view the full conversation and its protected media.</p></body></html>';
+        $html .= '</table></td></tr><tr><td align="center" style="padding:22px 24px;">';
+        if ($inboxUrl !== '') {
+            $html .= '<a href="' . $esc($inboxUrl) . '" style="display:inline-block;padding:12px 22px;background-color:#2563c9;border-radius:9px;color:#ffffff;font-size:13px;font-weight:bold;text-decoration:none;">Open conversation</a>';
+        }
+        return $html . '<p style="margin:14px 0 0;color:#74849a;font-size:12px;line-height:1.5;">Sign in to SMSApp to view the full conversation and protected attachments.</p>'
+            . '</td></tr></table><p style="margin:16px 0 0;color:#8a99ab;font-size:11px;">You are receiving this email because message notifications are enabled.</p>'
+            . '</td></tr></table></body></html>';
+
     }
 
     private function mailHeader(string $value): string
