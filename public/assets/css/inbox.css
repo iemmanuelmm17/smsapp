@@ -2713,3 +2713,29 @@
 }
 .message-list > .message-inbound { align-self: flex-start; margin-right: auto; }
 .message-list > .message-outbound { align-self: flex-end; margin-left: auto; }
+
+/* Chat-style day dividers and a quiet timestamp beneath each bubble. */
+.message-date-divider {
+    align-self: center;
+    max-width: 100%;
+    padding: 2px 0;
+    list-style: none;
+    text-align: center;
+}
+.message-date-divider span {
+    display: inline-block;
+    padding: 5px 11px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--muted);
+    background: var(--surface-alt);
+    font-size: .69rem;
+    font-weight: 700;
+}
+.message-list > .message-item > .message-time {
+    margin: 5px 4px 0;
+    color: var(--muted-soft);
+    font-size: .67rem;
+    line-height: 1.3;
+}
+.message-item .message-body { margin: 0; }

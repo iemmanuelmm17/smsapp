@@ -342,6 +342,25 @@
                 return pageList;
             };
 
+            // Rebuild date separators after prepending cached pages so the boundary
+            // between pages never produces duplicate dates.
+            const rebuildMessageDates = () => {
+                messageList.querySelectorAll(':scope > [data-message-date-divider]').forEach((item) => item.remove());
+                let previous = null;
+                directMessages(messageList).forEach((item) => {
+                    const date = item.dataset.messageDate || 'unknown';
+                    if (date === previous) return;
+                    const divider = document.createElement('li');
+                    divider.className = 'message-date-divider';
+                    divider.dataset.messageDateDivider = '';
+                    const label = document.createElement('span');
+                    label.textContent = item.dataset.messageDateLabel || 'Date unavailable';
+                    divider.appendChild(label);
+                    messageList.insertBefore(divider, item);
+                    previous = date;
+                });
+            };
+
             const observeOlderLink = (link) => {
                 if (olderObserver && link instanceof Element) olderObserver.observe(link);
             };
@@ -391,6 +410,7 @@
                         inserted += 1;
                     });
 
+                    rebuildMessageDates();
                     const cachedStatus = currentLoader?.querySelector('[data-cached-history-status]');
                     if (cachedStatus instanceof HTMLElement) {
                         cachedStatus.textContent = inserted > 0 ? `${inserted} older cached message(s) loaded.` : '';

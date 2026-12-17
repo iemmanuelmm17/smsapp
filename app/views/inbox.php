@@ -53,6 +53,20 @@ $formatInboxTime = static function (mixed $value) use ($inboxTimezone, $inboxNow
         : ($localDate === $yesterday ? 'Yesterday' : $localTime->format('M j, Y'));
     return ['label' => $label, 'exact' => $localTime->format('M j, Y g:i:s A T')];
 };
+$formatThreadTime = static function (string $value) use ($inboxTimezone, $inboxNow): array {
+    if (trim($value) === '') {
+        return ['date' => 'unknown', 'date_label' => 'Date unavailable', 'time' => 'Time unavailable', 'exact' => 'Time unavailable'];
+    }
+    try {
+        $localTime = (new DateTimeImmutable($value, new DateTimeZone('UTC')))->setTimezone($inboxTimezone);
+        $date = $localTime->format('Y-m-d');
+        $label = $date === $inboxNow->format('Y-m-d') ? 'Today'
+            : ($date === $inboxNow->modify('-1 day')->format('Y-m-d') ? 'Yesterday' : $localTime->format('F j, Y'));
+        return ['date' => $date, 'date_label' => $label, 'time' => $localTime->format('g:i A'), 'exact' => $localTime->format('M j, Y g:i:s A T')];
+    } catch (Throwable) {
+        return ['date' => 'unknown', 'date_label' => 'Date unavailable', 'time' => 'Time unavailable', 'exact' => 'Time unavailable'];
+    }
+};
 $formatPhone = static function (string $value): string {
     if (preg_match('/\p{L}/u', $value) === 1) {
         return $value;
@@ -377,6 +391,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                         <p><?= $canLoadProviderHistory ? 'Use the history control above to fetch provider messages into your private cache.' : 'Messages will appear here after synchronization or when provider events arrive.' ?></p>
                     </li>
                 <?php else: ?>
+                    <?php $previousMessageDate = null; ?>
                     <?php foreach ($threadMessages as $message): ?>
                         <?php
                         $direction = strtolower((string) ($message['direction'] ?? 'inbound')) === 'outbound' ? 'outbound' : 'inbound';
@@ -405,41 +420,19 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                         $hasMediaMetadata = strtolower((string) ($message['type'] ?? '')) === 'mms' || $mediaType !== '' || $mediaSize > 0;
                         $messageMediaLabel = $mediaLabelFor($mediaType);
                         $mediaFiles = is_array($message['media_files'] ?? null) ? $message['media_files'] : [];
-                        $messageStatus = strtolower(trim((string) ($message['inbox_status'] ?? $message['status'] ?? 'unknown')));
-                        $messageStatusKey = $direction === 'inbound' ? 'received' : match ($messageStatus) {
-                            'queued' => 'queued',
-                            'sending' => 'sending',
-                            'sent' => 'sent',
-                            'delivered', 'complete', 'completed', 'success', 'successful' => 'delivered',
-                            'read', 'seen' => 'read',
-                            'failed', 'failure', 'undelivered', 'un-delivered', 'rejected', 'delivery-failed', 'delivery_failed' => 'failed',
-                            'cancelled', 'canceled' => 'cancelled',
-                            default => 'unknown',
-                        };
-                        $messageStatusLabel = match ($messageStatusKey) {
-                            'queued' => 'Queued',
-                            'sending' => 'Sending',
-                            'sent' => 'Sent',
-                            'delivered' => 'Delivered',
-                            'read' => 'Read',
-                            'received' => 'Received',
-                            'failed' => 'Failed',
-                            'cancelled' => 'Cancelled',
-                            default => 'Status unavailable',
-                        };
                         $messageId = max(0, (int) ($message['id'] ?? 0));
                         $messageOccurredAt = is_string($message['occurred_at'] ?? null) ? (string) $message['occurred_at'] : '';
-                        $messageTimeInfo = $formatInboxTime($messageOccurredAt);
+                        $messageTimeInfo = $formatThreadTime($messageOccurredAt);
                         if ($messageText === '') {
                             $messageText = $hasMediaMetadata ? '[' . $messageMediaLabel . ' attachment]' : '[No text content]';
                         }
                         ?>
-                        <li class="message-item message-<?= e($direction) ?>" data-message-id="<?= $messageId ?>">
+                        <?php if ($messageTimeInfo['date'] !== $previousMessageDate): ?>
+                            <li class="message-date-divider" data-message-date-divider><span><?= e($messageTimeInfo['date_label']) ?></span></li>
+                            <?php $previousMessageDate = $messageTimeInfo['date']; ?>
+                        <?php endif; ?>
+                        <li class="message-item message-<?= e($direction) ?>" data-message-id="<?= $messageId ?>" data-message-date="<?= e($messageTimeInfo['date']) ?>" data-message-date-label="<?= e($messageTimeInfo['date_label']) ?>">
                             <article class="message-bubble">
-                                <header class="message-bubble-header">
-                                    <span class="message-type-label"><?= e(strtoupper((string) ($message['type'] ?? 'SMS'))) ?></span>
-                                    <time class="message-time" datetime="<?= e($messageOccurredAt) ?>" title="<?= e($messageTimeInfo['exact']) ?>"><?= e($messageTimeInfo['label']) ?></time>
-                                </header>
                                 <p class="message-body"><?= e($messageText) ?></p>
                                 <?php if ($mediaFiles !== []): ?>
                                     <div class="message-attachments" role="group" aria-label="Stored message attachments">
@@ -486,29 +479,8 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                                         <?php endif; ?>
                                     </div>
                                 <?php endif; ?>
-                                <footer class="message-bubble-footer">
-                                    <span class="message-delivery-status status-<?= e($messageStatusKey) ?>" role="img" aria-label="Message status: <?= e($messageStatusLabel) ?>" title="<?= e($messageStatusLabel) ?>">
-                                        <svg class="message-status-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                                            <?php if (in_array($messageStatusKey, ['queued', 'sending'], true)): ?>
-                                                <circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>
-                                            <?php elseif ($messageStatusKey === 'sent'): ?>
-                                                <path d="m5 12 4 4L19 6"/>
-                                            <?php elseif (in_array($messageStatusKey, ['delivered', 'read'], true)): ?>
-                                                <path d="m3.5 12 4 4L17 6"/><path d="m10 16 1.5 1.5L21 8"/>
-                                            <?php elseif ($messageStatusKey === 'received'): ?>
-                                                <path d="M12 4v11m-4-4 4 4 4-4"/><path d="M5 18v2h14v-2"/>
-                                            <?php elseif ($messageStatusKey === 'failed'): ?>
-                                                <circle cx="12" cy="12" r="8.5"/><path d="M12 7v6M12 16h.01"/>
-                                            <?php elseif ($messageStatusKey === 'cancelled'): ?>
-                                                <circle cx="12" cy="12" r="8.5"/><path d="m8.5 8.5 7 7m0-7-7 7"/>
-                                            <?php else: ?>
-                                                <circle cx="12" cy="12" r="8.5"/><path d="M9.7 9a2.4 2.4 0 1 1 4 1.8c-1 .7-1.7 1.1-1.7 2.7M12 17h.01"/>
-                                            <?php endif; ?>
-                                        </svg>
-                                        <span class="sr-only"><?= e($messageStatusLabel) ?></span>
-                                    </span>
-                                </footer>
                             </article>
+                            <time class="message-time" datetime="<?= e($messageOccurredAt) ?>" title="<?= e($messageTimeInfo['exact']) ?>"><?= e($messageTimeInfo['time']) ?></time>
                         </li>
                     <?php endforeach; ?>
                 <?php endif; ?>

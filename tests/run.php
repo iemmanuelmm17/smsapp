@@ -3307,10 +3307,10 @@ $suite->run('reconciliation repairs missed session and message events from provi
 
 $suite->run('inbox shows full escaped previews and aligns messages using the conversation number', function () use ($suite): void {
     $pdo = phase4Database();
-    $incomingId = insertPhase5InboundMessage($pdo, 1, 'inbox-alignment', 'Other party says "hello" <there>', '15551234567', '15557654321');
+    $incomingId = insertPhase5InboundMessage($pdo, 1, 'inbox-alignment', 'Other party says "hello" <there>', '15551234567', '15557654321', 'example.invalid', '2026-12-15T00:00:00Z');
     $pdo->exec("UPDATE messages SET direction = 'outbound' WHERE id = " . $incomingId);
     $pdo->exec("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, text, from_num, to_num, occurred_at, created_at, updated_at)
-        VALUES (1, 'phase5-session-inbox-alignment', 'inbox-alignment-out', 'inbound', 'My reply', '15557654321', '15551234567', '2026-12-16', '2026-12-16', '2026-12-16')");
+        VALUES (1, 'phase5-session-inbox-alignment', 'inbox-alignment-out', 'inbound', 'My reply', '15557654321', '15551234567', '2026-12-14', '2026-12-14', '2026-12-14')");
     $provider = new FakeMessagingProvider();
     $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
     $savedSession = $_SESSION;
@@ -3325,6 +3325,12 @@ $suite->run('inbox shows full escaped previews and aligns messages using the con
         $html = $controller->index(new Request('GET', '/app/inbox', ['session' => 'phase5-session-inbox-alignment'], [], [], '127.0.0.1', 'test'))->body;
         $suite->true(str_contains($html, 'class="message-item message-inbound" data-message-id="' . $incomingId . '"'));
         $suite->true(str_contains($html, 'class="message-item message-outbound"'));
+        $suite->same(2, substr_count($html, 'class="message-date-divider"'));
+        $suite->true(str_contains($html, 'data-message-date="2026-12-15"'));
+        $suite->true(str_contains($html, 'data-message-date="2026-12-14"'));
+        $suite->true(str_contains($html, '>8:00 AM</time>'));
+        $suite->true(!str_contains($html, 'class="message-delivery-status'));
+
         $suite->true(str_contains($html, 'title="Other party says &quot;hello&quot; &lt;there&gt;"'));
         $suite->true(str_contains($html, 'name="session_limit"'));
         $suite->true(str_contains($html, '<option value="100">100</option>'));
