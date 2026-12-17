@@ -12,6 +12,23 @@ $reportEnd = (string) ($report['end'] ?? '');
 $exportUrl = app_url('/app/reports.csv?days=' . $reportDays);
 $deliveryDetail = is_array($deliveryDetail ?? null) ? $deliveryDetail : null;
 $deliveryLabels = ['scheduled' => 'Scheduled messages', 'campaign_recipients' => 'Campaign recipients', 'email_notifications' => 'Email notifications'];
+$reportTimezone = new DateTimeZone('UTC');
+try {
+    $reportTimezone = new DateTimeZone((string) ($currentUser['timezone'] ?? 'UTC'));
+} catch (Exception) {
+    // Invalid profile timezones fall back to UTC for display.
+}
+$formatReportTime = static function (mixed $value) use ($reportTimezone): string {
+    if (!is_string($value) || trim($value) === '') {
+        return '—';
+    }
+    try {
+        return (new DateTimeImmutable($value, new DateTimeZone('UTC')))
+            ->setTimezone($reportTimezone)->format('M j, Y · g:i A');
+    } catch (Exception) {
+        return '—';
+    }
+};
 $detailUrl = static fn (string $type, string $status, int $page = 1): string => app_url('/app/reports?' . http_build_query(['days' => $reportDays, 'type' => $type, 'status' => $status, 'page' => $page], '', '&', PHP_QUERY_RFC3986) . '#delivery-details');
 ?>
 <div class="reports-page">
@@ -31,14 +48,15 @@ $detailUrl = static fn (string $type, string $status, int $page = 1): string => 
 
         <aside class="reports-window-card" aria-label="Reporting period">
             <div class="reports-window-heading">
-                <span class="reports-window-label">Selected window · UTC</span>
+                <span class="reports-window-label">Selected window · <?= e($reportTimezone->getName()) ?></span>
                 <strong>Last <?= $reportDays ?> days</strong>
             </div>
             <div class="reports-window-range">
-                <time datetime="<?= e($reportStart) ?>"><?= e($reportStart) ?></time>
+                <time datetime="<?= e($reportStart) ?>"><?= e($formatReportTime($reportStart)) ?></time>
                 <span aria-hidden="true">→</span>
-                <time datetime="<?= e($reportEnd) ?>"><?= e($reportEnd) ?></time>
+                <time datetime="<?= e($reportEnd) ?>"><?= e($formatReportTime($reportEnd)) ?></time>
             </div>
+            <p class="reports-detail-intro">UTC calendar-day window; end time is exclusive.</p>
             <nav class="reports-period-nav" aria-label="Select report period">
                 <?php foreach ([7, 30, 90] as $period): ?>
                     <a class="reports-period-option <?= $reportDays === $period ? 'is-current' : '' ?>" href="<?= e(app_url('/app/reports?days=' . $period)) ?>"<?= $reportDays === $period ? ' aria-current="page"' : '' ?>>Last <?= $period ?> days</a>
@@ -108,10 +126,10 @@ $detailUrl = static fn (string $type, string $status, int $page = 1): string => 
         ?>
         <section class="panel reports-section reports-detail-section" id="delivery-details" aria-labelledby="delivery-details-heading">
             <div class="panel-heading reports-panel-heading">
-                <div><div class="eyebrow">Delivery log · <?= $reportDays ?>-day window · UTC</div><h2 id="delivery-details-heading"><?= e($deliveryLabels[$detailType]) ?> · <?= e(ucwords(str_replace('_', ' ', $detailStatus))) ?></h2></div>
+                <div><div class="eyebrow">Delivery log · <?= $reportDays ?>-day window</div><h2 id="delivery-details-heading"><?= e($deliveryLabels[$detailType]) ?> · <?= e(ucwords(str_replace('_', ' ', $detailStatus))) ?></h2></div>
                 <a class="button button-quiet button-small" href="<?= e(app_url('/app/reports?days=' . $reportDays . '#delivery-outcomes-heading')) ?>">Close details</a>
             </div>
-            <p class="reports-detail-intro">Items created during the selected period and currently in this status. Times are UTC. Statuses can change after this page is loaded.</p>
+            <p class="reports-detail-intro">Items created during the selected period and currently in this status. Times shown in <?= e($reportTimezone->getName()) ?>; the reporting period uses UTC calendar days. Statuses can change after this page is loaded.</p>
             <?php if ($detailRows === []): ?>
                 <p class="reports-empty reports-empty-large">No matching items on this page.</p>
             <?php else: ?>
@@ -124,10 +142,10 @@ $detailUrl = static fn (string $type, string $status, int $page = 1): string => 
                                 <?php if ((string) $item['sms_number'] !== ''): ?><div><dt>From number</dt><dd><?= e((string) $item['sms_number']) ?></dd></div><?php endif; ?>
                                 <?php if ((string) $item['recipient_display'] !== ''): ?><div><dt>Recipient<?= str_contains((string) $item['recipient_display'], ',') ? 's' : '' ?></dt><dd><?= e((string) $item['recipient_display']) ?></dd></div><?php endif; ?>
                                 <?php if ((string) $item['message_type'] !== ''): ?><div><dt>Message type</dt><dd><?= e(strtoupper((string) $item['message_type'])) ?></dd></div><?php endif; ?>
-                                <div><dt>Created</dt><dd><?= e((string) $item['created_at']) ?></dd></div>
-                                <div><dt>Last updated</dt><dd><?= e((string) $item['updated_at']) ?></dd></div>
-                                <?php if (!empty($item['sent_at'])): ?><div><dt>Sent</dt><dd><?= e((string) $item['sent_at']) ?></dd></div><?php endif; ?>
-                                <?php if (!empty($item['due_at']) && in_array($detailStatus, ['queued', 'claimed', 'sending'], true)): ?><div><dt><?= $detailType === 'scheduled' ? 'Scheduled for' : 'Next attempt' ?></dt><dd><?= e((string) $item['due_at']) ?></dd></div><?php endif; ?>
+                                <div><dt>Created</dt><dd><?= e($formatReportTime($item['created_at'])) ?></dd></div>
+                                <div><dt>Last updated</dt><dd><?= e($formatReportTime($item['updated_at'])) ?></dd></div>
+                                <?php if (!empty($item['sent_at'])): ?><div><dt>Sent</dt><dd><?= e($formatReportTime($item['sent_at'])) ?></dd></div><?php endif; ?>
+                                <?php if (!empty($item['due_at']) && in_array($detailStatus, ['queued', 'claimed', 'sending'], true)): ?><div><dt><?= $detailType === 'scheduled' ? 'Scheduled for' : 'Next attempt' ?></dt><dd><?= e($formatReportTime($item['due_at'])) ?></dd></div><?php endif; ?>
                                 <div><dt>Attempts</dt><dd><?= (int) $item['attempts'] ?></dd></div>
                                 <?php if (!empty($item['last_error_code'])): ?><div><dt>Last error code</dt><dd><?= e((string) $item['last_error_code']) ?></dd></div><?php endif; ?>
                             </dl>

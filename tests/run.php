@@ -4332,6 +4332,32 @@ $suite->run('delivery report drilldowns match account, status, period and pagina
     } finally { $_SESSION = $savedSession; }
 });
 
+$suite->run('report timestamps use the user timezone and twelve-hour time', function () use ($suite): void {
+    $render = static function (string $timezone, string $status = 'queued'): string {
+        $currentUser = ['timezone' => $timezone];
+        $report = ['days' => 7, 'start' => '2024-03-10T00:00:00Z', 'end' => '2024-03-11T00:00:00Z'];
+        $deliveryDetail = ['type' => 'scheduled', 'status' => $status, 'page' => 1, 'rows' => [[
+            'id' => 1, 'status' => $status, 'campaign_name' => '', 'sms_number' => '', 'recipient_display' => '', 'message_type' => '',
+            'created_at' => '2024-03-10T06:30:00Z', 'updated_at' => '2024-03-10T07:30:00Z',
+            'sent_at' => '2024-03-10T16:00:00Z', 'due_at' => '2024-03-11T04:00:00Z', 'attempts' => 1, 'last_error_code' => '',
+        ]]];
+        ob_start();
+        require dirname(__DIR__) . '/app/views/reports.php';
+        return (string) ob_get_clean();
+    };
+    $newYork = $render('America/New_York');
+    $suite->true(str_contains($newYork, 'Mar 10, 2024 · 1:30 AM'));
+    $suite->true(str_contains($newYork, 'Mar 10, 2024 · 3:30 AM'));
+    $suite->true(str_contains($newYork, 'Mar 10, 2024 · 12:00 PM'));
+    $suite->true(str_contains($newYork, 'Mar 11, 2024 · 12:00 AM'));
+    $suite->true(str_contains($newYork, 'Times shown in America/New_York'));
+    $suite->true(str_contains($newYork, 'UTC calendar-day window; end time is exclusive'));
+    $manila = $render('Asia/Manila');
+    $suite->true(str_contains($manila, 'Mar 10, 2024 · 2:30 PM'));
+    $suite->true(str_contains($render('invalid/timezone'), 'Mar 10, 2024 · 6:30 AM'));
+    $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
+});
+
 $suite->run('Phase 8 security headers are centralized, restrictive, and HTTPS-aware', function () use ($suite): void {
     $http = SecurityHeaders::values(false);
     $https = SecurityHeaders::values(true);
