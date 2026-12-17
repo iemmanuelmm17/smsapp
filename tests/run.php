@@ -4470,6 +4470,43 @@ $suite->run('shared-number permission foundation requires active assigned matchi
     $suite->true($access->canAccessNumber(1, '15557654321'));
 });
 
+$suite->run('future shared number assignments enforce identity and isolate revocation', function () use ($suite): void {
+    // Models the future many-user identity; the production link constraint remains unchanged.
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $pdo->exec("PRAGMA foreign_keys = ON;
+        CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT NOT NULL);
+        CREATE TABLE user_ns_links (user_id INTEGER PRIMARY KEY, ns_user TEXT NOT NULL, ns_domain TEXT NOT NULL);
+        CREATE TABLE provider_identities (id INTEGER PRIMARY KEY, ns_user TEXT NOT NULL, ns_domain TEXT NOT NULL);
+        CREATE TABLE provider_identity_memberships (user_id INTEGER PRIMARY KEY, identity_id INTEGER NOT NULL REFERENCES provider_identities(id));
+        CREATE TABLE sms_numbers (id INTEGER PRIMARY KEY, owner_ns_user TEXT NOT NULL, ns_domain TEXT NOT NULL);
+        CREATE TABLE user_numbers (user_id INTEGER NOT NULL REFERENCES users(id), sms_number_id INTEGER NOT NULL REFERENCES sms_numbers(id), assigned_by INTEGER REFERENCES users(id), assigned_at TEXT NOT NULL, PRIMARY KEY(user_id,sms_number_id));
+        INSERT INTO users VALUES (1,'active'),(2,'active'),(3,'active'),(4,'disabled'),(5,'active');
+        INSERT INTO user_ns_links VALUES (1,'alice','example.invalid'),(2,'alice','example.invalid'),(3,'bob','example.invalid'),(4,'alice','example.invalid'),(5,'alice','other.invalid');
+        INSERT INTO provider_identities VALUES (1,'alice','example.invalid'),(2,'bob','example.invalid'),(3,'alice','other.invalid');
+        INSERT INTO provider_identity_memberships VALUES (1,1),(2,1),(3,2),(4,1),(5,3);
+        INSERT INTO sms_numbers VALUES (1,'alice','example.invalid'),(2,'alice','other.invalid');");
+    $service = new \SmsApp\Administration\SharedNumberAssignments($pdo);
+    $suite->throws(static fn () => $service->assign(1, 1, 1, 'now'));
+    $suite->throws(static fn () => $service->revoke(1, 1));
+    $pdo->beginTransaction();
+    $suite->true($service->assign(1, 1, 1, 'first'));
+    $suite->true($service->assign(2, 1, 1, 'second'));
+    $suite->same(false, $service->assign(2, 1, 1, 'later'));
+    $suite->same('second', $pdo->query('SELECT assigned_at FROM user_numbers WHERE user_id = 2 AND sms_number_id = 1')->fetchColumn());
+    foreach ([3,4,5,999] as $userId) $suite->throws(static fn () => $service->assign($userId, 1, 1, 'now'));
+    $suite->throws(static fn () => $service->assign(1, 999, 1, 'now'));
+    $pdo->exec('UPDATE provider_identity_memberships SET identity_id = 2 WHERE user_id = 2');
+    $suite->throws(static fn () => $service->assign(2, 2, 1, 'now'));
+    $suite->throws(static fn () => $service->assign(2, 1, 1, 'now'));
+    $pdo->exec('UPDATE provider_identity_memberships SET identity_id = 1 WHERE user_id = 2');
+    $suite->true($service->revoke(2, 1));
+    $suite->same(false, $service->revoke(2, 1));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id = 1 AND sms_number_id = 1')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');
