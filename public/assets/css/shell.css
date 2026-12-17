@@ -846,3 +846,11 @@
         display: none;
     }
 }
+
+.inbox-live { position: relative; }
+.inbox-live-link { display: inline-flex; align-items: center; gap: 6px; color: var(--text); text-decoration: none; font-size: .8rem; font-weight: 700; }
+.inbox-live-count { min-width: 20px; padding: 2px 5px; border-radius: 999px; background: var(--primary); color: #fff; text-align: center; font-size: .68rem; }
+.inbox-live-notice { position: absolute; z-index: 100; top: calc(100% + 12px); right: 0; width: 245px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); font-size: .8rem; }
+.inbox-live-notice a { color: var(--text); font-weight: 700; }
+.inbox-live-notice button { float: right; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 1.1rem; }
+.inbox-live-notice[hidden], .inbox-live-count[hidden] { display: none; }

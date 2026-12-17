@@ -18,7 +18,7 @@ final class Auth
     ) {
     }
 
-    public function user(): ?array
+    public function user(bool $touch = true): ?array
     {
         if ($this->resolved) {
             return $this->cachedUser;
@@ -45,7 +45,9 @@ final class Auth
             $this->logout();
             return null;
         }
-        $_SESSION['last_activity'] = time();
+        if ($touch) {
+            $_SESSION['last_activity'] = time();
+        }
         $this->cachedUser = $user;
         return $this->cachedUser;
     }
@@ -62,9 +64,9 @@ final class Auth
         $this->resolved = true;
     }
 
-    public function requireUser(): array
+    public function requireUser(bool $touch = true): array
     {
-        $user = $this->user();
+        $user = $this->user($touch);
         if ($user === null) {
             throw new HttpException(401, 'authentication_required', 'Please sign in to continue.');
         }

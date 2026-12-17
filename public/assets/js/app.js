@@ -39,6 +39,38 @@
         });
     });
 
+    const liveInbox = document.querySelector('[data-inbox-notifications]');
+    if (liveInbox instanceof HTMLElement && liveInbox.dataset.endpoint) {
+        const badge = liveInbox.querySelector('[data-inbox-unread]');
+        const notice = liveInbox.querySelector('[data-inbox-notice]');
+        let newestId = null;
+        let pending = false;
+        const refresh = async () => {
+            if (pending || document.hidden) return;
+            pending = true;
+            try {
+                const url = new URL(liveInbox.dataset.endpoint, window.location.href);
+                if (newestId !== null) url.searchParams.set('after', String(newestId));
+                const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } });
+                if (!response.ok) return;
+                const state = await response.json();
+                if (badge instanceof HTMLElement) {
+                    const count = Number(state.unread_count) || 0;
+                    badge.textContent = count > 99 ? '99+' : String(count);
+                    badge.hidden = count < 1;
+                }
+                if (newestId !== null && Number(state.new_count) > 0 && notice instanceof HTMLElement) notice.hidden = false;
+                newestId = Math.max(newestId ?? 0, Number(state.newest_id) || 0);
+            } catch (_) {
+                // A later poll retries without disclosing message content.
+            } finally { pending = false; }
+        };
+        liveInbox.querySelector('[data-inbox-notice-dismiss]')?.addEventListener('click', () => { if (notice instanceof HTMLElement) notice.hidden = true; });
+        document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+        refresh();
+        window.setInterval(refresh, 15000);
+    }
+
     const bindContactForm = (form) => {
         if (!(form instanceof HTMLFormElement)) return;
         const scopeSelect = form.querySelector('[data-contact-scope]');

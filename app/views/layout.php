@@ -106,6 +106,10 @@ if ($current !== null && ($current['role'] ?? '') === 'super_admin') {
             <header class="workspace-topbar">
                 <div class="topbar-context"><span class="topbar-context-root">Workspace</span><span class="topbar-context-divider" aria-hidden="true">/</span><strong><?= e($pageTitle) ?></strong></div>
                 <div class="topbar-actions">
+                    <div class="inbox-live" data-inbox-notifications data-endpoint="<?= e(app_url('/app/inbox/notification-state')) ?>">
+                        <a href="<?= e(app_url('/app/inbox')) ?>" class="inbox-live-link" aria-label="Open inbox"><span aria-hidden="true">✉</span> Inbox <span class="inbox-live-count" data-inbox-unread hidden></span></a>
+                        <div class="inbox-live-notice" data-inbox-notice role="status" aria-live="polite" hidden><a href="<?= e(app_url('/app/inbox')) ?>">New message received · Open inbox</a><button type="button" data-inbox-notice-dismiss aria-label="Dismiss notification">×</button></div>
+                    </div>
                     <a class="button button-primary topbar-new-message" href="<?= e(app_url('/app/outbound?view=compose')) ?>" aria-label="Create a new message">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                         <span>New message</span>

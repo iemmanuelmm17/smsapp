@@ -1032,6 +1032,10 @@ $suite->run('Phase 7 opt-in notifications include seven chronological messages a
         $suite->same('group-photo.jpg', $download['filename'] ?? null);
         $suite->same(null, (new MediaStorage($pdo))->download(2, $mediaId));
 
+        $contactService = new ContactsService($pdo, new FakeMessagingProvider());
+        $contactService->createContact(1, phase6ContactInput([
+            'first_name' => 'Taylor', 'last_name' => 'Example', 'work_phone' => '(555) 123-4567',
+        ]), 'app_shared');
         $pdo->prepare('UPDATE messages SET text = :text WHERE id = :id')->execute([
             ':text' => '<script>alert("test")</script>\nNext line', ':id' => $messageIds[7],
         ]);
@@ -1060,6 +1064,12 @@ $suite->run('Phase 7 opt-in notifications include seven chronological messages a
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'align="right"'));
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], $publicUrl . '/app/inbox?session=phase7-group-session'));
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Open conversation'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'You have a new message from'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Taylor Example'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], '15551234567'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Sent to: 15557654321'));
+        $suite->true(str_contains($fakeSmtp->sent[0]['html'], 'Received'));
+
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], '&lt;script&gt;alert(&quot;test&quot;)&lt;/script&gt;'));
         $suite->true(!str_contains($fakeSmtp->sent[0]['html'], '<script>'));
         $suite->true(str_contains($fakeSmtp->sent[0]['html'], $publicUrl . '/app/media/' . $mediaId . '/download'));
@@ -3321,6 +3331,89 @@ $suite->run('inbox shows full escaped previews and aligns messages using the con
     } finally {
         $_SESSION = $savedSession;
     }
+});
+
+$suite->run('inbound webhook updates unread state, latest preview, and owner-scoped live notifications', function () use ($suite): void {
+    $pdo = phase4Database();
+    $oldId = insertPhase5InboundMessage($pdo, 1, 'live-old', 'Old preview', '15551234567', '15557654321', 'example.invalid', '2026-12-15T09:00:00Z');
+    $sessionId = 'phase5-session-live-old';
+    $pdo->prepare("UPDATE sessions_cache SET last_timestamp = '2026-12-15T09:00:00Z', last_mesg = 'Old preview', last_status = 'read', local_read_status = 'read' WHERE session_id = :id")->execute([':id' => $sessionId]);
+    $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $secret = str_repeat('c', 64);
+    insertPhase2Subscription($pdo, $crypto, 1, 'message', 'live-message-sub', $secret);
+    $processor = new WebhookEventProcessor($pdo, $crypto);
+    $controller = new WebhookController($pdo, $processor);
+    $inbox = new InboxService($pdo);
+    $before = $inbox->notificationState(1);
+    $suite->same($oldId, $before['newest_id']);
+    $event = ['id' => 'live-new', 'messagesession-id' => $sessionId, 'domain' => 'example.invalid', 'user' => 'alice',
+        'direction' => 'term', 'from-number' => '15551234567', 'terminating-number' => '15557654321',
+        'timestamp' => '2026-12-15 10:00:00', 'text' => 'New preview', 'status' => 'sending'];
+    $request = phase2WebhookRequest($secret, 'live-message-sub', [$event]);
+    $suite->same(202, $controller->receive($request, ['secret' => $secret])->status);
+    $filters = ['folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all'];
+    $session = $inbox->pageSessions(1, $filters)['sessions'][0];
+    $suite->same('New preview', $session['last_mesg']);
+    $suite->same('unread', $session['current_status']);
+    $thread = $inbox->thread(1, $sessionId, $filters);
+    $suite->same('live-new', $thread['messages'][array_key_last($thread['messages'])]['ns_message_id']);
+    $suite->same('received', $thread['messages'][array_key_last($thread['messages'])]['inbox_status']);
+    $newestPage = $inbox->thread(1, $sessionId, $filters, null, 1);
+    $suite->same('live-new', $newestPage['messages'][0]['ns_message_id']);
+    $suite->true($newestPage['has_older']);
+    $olderPage = $inbox->thread(1, $sessionId, $filters, $newestPage['older_cursor'], 1);
+    $suite->same('live-old', $olderPage['messages'][0]['ns_message_id']);
+    $state = $inbox->notificationState(1, $oldId);
+    $suite->same(1, $state['new_count']);
+    $suite->same(1, $state['unread_count']);
+    $suite->same(0, $inbox->notificationState(2, 0)['new_count']);
+    $inbox->setReadStatus(1, $sessionId, false);
+    $controller->receive($request, ['secret' => $secret]);
+    $suite->same(0, $inbox->notificationState(1, $state['newest_id'])['new_count']);
+    $suite->same(0, $inbox->notificationState(1)['unread_count']);
+});
+
+$suite->run('provider history status distinguishes sent from delivery and failure', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo, 1, 'status-source', 'Incoming', '15551234567', '15557654321');
+    $sessionId = 'phase5-session-status-source';
+    $insert = $pdo->prepare("INSERT INTO messages (owner_user_id, session_id, ns_message_id, direction, type, status, text, occurred_at, source, created_at, updated_at)
+        VALUES (1, :session, :message, 'outbound', 'sms', :status, 'Outbound', :time, 'reconcile', :time, :time)");
+    $insert->execute([':session' => $sessionId, ':message' => 'status-source-sent', ':status' => 'unknown', ':time' => '2026-12-15T10:00:00Z']);
+    $insert->execute([':session' => $sessionId, ':message' => 'status-source-failed', ':status' => 'failed', ':time' => '2026-12-15T11:00:00Z']);
+    $filters = ['folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all'];
+    $statuses = array_column((new InboxService($pdo))->thread(1, $sessionId, $filters)['messages'], 'inbox_status', 'ns_message_id');
+    $suite->same('sent', $statuses['status-source-sent']);
+    $suite->same('failed', $statuses['status-source-failed']);
+});
+
+$suite->run('inbox notification polling preserves idle timeout and contact name visibility', function () use ($suite): void {
+    $pdo = phase4Database();
+    $otherId = insertPhase5Owner($pdo, 'other-owner-live', 'other-live@example.invalid', 'bob', 'other.invalid', '15550002222');
+    $contacts = new ContactsService($pdo, new FakeMessagingProvider());
+    $contacts->createContact($otherId, phase6ContactInput(['first_name' => 'Private', 'last_name' => 'Other', 'work_phone' => '15551234567']), 'app_shared');
+    $resolver = new \SmsApp\Messaging\ContactNameResolver($pdo);
+    $suite->same('', $resolver->nameForNumber(1, '15551234567'));
+    $suite->same('Private Other', $resolver->nameForNumber($otherId, '15551234567'));
+    $savedSession = $_SESSION;
+    $_SESSION['user_id'] = 1;
+    $_SESSION['auth_version'] = 1;
+    $_SESSION['last_activity'] = time() - 60;
+    $originalActivity = $_SESSION['last_activity'];
+    try {
+        $provider = new FakeMessagingProvider();
+        $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+        $controller = new \SmsApp\Http\Controllers\InboxController(
+            new InboxService($pdo), new OutboundService($pdo, new MediaStorage($pdo)), new MessageSyncService($pdo, $provider, $processor),
+            new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test'
+        );
+        $response = $controller->notificationState(new Request('GET', '/app/inbox/notification-state', [], [], [], '127.0.0.1', 'test'));
+        $suite->same(200, $response->status);
+        $suite->same('no-store, private', $response->headers['Cache-Control'] ?? null);
+        $suite->same($originalActivity, $_SESSION['last_activity']);
+        $_SESSION = [];
+        $suite->throws(static fn () => (new Auth($pdo, new Csrf()))->requireUser(false));
+    } finally { $_SESSION = $savedSession; }
 });
 
 $suite->run('inbox reconciliation can fetch more than 25 sessions with a bounded limit', function () use ($suite): void {

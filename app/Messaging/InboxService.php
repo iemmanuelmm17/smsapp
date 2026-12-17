@@ -90,8 +90,8 @@ final class InboxService
         [$conditions, $parameters] = $this->sessionConditions($ownerId, $filters);
         $decodedCursor = $this->decodeCursor($cursor);
         if ($decodedCursor !== null) {
-            $conditions[] = "(COALESCE(s.last_timestamp, '') < :cursor_timestamp_before
-                OR (COALESCE(s.last_timestamp, '') = :cursor_timestamp_equal AND s.session_id < :cursor_session_id))";
+            $conditions[] = "(COALESCE(julianday(s.last_timestamp), 0) < COALESCE(julianday(:cursor_timestamp_before), 0)
+                OR (COALESCE(julianday(s.last_timestamp), 0) = COALESCE(julianday(:cursor_timestamp_equal), 0) AND s.session_id < :cursor_session_id))";
             $parameters[':cursor_timestamp_before'] = $decodedCursor['timestamp'];
             $parameters[':cursor_timestamp_equal'] = $decodedCursor['timestamp'];
             $parameters[':cursor_session_id'] = $decodedCursor['id'];
@@ -100,24 +100,24 @@ final class InboxService
         $limit = max(1, min(self::MAX_PAGE_SIZE, $limit));
         $sql = 'SELECT s.session_id, s.ns_domain, s.remote, s.smsani, s.last_timestamp,
                        CASE WHEN latest_message.id IS NOT NULL
-                                  AND (s.last_timestamp IS NULL OR latest_message.occurred_at >= s.last_timestamp)
+                                  AND (s.last_timestamp IS NULL OR COALESCE(julianday(latest_message.occurred_at), 0) >= COALESCE(julianday(s.last_timestamp), 0))
                             THEN COALESCE(NULLIF(latest_message.text, \'\'), NULLIF(s.last_mesg, \'\'), \'\')
                             ELSE COALESCE(NULLIF(s.last_mesg, \'\'), NULLIF(latest_message.text, \'\'), \'\') END AS last_mesg,
                        CASE WHEN latest_message.id IS NOT NULL
-                                  AND (s.last_timestamp IS NULL OR latest_message.occurred_at >= s.last_timestamp)
+                                  AND (s.last_timestamp IS NULL OR COALESCE(julianday(latest_message.occurred_at), 0) >= COALESCE(julianday(s.last_timestamp), 0))
                             THEN COALESCE(NULLIF(latest_message.from_num, \'\'), s.last_sender)
                             ELSE s.last_sender END AS last_sender,
                        COALESCE(s.local_read_status, s.last_status) AS current_status,
                        CASE WHEN latest_message.id IS NOT NULL
-                                  AND (s.last_timestamp IS NULL OR latest_message.occurred_at >= s.last_timestamp)
+                                  AND (s.last_timestamp IS NULL OR COALESCE(julianday(latest_message.occurred_at), 0) >= COALESCE(julianday(s.last_timestamp), 0))
                             THEN COALESCE(NULLIF(latest_message.type, \'\'), s.last_mesg_type)
                             ELSE s.last_mesg_type END AS last_mesg_type,
                        CASE WHEN latest_message.id IS NOT NULL
-                                  AND (s.last_timestamp IS NULL OR latest_message.occurred_at >= s.last_timestamp)
+                                  AND (s.last_timestamp IS NULL OR COALESCE(julianday(latest_message.occurred_at), 0) >= COALESCE(julianday(s.last_timestamp), 0))
                             THEN COALESCE(NULLIF(latest_message.media_type, \'\'), s.last_mesg_media_type)
                             ELSE s.last_mesg_media_type END AS last_mesg_media_type,
                        CASE WHEN latest_message.id IS NOT NULL
-                                  AND (s.last_timestamp IS NULL OR latest_message.occurred_at >= s.last_timestamp)
+                                  AND (s.last_timestamp IS NULL OR COALESCE(julianday(latest_message.occurred_at), 0) >= COALESCE(julianday(s.last_timestamp), 0))
                             THEN CASE WHEN latest_message.media_size > 0 THEN latest_message.media_size ELSE s.last_mesg_media_size END
                             ELSE s.last_mesg_media_size END AS last_mesg_media_size,
                        s.session_name, s.participants,
@@ -126,12 +126,12 @@ final class InboxService
                 LEFT JOIN messages latest_message ON latest_message.id = (
                     SELECT m.id FROM messages m
                     WHERE m.owner_user_id = s.owner_user_id AND m.session_id = s.session_id AND m.deleted_at IS NULL
-                    ORDER BY m.occurred_at DESC, m.id DESC LIMIT 1
+                    ORDER BY COALESCE(julianday(m.occurred_at), 0) DESC, m.id DESC LIMIT 1
                 )
                 LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
                 LEFT JOIN folders assigned ON assigned.id = sf.folder_id AND assigned.owner_user_id = sf.owner_user_id
                 WHERE ' . implode(' AND ', $conditions) . '
-                ORDER BY COALESCE(s.last_timestamp, \'\') DESC, s.session_id DESC LIMIT :page_limit';
+                ORDER BY COALESCE(julianday(s.last_timestamp), 0) DESC, s.session_id DESC LIMIT :page_limit';
         $statement = $this->pdo->prepare($sql);
         foreach ($parameters as $key => $value) {
             $statement->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
@@ -190,7 +190,7 @@ final class InboxService
         $messageParameters = [':owner_id' => $ownerId, ':session_id' => $sessionId];
         $decodedCursor = $this->decodeCursor($messageCursor);
         if ($decodedCursor !== null) {
-            $messageConditions[] = '(occurred_at < :cursor_timestamp_before OR (occurred_at = :cursor_timestamp_equal AND id < :cursor_message_id))';
+            $messageConditions[] = '(COALESCE(julianday(occurred_at), 0) < COALESCE(julianday(:cursor_timestamp_before), 0) OR (COALESCE(julianday(occurred_at), 0) = COALESCE(julianday(:cursor_timestamp_equal), 0) AND id < :cursor_message_id))';
             $messageParameters[':cursor_timestamp_before'] = $decodedCursor['timestamp'];
             $messageParameters[':cursor_timestamp_equal'] = $decodedCursor['timestamp'];
             $messageParameters[':cursor_message_id'] = filter_var($decodedCursor['id'], FILTER_VALIDATE_INT);
@@ -225,12 +225,14 @@ final class InboxService
                                         AND cr.status = \'sent\')
                             ) THEN \'sent\'
                         WHEN messages.direction = \'inbound\'
-                            AND LOWER(COALESCE(NULLIF(messages.status, \'\'), \'unknown\')) = \'unknown\'
                             THEN \'received\'
+                        WHEN messages.direction = \'outbound\' AND messages.source = \'reconcile\'
+                            AND LOWER(COALESCE(NULLIF(messages.status, \'\'), \'unknown\')) IN (\'unknown\', \'queued\', \'sending\')
+                            THEN \'sent\'
                         ELSE COALESCE(NULLIF(LOWER(messages.status), \'\'), \'unknown\')
                     END AS inbox_status
              FROM messages WHERE ' . implode(' AND ', $messageConditions) . '
-             ORDER BY messages.occurred_at DESC, messages.id DESC LIMIT :page_limit'
+             ORDER BY COALESCE(julianday(messages.occurred_at), 0) DESC, messages.id DESC LIMIT :page_limit'
         );
         foreach ($messageParameters as $key => $value) {
             $messagesQuery->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
@@ -256,6 +258,33 @@ final class InboxService
             'older_cursor' => $olderCursor,
             'is_latest' => $messageCursor === null,
         ];
+    }
+
+    /** Owner-scoped counts only; polling does not expose message contents. */
+    public function notificationState(int $ownerId, int $afterId = 0): array
+    {
+        $query = $this->pdo->prepare(
+            "SELECT COALESCE(MAX(m.id), 0) AS newest_id,
+                    COALESCE(SUM(CASE WHEN m.id > :after_id THEN 1 ELSE 0 END), 0) AS new_count
+             FROM messages m JOIN sessions_cache s ON s.owner_user_id = m.owner_user_id AND s.session_id = m.session_id
+             LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+             LEFT JOIN folders f ON f.id = sf.folder_id AND f.owner_user_id = s.owner_user_id
+             WHERE m.owner_user_id = :owner AND m.direction = 'inbound' AND m.source = 'netsapiens'
+               AND m.deleted_at IS NULL AND s.local_deleted_at IS NULL AND s.remote_deleted_at IS NULL
+               AND (sf.folder_id IS NULL OR f.folder_key = 'inbox')"
+        );
+        $query->execute([':owner' => $ownerId, ':after_id' => max(0, $afterId)]);
+        $row = $query->fetch(PDO::FETCH_ASSOC) ?: [];
+        $unread = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM sessions_cache s
+             LEFT JOIN session_folder sf ON sf.owner_user_id = s.owner_user_id AND sf.session_id = s.session_id
+             LEFT JOIN folders f ON f.id = sf.folder_id AND f.owner_user_id = s.owner_user_id
+             WHERE s.owner_user_id = :owner AND s.local_deleted_at IS NULL AND s.remote_deleted_at IS NULL
+               AND (sf.folder_id IS NULL OR f.folder_key = 'inbox')
+               AND LOWER(COALESCE(s.local_read_status, s.last_status)) = 'unread'"
+        );
+        $unread->execute([':owner' => $ownerId]);
+        return ['newest_id' => (int) ($row['newest_id'] ?? 0), 'new_count' => (int) ($row['new_count'] ?? 0), 'unread_count' => (int) $unread->fetchColumn()];
     }
 
     public function moveToFolder(int $ownerId, string $sessionId, string $folderKey): void

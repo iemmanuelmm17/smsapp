@@ -75,6 +75,13 @@ final class InboxController
         ]);
     }
 
+    public function notificationState(Request $request): Response
+    {
+        $user = $this->auth->requireUser(false);
+        $after = filter_var($request->query['after'] ?? 0, FILTER_VALIDATE_INT);
+        return Response::json($this->inbox->notificationState((int) $user['id'], $after === false ? 0 : max(0, $after)));
+    }
+
     public function loadOlderMessages(Request $request): Response
     {
         $user = $this->auth->requireUser();

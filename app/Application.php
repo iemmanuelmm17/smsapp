@@ -144,6 +144,7 @@ final class Application
         $router->get('/app/reports', static fn (Request $request): Response => $operationsController->ownerReports($request));
         $router->get('/app/reports.csv', static fn (Request $request): Response => $operationsController->ownerExport($request));
         $router->get('/app/inbox', static fn (Request $request): Response => $inboxController->index($request));
+        $router->get('/app/inbox/notification-state', static fn (Request $request): Response => $inboxController->notificationState($request));
         $router->post('/app/inbox/action', static fn (Request $request): Response => $inboxController->action($request));
         $router->post('/app/inbox/history', static fn (Request $request): Response => $inboxController->loadOlderMessages($request));
         $router->post('/app/inbox/media/retry', static fn (Request $request): Response => $inboxController->retryProviderMedia($request));

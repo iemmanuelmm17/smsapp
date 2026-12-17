@@ -284,20 +284,20 @@ final class WebhookEventProcessor
                 remote = CASE WHEN excluded.remote <> \'\' THEN excluded.remote ELSE sessions_cache.remote END,
                 smsani = CASE WHEN excluded.smsani <> \'\' THEN excluded.smsani ELSE sessions_cache.smsani END,
                 last_timestamp = CASE WHEN excluded.last_timestamp IS NOT NULL
-                    AND (sessions_cache.last_timestamp IS NULL OR excluded.last_timestamp >= sessions_cache.last_timestamp)
+                    AND (sessions_cache.last_timestamp IS NULL OR COALESCE(julianday(excluded.last_timestamp), 0) >= COALESCE(julianday(sessions_cache.last_timestamp), 0))
                     THEN excluded.last_timestamp ELSE sessions_cache.last_timestamp END,
                 start_timestamp = COALESCE(sessions_cache.start_timestamp, excluded.start_timestamp),
                 last_mesg = CASE WHEN (excluded.last_timestamp IS NULL OR sessions_cache.last_timestamp IS NULL
-                    OR excluded.last_timestamp >= sessions_cache.last_timestamp) AND excluded.last_mesg <> \'\'
+                    OR COALESCE(julianday(excluded.last_timestamp), 0) >= COALESCE(julianday(sessions_cache.last_timestamp), 0)) AND excluded.last_mesg <> \'\'
                     THEN excluded.last_mesg ELSE sessions_cache.last_mesg END,
                 last_sender = CASE WHEN (excluded.last_timestamp IS NULL OR sessions_cache.last_timestamp IS NULL
-                    OR excluded.last_timestamp >= sessions_cache.last_timestamp) AND excluded.last_sender <> \'\'
+                    OR COALESCE(julianday(excluded.last_timestamp), 0) >= COALESCE(julianday(sessions_cache.last_timestamp), 0)) AND excluded.last_sender <> \'\'
                     THEN excluded.last_sender ELSE sessions_cache.last_sender END,
                 last_status = CASE WHEN (excluded.last_timestamp IS NULL OR sessions_cache.last_timestamp IS NULL
-                    OR excluded.last_timestamp >= sessions_cache.last_timestamp) AND excluded.last_status <> \'\'
+                    OR COALESCE(julianday(excluded.last_timestamp), 0) >= COALESCE(julianday(sessions_cache.last_timestamp), 0)) AND excluded.last_status <> \'\'
                     THEN excluded.last_status ELSE sessions_cache.last_status END,
                 local_read_status = CASE WHEN (excluded.last_timestamp IS NULL OR sessions_cache.last_timestamp IS NULL
-                    OR excluded.last_timestamp >= sessions_cache.last_timestamp) AND excluded.last_status <> \'\'
+                    OR COALESCE(julianday(excluded.last_timestamp), 0) >= COALESCE(julianday(sessions_cache.last_timestamp), 0)) AND excluded.last_status <> \'\'
                     THEN NULL ELSE sessions_cache.local_read_status END,
                 muted = CASE WHEN excluded.muted <> \'\' THEN excluded.muted ELSE sessions_cache.muted END,
                 last_email = CASE WHEN excluded.last_email <> \'\' THEN excluded.last_email ELSE sessions_cache.last_email END,
@@ -489,6 +489,16 @@ final class WebhookEventProcessor
                     $isMms
                 );
             }
+        }
+        if ($source === 'netsapiens' && $isNewMessage && $direction === 'inbound' && $directionSupplied) {
+            // A genuinely new inbound event resets a local read override, but an old
+            // backfilled event must not make a newer conversation unread again.
+            $markUnread = $this->pdo->prepare(
+                "UPDATE sessions_cache SET last_status = 'unread', local_read_status = NULL
+                 WHERE owner_user_id = :owner AND session_id = :session
+                   AND (last_timestamp IS NULL OR COALESCE(julianday(:occurred), 0) >= COALESCE(julianday(last_timestamp), 0))"
+            );
+            $markUnread->execute([':owner' => $ownerId, ':session' => $sessionId, ':occurred' => $occurredAt]);
         }
         if ($source === 'netsapiens') {
             $inbound = $this->pdo->prepare(

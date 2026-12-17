@@ -218,18 +218,18 @@ final class ConversationExportService
     /** @param array{occurred_at:string,id:int}|null $anchor @return list<array<string,mixed>> */
     private function messages(int $ownerId, string $sessionId, ?array $anchor, int $limit): array
     {
-        $sql = "SELECT m.id, m.ns_message_id, m.direction, m.type, m.status, m.text,
+        $sql = "SELECT m.id, m.ns_message_id, m.direction, m.type, m.status, m.source, m.text,
                        m.from_num, m.to_num, m.media_type, m.media_size, m.occurred_at
                 FROM messages m
                 WHERE m.owner_user_id = :owner_id AND m.session_id = :session_id AND m.deleted_at IS NULL";
         $parameters = [':owner_id' => $ownerId, ':session_id' => $sessionId];
         if ($anchor !== null) {
-            $sql .= ' AND (m.occurred_at < :anchor_time OR (m.occurred_at = :anchor_time_equal AND m.id <= :anchor_id))';
+            $sql .= ' AND (COALESCE(julianday(m.occurred_at), 0) < COALESCE(julianday(:anchor_time), 0) OR (COALESCE(julianday(m.occurred_at), 0) = COALESCE(julianday(:anchor_time_equal), 0) AND m.id <= :anchor_id))';
             $parameters[':anchor_time'] = $anchor['occurred_at'];
             $parameters[':anchor_time_equal'] = $anchor['occurred_at'];
             $parameters[':anchor_id'] = $anchor['id'];
         }
-        $sql .= ' ORDER BY m.occurred_at DESC, m.id DESC LIMIT :limit';
+        $sql .= ' ORDER BY COALESCE(julianday(m.occurred_at), 0) DESC, m.id DESC LIMIT :limit';
         $query = $this->pdo->prepare($sql);
         foreach ($parameters as $key => $value) {
             $query->bindValue($key, $value, is_int($value) ? PDO::PARAM_INT : PDO::PARAM_STR);
@@ -247,7 +247,8 @@ final class ConversationExportService
                 'ns_message_id' => (string) $row['ns_message_id'],
                 'direction' => (string) $row['direction'],
                 'type' => (string) $row['type'],
-                'status' => (string) $row['status'],
+                'status' => (string) $row['direction'] === 'inbound' ? 'received'
+                    : ((string) $row['source'] === 'reconcile' && in_array(strtolower((string) $row['status']), ['unknown', 'queued', 'sending'], true) ? 'sent' : (string) $row['status']),
                 'text' => (string) $row['text'],
                 'from_num' => (string) $row['from_num'],
                 'to_num' => (string) $row['to_num'],

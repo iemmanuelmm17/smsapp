@@ -49,7 +49,7 @@ final class NotificationWorker
                 }
                 $subject = 'New message in ' . $this->mailHeader((string) $snapshot['title']);
                 $plain = $this->exports->text($snapshot, $this->publicUrl);
-                $html = $this->htmlBody($snapshot, $this->publicUrl);
+                $html = $this->htmlBody($snapshot, $this->publicUrl, (int) $job['owner_user_id'], (int) $job['message_id']);
                 $sendStarted = true;
                 $this->transport->send($this->smtpSettings, $recipient, $subject, $plain, $html);
                 $this->finish((int) $job['id'], (string) $job['claim_token'], 'sent', null);
@@ -228,10 +228,26 @@ final class NotificationWorker
     }
 
     /** @param array<string,mixed> $snapshot */
-    private function htmlBody(array $snapshot, string $publicUrl): string
+    private function htmlBody(array $snapshot, string $publicUrl, int $ownerId, int $messageId): string
     {
         $esc = static fn (string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-        $title = $esc((string) $snapshot['title']);
+        $anchor = null;
+        foreach ($snapshot['messages'] as $candidate) {
+            if ((int) ($candidate['id'] ?? 0) === $messageId) { $anchor = $candidate; break; }
+        }
+        $senderNumber = trim((string) ($anchor['from_num'] ?? ''));
+        $recipientNumber = trim((string) ($snapshot['session']['smsani'] ?? ''));
+        if ($recipientNumber === '') $recipientNumber = trim((string) ($anchor['to_num'] ?? ''));
+        $normalizeNumber = static function (string $value): string {
+            if ($value === '' || preg_match('/[^0-9+().\s-]/', $value)) return '';
+            $digits = preg_replace('/\D+/', '', $value) ?? '';
+            return strlen($digits) === 11 && str_starts_with($digits, '1') ? substr($digits, 1) : $digits;
+        };
+        if ($senderNumber === '' || ($normalizeNumber($senderNumber) !== '' && $normalizeNumber($senderNumber) === $normalizeNumber($recipientNumber))) {
+            $senderNumber = trim((string) ($snapshot['session']['remote'] ?? ''));
+        }
+        $contactName = (new ContactNameResolver($this->pdo))->nameForNumber($ownerId, $senderNumber);
+        $senderLabel = $contactName !== '' ? $contactName : ($senderNumber !== '' ? $senderNumber : 'a contact');
         $participants = array_map($esc, $snapshot['participants']);
         $sessionId = (string) ($snapshot['session']['session_id'] ?? '');
         $inboxUrl = $publicUrl !== '' && $sessionId !== ''
@@ -247,8 +263,10 @@ final class NotificationWorker
             . '<table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0" style="max-width:600px;background-color:#ffffff;border:1px solid #dce4ef;border-radius:16px;">'
             . '<tr><td style="padding:24px 24px 20px;background-color:#142c4a;color:#ffffff;border-radius:15px 15px 0 0;">'
             . '<p style="margin:0 0 8px;font-size:11px;font-weight:bold;letter-spacing:1.4px;text-transform:uppercase;color:#93dcd3;">SMSApp &nbsp;·&nbsp; New message</p>'
-            . '<h1 style="margin:0;font-size:24px;line-height:1.3;overflow-wrap:anywhere;">' . $title . '</h1>'
-            . '<p style="margin:8px 0 0;color:#c5d5e8;font-size:13px;line-height:1.5;">Recent messages in your conversation</p>'
+            . '<p style="margin:0 0 7px;color:#c5d5e8;font-size:13px;">You have a new message from</p>'
+            . '<h1 style="margin:0;font-size:24px;line-height:1.3;overflow-wrap:anywhere;">' . $esc($senderLabel) . '</h1>'
+            . ($contactName !== '' && $senderNumber !== '' ? '<p style="margin:4px 0 0;color:#c5d5e8;font-size:13px;">' . $esc($senderNumber) . '</p>' : '')
+            . '<p style="margin:10px 0 0;color:#c5d5e8;font-size:13px;line-height:1.5;">Sent to: ' . $esc($recipientNumber !== '' ? $recipientNumber : 'Number unavailable') . '</p>'
             . '</td></tr>';
         if ($participants !== []) {
             $html .= '<tr><td style="padding:14px 24px;border-bottom:1px solid #e5ebf2;color:#64748b;font-size:12px;line-height:1.5;">'
@@ -279,7 +297,7 @@ final class NotificationWorker
                 }
             }
             $html .= '</td></tr><tr><td align="' . $align . '" style="padding:5px 4px 0;color:#74849a;font-size:10px;line-height:1.4;">'
-                . $esc(strtoupper((string) $message['type'])) . ' &nbsp;·&nbsp; ' . $esc((string) $message['status'])
+                . $esc(strtoupper((string) $message['type'])) . ' &nbsp;·&nbsp; ' . $esc($outbound ? ((string) $message['status'] !== 'unknown' ? (string) $message['status'] : 'Status unavailable') : 'Received')
                 . '</td></tr></table></td></tr>';
         }
         $html .= '</table></td></tr><tr><td align="center" style="padding:22px 24px;">';
