@@ -47,6 +47,10 @@ final class UserAdminController
         if ($errors !== []) {
             return $this->render($actor, $errors, $form, 422, 'create');
         }
+        $conflicts = $this->newUserConflicts($form);
+        if ($conflicts !== []) {
+            return $this->render($actor, $conflicts, $form, 409, 'create');
+        }
 
         $now = gmdate('Y-m-d\TH:i:s\Z');
         try {
@@ -95,7 +99,8 @@ final class UserAdminController
                 $this->pdo->rollBack();
             }
             if ($exception instanceof PDOException && str_contains(strtolower($exception->getMessage()), 'unique')) {
-                return $this->render($actor, ['That username, email identity, or NetSapiens link is already in use.'], $form, 409, 'create');
+                $conflicts = $this->newUserConflicts($form);
+                return $this->render($actor, $conflicts !== [] ? $conflicts : ['An account value is already in use. Reload the page and try again.'], $form, 409, 'create');
             }
             throw $exception;
         }
@@ -273,6 +278,32 @@ final class UserAdminController
         $timezone = trim((string) ($form['timezone'] ?? 'UTC'));
         if (!in_array($timezone, DateTimeZone::listIdentifiers(), true) && $timezone !== 'UTC') {
             $errors[] = 'Choose a valid timezone.';
+        }
+        return $errors;
+    }
+
+    /** @param array<string,mixed> $form @return list<string> */
+    private function newUserConflicts(array $form): array
+    {
+        $errors = [];
+        $query = $this->pdo->prepare('SELECT 1 FROM users WHERE username = :username LIMIT 1');
+        $query->execute([':username' => trim((string) ($form['username'] ?? ''))]);
+        if ($query->fetchColumn() !== false) {
+            $errors[] = 'That username is already in use. Choose another username.';
+        }
+        $query = $this->pdo->prepare('SELECT 1 FROM users WHERE email = :email LIMIT 1');
+        $query->execute([':email' => trim((string) ($form['email'] ?? ''))]);
+        if ($query->fetchColumn() !== false) {
+            $errors[] = 'That email address is already in use. Choose another email address.';
+        }
+        $nsUser = trim((string) ($form['ns_user'] ?? ''));
+        $nsDomain = trim((string) ($form['ns_domain'] ?? ''));
+        if ($nsUser !== '' && $nsDomain !== '') {
+            $query = $this->pdo->prepare('SELECT 1 FROM user_ns_links WHERE ns_user = :ns_user AND ns_domain = :ns_domain LIMIT 1');
+            $query->execute([':ns_user' => $nsUser, ':ns_domain' => $nsDomain]);
+            if ($query->fetchColumn() !== false) {
+                $errors[] = 'This NetSapiens user and domain are already linked to another account. Sharing one NetSapiens identity is not yet supported.';
+            }
         }
         return $errors;
     }

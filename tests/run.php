@@ -4361,6 +4361,30 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
 });
 
+$suite->run('account creation identifies username, email and provider identity conflicts', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role = 'super_admin' WHERE id = 1");
+    $oldSession = $_SESSION;
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $controller = new UserAdminController($pdo, new Auth($pdo, new Csrf()), new PasswordHasher(), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $base = ['username' => 'new-user', 'email' => 'new-user@example.invalid', 'role' => 'user', 'timezone' => 'UTC', 'password' => 'a-strong-password', 'password_confirmation' => 'a-strong-password', 'ns_user' => 'new-ns-user', 'ns_domain' => 'example.invalid'];
+        $submit = static fn (array $form): Response => $controller->create(new Request('POST', '/admin/users', [], $form, [], '', ''));
+        $name = $submit(array_replace($base, ['username' => 'OUTBOUND-OWNER']));
+        $suite->same(409, $name->status);
+        $suite->true(str_contains($name->body, 'That username is already in use'));
+        $suite->true(!str_contains($name->body, 'That email address is already in use'));
+        $email = $submit(array_replace($base, ['email' => 'OUTBOUND-OWNER@EXAMPLE.INVALID']));
+        $suite->true(str_contains($email->body, 'That email address is already in use'));
+        $identity = $submit(array_replace($base, ['ns_user' => 'alice']));
+        $suite->true(str_contains($identity->body, 'NetSapiens user and domain are already linked'));
+        $suite->true(str_contains($identity->body, 'Sharing one NetSapiens identity is not yet supported'));
+        $suite->true(!str_contains($identity->body, 'a-strong-password'));
+        $suite->true(str_contains($identity->body, 'value="new-user"'));
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn());
+    } finally { $_SESSION = $oldSession; }
+});
+
 $suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');
