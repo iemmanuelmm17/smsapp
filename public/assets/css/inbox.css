@@ -2739,3 +2739,19 @@
     line-height: 1.3;
 }
 .message-item .message-body { margin: 0; }
+
+/* Icon-only conversation actions retain their accessible names and tooltips. */
+.thread-actions .inbox-action-icon,
+.thread-actions .thread-tools > summary {
+    width: 36px;
+    height: 36px;
+    min-height: 36px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+.thread-actions .inbox-action-icon svg,
+.thread-actions .thread-tools > summary svg { width: 18px; height: 18px; flex: none; }
+.thread-actions .inbox-action-icon:focus-visible,
+.thread-actions .thread-tools > summary:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

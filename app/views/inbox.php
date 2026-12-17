@@ -22,7 +22,7 @@ foreach ($folders as $folder) {
         break;
     }
 }
-$renderAction = static function (string $action, string $label, string $sessionId, string $returnSession = '') use ($csrfToken, $filters, $messageCursor, $sessionCursor): void {
+$renderAction = static function (string $action, string $label, string $sessionId, string $returnSession = '', bool $iconOnly = false) use ($csrfToken, $filters, $messageCursor, $sessionCursor): void {
     require __DIR__ . '/partials/inbox-action.php';
 };
 $selectedSessionId = is_array($selectedSession) ? (string) $selectedSession['session_id'] : '';
@@ -340,19 +340,19 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                 </div>
                 <div class="thread-actions" role="group" aria-label="Conversation actions">
                     <?php if (strtolower((string) $selectedSession['current_status']) === 'unread'): ?>
-                        <?php $renderAction('read', 'Mark read', $selectedSessionId, $selectedSessionId); ?>
+                        <?php $renderAction('read', 'Mark read', $selectedSessionId, $selectedSessionId, true); ?>
                     <?php else: ?>
-                        <?php $renderAction('unread', 'Mark unread', $selectedSessionId, $selectedSessionId); ?>
+                        <?php $renderAction('unread', 'Mark unread', $selectedSessionId, $selectedSessionId, true); ?>
                     <?php endif; ?>
                     <?php if (in_array($selectedFolderKey, ['deleted', 'spam'], true)): ?>
-                        <?php $renderAction('restore', 'Restore', $selectedSessionId, $selectedSessionId); ?>
+                        <?php $renderAction('restore', 'Restore', $selectedSessionId, $selectedSessionId, true); ?>
                     <?php else: ?>
-                        <?php $renderAction('spam', 'Spam', $selectedSessionId, $selectedSessionId); ?>
-                        <?php $renderAction('delete', 'Delete', $selectedSessionId, $selectedSessionId); ?>
+                        <?php $renderAction('spam', 'Spam', $selectedSessionId, $selectedSessionId, true); ?>
+                        <?php $renderAction('delete', 'Delete', $selectedSessionId, $selectedSessionId, true); ?>
                     <?php endif; ?>
                     <details class="thread-tools">
                         <summary title="Export conversation" aria-label="Export conversation">
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 17v3h14v-3"/></svg><span>Export</span>
+                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 17v3h14v-3"/></svg>
                         </summary>
                         <div class="thread-tools-menu">
                             <span class="thread-tools-label">Download conversation</span>

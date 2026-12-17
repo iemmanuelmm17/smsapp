@@ -4360,6 +4360,33 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
 });
 
+$suite->run('inbox thread action icons retain accessible labels and form behavior', function () use ($suite): void {
+    $render = static function (string $action, string $label, bool $iconOnly): string {
+        $csrfToken = 'csrf-test';
+        $filters = ['folder' => 'inbox', 'q' => '', 'status' => 'all', 'type' => 'all'];
+        $sessionId = 'session-test'; $returnSession = 'session-test'; $sessionCursor = ''; $messageCursor = '';
+        ob_start();
+        require dirname(__DIR__) . '/app/views/partials/inbox-action.php';
+        return (string) ob_get_clean();
+    };
+    foreach (['read' => 'Mark read', 'unread' => 'Mark unread', 'spam' => 'Spam', 'delete' => 'Delete', 'restore' => 'Restore'] as $action => $label) {
+        $html = $render($action, $label, true);
+        $suite->true(str_contains($html, 'aria-label="' . $label . '"'));
+        $suite->true(str_contains($html, 'title="' . $label . '"'));
+        $suite->true(str_contains($html, 'name="action" value="' . $action . '"'));
+        $suite->true(str_contains($html, 'name="_csrf" value="csrf-test"'));
+        $suite->true(str_contains($html, '<svg'));
+        $suite->true(!str_contains($html, '>' . $label . '</button>'));
+    }
+    $menu = $render('spam', 'Move to Spam', false);
+    $suite->true(str_contains($menu, 'Move to Spam'));
+    $suite->true(!str_contains($menu, 'inbox-action-icon'));
+    $view = file_get_contents(dirname(__DIR__) . '/app/views/inbox.php');
+    $suite->true(is_string($view) && str_contains($view, 'aria-label="Export conversation"'));
+    $suite->true(preg_match('/<summary title="Export conversation"[^>]*>.*?<\/summary>/s', (string) $view, $exportSummary) === 1);
+    $suite->true(!str_contains($exportSummary[0], '<span>Export</span>'));
+});
+
 $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', function () use ($suite): void {
     $pdo = phase4Database();
     $other = insertPhase5Owner($pdo, 'sender-csv-target', 'sender-csv@example.invalid', 'bob', 'other.invalid', '15550002222');
