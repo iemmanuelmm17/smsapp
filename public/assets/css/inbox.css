@@ -1102,6 +1102,19 @@
     font-size: .65rem;
 }
 
+.message-attachment-metadata {
+    flex-wrap: wrap;
+}
+
+.message-media-retry-form {
+    margin-left: 40px;
+    flex: 0 0 auto;
+}
+
+.message-media-retry-form button {
+    white-space: nowrap;
+}
+
 .message-attachments {
     margin: 10px 0;
     display: grid;

@@ -146,6 +146,7 @@ final class Application
         $router->get('/app/inbox', static fn (Request $request): Response => $inboxController->index($request));
         $router->post('/app/inbox/action', static fn (Request $request): Response => $inboxController->action($request));
         $router->post('/app/inbox/history', static fn (Request $request): Response => $inboxController->loadOlderMessages($request));
+        $router->post('/app/inbox/media/retry', static fn (Request $request): Response => $inboxController->retryProviderMedia($request));
         $router->get('/app/notifications', static fn (Request $request): Response => $notificationController->settings($request));
         $router->post('/app/notifications', static fn (Request $request): Response => $notificationController->save($request));
         $router->post('/app/notifications/{id}/retry', static fn (Request $request, array $params): Response => $notificationController->retry($request, (string) ($params['id'] ?? '')));

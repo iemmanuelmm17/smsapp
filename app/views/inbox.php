@@ -440,6 +440,20 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all';
                                     <div class="message-attachment message-attachment-metadata">
                                         <span class="message-attachment-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4" width="17" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.3"/><path d="m4 17 5-5 3 3 2-2 6 5"/></svg></span>
                                         <span><strong><?= e($messageMediaLabel) ?></strong><small>Provider attachment metadata only<?php if ($mediaSize > 0): ?> · <?= e($formatMediaSize($mediaSize)) ?><?php endif; ?> · No private media file is available for this event.</small></span>
+                                        <?php if ($canLoadProviderHistory && $messageId > 0): ?>
+                                            <form action="<?= e(app_url('/app/inbox/media/retry')) ?>" method="post" class="message-media-retry-form">
+                                                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                                                <input type="hidden" name="message_id" value="<?= $messageId ?>">
+                                                <input type="hidden" name="folder" value="<?= e((string) ($filters['folder'] ?? 'inbox')) ?>">
+                                                <input type="hidden" name="q" value="<?= e((string) ($filters['q'] ?? '')) ?>">
+                                                <input type="hidden" name="status" value="<?= e((string) ($filters['status'] ?? 'all')) ?>">
+                                                <input type="hidden" name="type" value="<?= e((string) ($filters['type'] ?? 'all')) ?>">
+                                                <input type="hidden" name="cursor" value="<?= e((string) ($sessionCursor ?? '')) ?>">
+                                                <input type="hidden" name="return_session" value="<?= e($selectedSessionId) ?>">
+                                                <input type="hidden" name="message_cursor" value="<?= e((string) ($messageCursor ?? '')) ?>">
+                                                <button class="button button-small button-secondary" type="submit">Retry image import</button>
+                                            </form>
+                                        <?php endif; ?>
                                     </div>
                                 <?php endif; ?>
                                 <footer class="message-bubble-footer">

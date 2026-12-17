@@ -14,6 +14,8 @@ final class MessageSyncService
     private const SESSION_LIMIT = 25;
     private const MESSAGE_LIMIT = 100;
     private const HISTORY_PAGE_SIZE = 25;
+    private const MEDIA_RETRY_PAGE_SIZE = 100;
+    private const MEDIA_RETRY_MAX_PAGES = 10;
     private const MAX_HISTORY_START = 1_000_000;
     private readonly ?ProviderMediaImporter $providerMediaImporter;
 
@@ -178,6 +180,132 @@ final class MessageSyncService
             'has_more' => $providerCount === self::HISTORY_PAGE_SIZE && $start + $providerCount <= self::MAX_HISTORY_START,
             'next_start' => min(self::MAX_HISTORY_START, $start + $providerCount),
         ];
+    }
+
+    /**
+     * Explicitly refresh private media for one already-cached message by looking
+     * for its provider ID in a bounded scan of that owner's conversation history.
+     * @return 'imported'|'missing_url'|'unavailable'|'rejected'|'not_found'
+     */
+    public function retryProviderMediaForMessage(int $ownerId, int $messageId): string
+    {
+        if ($ownerId < 1 || $messageId < 1) {
+            throw new HttpException(422, 'invalid_media_retry', 'Choose a valid message to refresh.');
+        }
+        if ($this->providerMediaImporter === null) {
+            throw new HttpException(503, 'provider_media_unavailable', 'Provider media refresh is unavailable for this connection.');
+        }
+
+        $messageQuery = $this->pdo->prepare(
+            'SELECT ns_message_id, session_id, direction, type, media_type
+             FROM messages WHERE owner_user_id = :owner_id AND id = :message_id LIMIT 1'
+        );
+        $messageQuery->execute([':owner_id' => $ownerId, ':message_id' => $messageId]);
+        $message = $messageQuery->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($message)) {
+            throw new HttpException(404, 'message_not_found', 'That message could not be found in your Inbox.');
+        }
+        if (!in_array((string) ($message['direction'] ?? ''), ['inbound', 'outbound'], true)
+            || (strtolower((string) ($message['type'] ?? '')) !== 'mms'
+                && !str_starts_with(strtolower((string) ($message['media_type'] ?? '')), 'image/'))) {
+            throw new HttpException(422, 'message_has_no_media', 'That message does not have provider image metadata.');
+        }
+        if ($this->mediaStorage()->hasAvailableMessageMedia($ownerId, $messageId)) {
+            return 'imported';
+        }
+
+        $providerMessageId = trim((string) ($message['ns_message_id'] ?? ''));
+        $sessionId = trim((string) ($message['session_id'] ?? ''));
+        if ($providerMessageId === '' || strlen($providerMessageId) > 255 || $sessionId === '' || strlen($sessionId) > 255) {
+            return 'not_found';
+        }
+        $linkQuery = $this->pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :owner_id LIMIT 1');
+        $linkQuery->execute([':owner_id' => $ownerId]);
+        $link = $linkQuery->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($link)) {
+            throw new HttpException(409, 'netsapiens_link_required', 'A linked NetSapiens identity is required to refresh media.');
+        }
+        $sessionQuery = $this->pdo->prepare(
+            'SELECT ns_domain FROM sessions_cache WHERE owner_user_id = :owner_id AND session_id = :session_id LIMIT 1'
+        );
+        $sessionQuery->execute([':owner_id' => $ownerId, ':session_id' => $sessionId]);
+        $sessionDomain = $sessionQuery->fetchColumn();
+        if (!is_string($sessionDomain)) {
+            throw new HttpException(404, 'session_not_found', 'That conversation could not be found.');
+        }
+        if (strcasecmp($sessionDomain, (string) ($link['ns_domain'] ?? '')) !== 0) {
+            throw new HttpException(409, 'session_provider_mismatch', 'That conversation is not available under the linked provider identity.');
+        }
+
+        for ($page = 0; $page < self::MEDIA_RETRY_MAX_PAGES; $page++) {
+            $start = 1 + ($page * self::MEDIA_RETRY_PAGE_SIZE);
+            try {
+                $messages = $this->collection($this->provider->listMessages(
+                    (string) $link['ns_domain'],
+                    (string) $link['ns_user'],
+                    $sessionId,
+                    self::MEDIA_RETRY_PAGE_SIZE,
+                    $start
+                ));
+            } catch (\Throwable) {
+                throw new HttpException(502, 'provider_history_unavailable', 'The provider conversation history could not be checked right now. Try again later.');
+            }
+            $messages = array_slice($messages, 0, self::MEDIA_RETRY_PAGE_SIZE);
+            foreach ($messages as $providerMessage) {
+                if (!is_array($providerMessage) || array_is_list($providerMessage)) {
+                    continue;
+                }
+                $candidateId = '';
+                foreach (['id', 'message-id', 'message_id'] as $key) {
+                    if (isset($providerMessage[$key]) && is_scalar($providerMessage[$key])) {
+                        $candidateId = trim((string) $providerMessage[$key]);
+                        break;
+                    }
+                }
+                if ($candidateId === '' || !hash_equals($providerMessageId, $candidateId)) {
+                    continue;
+                }
+
+                $providerMessage['domain'] = (string) $link['ns_domain'];
+                $providerMessage['user'] = (string) $link['ns_user'];
+                $providerMessage['messagesession-id'] = $sessionId;
+                $fileAccessUrl = '';
+                foreach (['file-access-url', 'file_access_url'] as $key) {
+                    if (isset($providerMessage[$key]) && is_scalar($providerMessage[$key])) {
+                        $fileAccessUrl = trim((string) $providerMessage[$key]);
+                        break;
+                    }
+                }
+                $retry = $this->pdo->prepare(
+                    'UPDATE message_media_import_attempts SET result = \'unavailable\'
+                     WHERE owner_user_id = :owner_id AND message_id = :message_id AND result <> \'pending\''
+                );
+                $retry->execute([':owner_id' => $ownerId, ':message_id' => $messageId]);
+                $attempts = 0;
+                $this->providerMediaImporter->importForMessage($ownerId, $providerMessage, $attempts);
+                if ($this->mediaStorage()->hasAvailableMessageMedia($ownerId, $messageId)) {
+                    return 'imported';
+                }
+                if ($fileAccessUrl === '') {
+                    return 'missing_url';
+                }
+                $resultQuery = $this->pdo->prepare(
+                    'SELECT result FROM message_media_import_attempts WHERE owner_user_id = :owner_id AND message_id = :message_id'
+                );
+                $resultQuery->execute([':owner_id' => $ownerId, ':message_id' => $messageId]);
+                $result = $resultQuery->fetchColumn();
+                return in_array($result, ['unavailable', 'rejected'], true) ? $result : 'unavailable';
+            }
+            if (count($messages) < self::MEDIA_RETRY_PAGE_SIZE) {
+                break;
+            }
+        }
+        return 'not_found';
+    }
+
+    private function mediaStorage(): MediaStorage
+    {
+        return new MediaStorage($this->pdo);
     }
 
     /** @return list<array<string|int, mixed>> */

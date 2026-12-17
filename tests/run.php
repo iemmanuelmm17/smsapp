@@ -3178,6 +3178,19 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
             ->execute([':message_id' => $messageId, ':media_id' => $historyMediaId]);
         (new MediaStorage($pdo))->removeIfUnattached(1, $historyMediaId);
     }
+    $missingUrlRetry = $sync->retryProviderMediaForMessage(1, $missingUrlMessageId);
+    $suite->same('missing_url', $missingUrlRetry);
+    $missingUrlRetryResult = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $missingUrlMessageId)->fetchColumn();
+    $suite->same('unavailable', $missingUrlRetryResult);
+    $targetedRetry = $sync->retryProviderMediaForMessage(1, $messageId);
+    $suite->same($hasImageProcessing ? 'imported' : 'rejected', $targetedRetry);
+    if ($hasImageProcessing) {
+        $targetedMediaId = (int) $pdo->query('SELECT media_id FROM message_media WHERE owner_user_id = 1 AND message_id = ' . $messageId)->fetchColumn();
+        $suite->true($targetedMediaId > 0);
+        $pdo->prepare('DELETE FROM message_media WHERE owner_user_id = 1 AND message_id = :message_id AND media_id = :media_id')
+            ->execute([':message_id' => $messageId, ':media_id' => $targetedMediaId]);
+        (new MediaStorage($pdo))->removeIfUnattached(1, $targetedMediaId);
+    }
     $suite->true(!str_contains((string) $pdo->query('SELECT text FROM messages WHERE id = ' . $messageId)->fetchColumn(), 'file-access'));
 
     $webhookFileUrl = 'https://pbx.example.invalid/ns-api/v2/file-access?sig=webhook';
@@ -3203,7 +3216,7 @@ $suite->run('provider MMS images import to private owner-scoped storage from rec
     ];
     $suite->same(1, $webhookProcessor->enqueueBatch($subscription, [$webhookEvent])['accepted']);
     $suite->same(1, $webhookProcessor->processPending(1, 10)['processed']);
-    $suite->same([$fileAccessUrl, $fileAccessUrl, $fileAccessUrl, $webhookFileUrl], $provider->providerMediaCalls);
+    $suite->same([$fileAccessUrl, $fileAccessUrl, $fileAccessUrl, $fileAccessUrl, $webhookFileUrl], $provider->providerMediaCalls);
     $webhookMessageId = (int) $pdo->query("SELECT id FROM messages WHERE ns_message_id = 'provider-media-webhook-message'")->fetchColumn();
     $webhookImportResult = $pdo->query('SELECT result FROM message_media_import_attempts WHERE message_id = ' . $webhookMessageId)->fetchColumn();
     if ($hasImageProcessing) {

@@ -100,6 +100,41 @@ final class InboxController
         }
     }
 
+    public function retryProviderMedia(Request $request): Response
+    {
+        $user = $this->auth->requireUser();
+        $ownerId = (int) $user['id'];
+        $messageId = filter_var($request->postString('message_id', '', 12), FILTER_VALIDATE_INT);
+        if ($messageId === false || $messageId < 1) {
+            Flash::put('error', 'Choose a valid message to refresh.');
+            return Response::redirect($this->returnUrl($request, $ownerId));
+        }
+
+        try {
+            $result = $this->messageSync->retryProviderMediaForMessage($ownerId, (int) $messageId);
+            switch ($result) {
+                case 'imported':
+                    Flash::put('success', 'The private image is available in the conversation.');
+                    break;
+                case 'missing_url':
+                    Flash::put('error', 'The provider history did not include a downloadable media URL for this message.');
+                    break;
+                case 'rejected':
+                    Flash::put('error', 'The provider media was rejected by image or size validation.');
+                    break;
+                case 'not_found':
+                    Flash::put('error', 'The provider message was not found in the bounded history scan for this conversation.');
+                    break;
+                default:
+                    Flash::put('error', 'The provider media URL was found, but no private image was imported. Review the media-import diagnostics before trying again.');
+                    break;
+            }
+        } catch (HttpException $exception) {
+            Flash::put('error', $exception->getMessage());
+        }
+        return Response::redirect($this->returnUrl($request, $ownerId));
+    }
+
     public function action(Request $request): Response
     {
         $user = $this->auth->requireUser();
