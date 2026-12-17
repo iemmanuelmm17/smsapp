@@ -4358,6 +4358,40 @@ $suite->run('report timestamps use the user timezone and twelve-hour time', func
     $suite->true(str_contains($render('invalid/timezone'), 'Times shown in UTC'));
 });
 
+$suite->run('user management views separate accounts, creation, and sender actions', function () use ($suite): void {
+    $render = static function (string $activeTab, int $reactivateNumberId = 0): string {
+        $currentUser = ['id' => 1, 'timezone' => 'Asia/Manila'];
+        $users = [['id' => 1, 'username' => '<Admin>', 'email' => 'admin@example.invalid', 'status' => 'active', 'role' => 'super_admin', 'ns_user' => '6001', 'ns_domain' => 'example.invalid']];
+        $linkedUsers = $users;
+        $smsNumbers = [['id' => 2, 'active' => 0, 'ns_number' => '2123527376', 'label' => 'Support <line>', 'owner_ns_user' => '6001', 'ns_domain' => 'example.invalid']];
+        $userFormValues = ['timezone' => 'Asia/Manila'];
+        $timezones = ['UTC', 'Asia/Manila'];
+        $csrfToken = 'test';
+        ob_start();
+        require dirname(__DIR__) . '/app/views/admin-users.php';
+        return (string) ob_get_clean();
+    };
+    $accounts = $render('users');
+    $suite->true(str_contains($accounts, 'data-user-search'));
+    $suite->true(str_contains($accounts, '&lt;Admin&gt;'));
+    $suite->true(str_contains($accounts, '<details class="user-admin-account-card"'));
+    $suite->true(str_contains($accounts, '/admin/users/1/password'));
+    $suite->true(!str_contains($accounts, 'id="sender-numbers"'));
+    $suite->true(!str_contains($accounts, 'id="create-user"'));
+    $senders = $render('senders', 2);
+    $suite->true(str_contains($senders, '+1 (212) 352-7376'));
+    $suite->true(str_contains($senders, 'Support &lt;line&gt;'));
+    $suite->true(str_contains($senders, 'id="register-number" open'));
+    $suite->true(str_contains($senders, 'value="2123527376"'));
+    $suite->true(str_contains($senders, 'Reactivate / assign'));
+    $suite->true(!str_contains($senders, 'id="managed-users"'));
+    $create = $render('create');
+    $suite->true(str_contains($create, 'list="user-timezones"'));
+    $suite->true(str_contains($create, 'value="Asia/Manila"'));
+    $suite->true(str_contains($create, 'data-password-feedback'));
+    $suite->true(!str_contains($create, 'id="sender-numbers"'));
+});
+
 $suite->run('Phase 8 security headers are centralized, restrictive, and HTTPS-aware', function () use ($suite): void {
     $http = SecurityHeaders::values(false);
     $https = SecurityHeaders::values(true);

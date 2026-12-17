@@ -188,7 +188,7 @@ final class Application
         $router->post('/admin/config', static fn (Request $request): Response => $adminController->saveConfig($request));
         $router->post('/admin/api/netsapiens/test-connection', static fn (): Response => $adminController->testConnection());
         $router->post('/admin/api/netsapiens/test-token', static fn (): Response => $adminController->testToken());
-        $router->get('/admin/users', static fn (): Response => $userAdminController->index());
+        $router->get('/admin/users', static fn (Request $request): Response => $userAdminController->index($request));
         $router->post('/admin/users', static fn (Request $request): Response => $userAdminController->create($request));
         $router->post('/admin/sms-numbers', static fn (Request $request): Response => $userAdminController->addSmsNumber($request));
         $router->post('/admin/sms-numbers/{id}/deactivate', static fn (Request $request, array $params): Response => $userAdminController->deactivateSmsNumber($request, $params));

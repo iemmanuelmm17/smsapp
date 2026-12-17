@@ -893,3 +893,35 @@
         transition: none;
     }
 }
+
+/* Compact account directory; controls are disclosed only for the selected account. */
+.user-admin-section-nav a[aria-current="page"] { color: var(--primary-strong); background: var(--primary-soft); }
+.user-admin-header-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.user-admin-search { max-width: 440px; margin-bottom: 14px; }
+.user-admin-search-empty { color: var(--muted); font-size: .85rem; }
+.user-admin-account-card[hidden], .user-admin-search-empty[hidden], .user-admin-password-feedback[hidden] { display: none; }
+.user-admin-account-summary { display: grid; grid-template-columns: 36px minmax(140px, 2fr) minmax(70px, .8fr) minmax(80px, .8fr) minmax(110px, 1.3fr) auto; gap: 12px; align-items: center; padding: 10px 14px; cursor: pointer; list-style: none; }
+.user-admin-account-summary::-webkit-details-marker { display: none; }
+.user-admin-account-summary:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.user-admin-account-summary .user-admin-avatar { width: 36px; height: 36px; border-radius: 10px; }
+.user-admin-summary-identity { min-width: 0; display: grid; gap: 2px; }
+.user-admin-summary-identity strong, .user-admin-summary-provider { overflow-wrap: anywhere; font-size: .82rem; }
+.user-admin-summary-identity small { overflow-wrap: anywhere; color: var(--muted); font-size: .72rem; }
+.user-admin-summary-provider { color: var(--muted); }
+.user-admin-manage-label { color: var(--primary-strong); font-size: .76rem; font-weight: 700; white-space: nowrap; }
+.user-admin-account-card .user-admin-account-controls { grid-template-columns: 1fr; }
+.user-admin-account-card .user-admin-security-group { grid-column: auto; }
+.user-admin-account-card .user-admin-control-help, .user-admin-account-card .user-admin-security-note { margin-top: 0; }
+.user-admin-register-panel { margin: 0 0 16px; padding: 0; }
+.user-admin-register-toggle { cursor: pointer; color: var(--primary-strong); padding: 12px 16px; font-weight: 700; list-style: none; }
+.user-admin-register-toggle::-webkit-details-marker { display: none; }
+.user-admin-register-panel[open] { padding-bottom: 16px; }
+.user-admin-register-panel > .user-admin-register-heading, .user-admin-register-panel > form { margin-left: 16px; margin-right: 16px; }
+.user-admin-password-feedback { display: flex; gap: 16px; flex-wrap: wrap; margin: 2px 0 0; color: var(--muted); font-size: .75rem; }
+@media (max-width: 760px) {
+    .user-admin-account-summary { grid-template-columns: 36px minmax(0, 1fr) auto; gap: 8px 10px; }
+    .user-admin-summary-provider { grid-column: 2 / -1; }
+    .user-admin-account-summary .user-admin-role-badge { grid-column: 2; justify-self: start; }
+    .user-admin-account-summary .user-admin-status-badge { grid-column: 3; grid-row: 2; }
+    .user-admin-manage-label { grid-column: 3; grid-row: 1; }
+}

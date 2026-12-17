@@ -29,10 +29,13 @@ final class UserAdminController
     ) {
     }
 
-    public function index(): Response
+    public function index(Request $request): Response
     {
         $actor = $this->auth->requireRole('super_admin');
-        return $this->render($actor, [], []);
+        $tab = $request->query['tab'] ?? 'users';
+        $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create'], true) ? $tab : 'users';
+        $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
+        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate);
     }
 
     public function create(Request $request): Response
@@ -41,7 +44,7 @@ final class UserAdminController
         $form = $request->form;
         $errors = $this->validateNewUser($form);
         if ($errors !== []) {
-            return $this->render($actor, $errors, $form, 422);
+            return $this->render($actor, $errors, $form, 422, 'create');
         }
 
         $now = gmdate('Y-m-d\TH:i:s\Z');
@@ -91,7 +94,7 @@ final class UserAdminController
                 $this->pdo->rollBack();
             }
             if ($exception instanceof PDOException && str_contains(strtolower($exception->getMessage()), 'unique')) {
-                return $this->render($actor, ['That username, email identity, or NetSapiens link is already in use.'], $form, 409);
+                return $this->render($actor, ['That username, email identity, or NetSapiens link is already in use.'], $form, 409, 'create');
             }
             throw $exception;
         }
@@ -288,20 +291,20 @@ final class UserAdminController
         $label = trim($request->postString('label'));
         if ($userId === false || $userId < 1 || strlen($label) > 80) {
             Flash::put('error', 'Choose a linked account and use a label of at most 80 characters.');
-            return Response::redirect('/admin/users');
+            return Response::redirect('/admin/users?tab=senders');
         }
         try {
             $number = PhoneNumber::normalize($request->postString('ns_number'));
         } catch (\SmsApp\Support\HttpException $exception) {
             Flash::put('error', $exception->getMessage());
-            return Response::redirect('/admin/users');
+            return Response::redirect('/admin/users?tab=senders');
         }
         $link = $this->pdo->prepare('SELECT ns_user, ns_domain FROM user_ns_links WHERE user_id = :user_id LIMIT 1');
         $link->execute([':user_id' => $userId]);
         $identity = $link->fetch();
         if (!is_array($identity)) {
             Flash::put('error', 'Link the local account to its NetSapiens user and domain before assigning a sender number.');
-            return Response::redirect('/admin/users');
+            return Response::redirect('/admin/users?tab=senders');
         }
 
         $now = gmdate('Y-m-d\TH:i:s\Z');
@@ -357,7 +360,7 @@ final class UserAdminController
             }
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/admin/users');
+        return Response::redirect('/admin/users?tab=senders');
     }
 
     public function deactivateSmsNumber(Request $request, array $params): Response
@@ -366,20 +369,20 @@ final class UserAdminController
         $numberId = filter_var($params['id'] ?? null, FILTER_VALIDATE_INT);
         if ($numberId === false || $numberId < 1) {
             Flash::put('error', 'That sender number could not be found.');
-            return Response::redirect('/admin/users');
+            return Response::redirect('/admin/users?tab=senders');
         }
         $statement = $this->pdo->prepare('UPDATE sms_numbers SET active = 0, updated_at = :now WHERE id = :id');
         $statement->execute([':now' => gmdate('Y-m-d\TH:i:s\Z'), ':id' => (int) $numberId]);
         if ($statement->rowCount() !== 1) {
             Flash::put('error', 'That sender number could not be found.');
-            return Response::redirect('/admin/users');
+            return Response::redirect('/admin/users?tab=senders');
         }
         (new AuditLog($this->pdo))->record((int) $actor['id'], 'sms_number.deactivated', 'sms_number', (string) $numberId, 'active', $request->remoteAddress, $request->userAgent);
         Flash::put('success', 'The sender number was deactivated. Existing queued messages will fail their sender check rather than send from it.');
-        return Response::redirect('/admin/users');
+        return Response::redirect('/admin/users?tab=senders');
     }
 
-    private function render(array $actor, array $errors, array $input, int $status = 200): Response
+    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0): Response
     {
         $statement = $this->pdo->query(
             'SELECT u.id, u.username, u.email, u.role, u.status, u.timezone, u.created_at,
@@ -400,7 +403,7 @@ final class UserAdminController
         $smsNumbers = $numberStatement->fetchAll();
         $formValues = [];
         foreach (['username', 'email', 'role', 'ns_user', 'ns_domain', 'timezone'] as $field) {
-            $value = $input[$field] ?? ($field === 'role' ? 'user' : ($field === 'timezone' ? 'UTC' : ''));
+            $value = $input[$field] ?? ($field === 'role' ? 'user' : ($field === 'timezone' ? (string) ($actor['timezone'] ?? 'UTC') : ''));
             $formValues[$field] = is_string($value) || is_numeric($value) ? (string) $value : '';
         }
         $response = $this->view->page('admin-users', [
@@ -410,6 +413,8 @@ final class UserAdminController
             'csrfToken' => (new Csrf())->token(),
             'flash' => Flash::take(),
             'userErrors' => $errors,
+            'activeTab' => $tab,
+            'reactivateNumberId' => $reactivate,
             'users' => $users,
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,

@@ -1,6 +1,38 @@
 (() => {
     'use strict';
 
+    const userSearch = document.querySelector('[data-user-search]');
+    if (userSearch) {
+        const rows = [...document.querySelectorAll('[data-user-row]')];
+        const empty = document.querySelector('[data-user-search-empty]');
+        const filter = () => {
+            const query = userSearch.value.trim().toLocaleLowerCase();
+            let visible = 0;
+            rows.forEach((row) => {
+                const matches = (row.dataset.userSearchText || '').toLocaleLowerCase().includes(query);
+                row.hidden = !matches;
+                if (matches) visible++;
+            });
+            if (empty) empty.hidden = visible !== 0;
+        };
+        userSearch.addEventListener('input', filter);
+    }
+    const password = document.getElementById('new_password');
+    const confirmation = document.getElementById('new_password_confirmation');
+    const feedback = document.querySelector('[data-password-feedback]');
+    if (password && confirmation && feedback) {
+        const updatePasswordFeedback = () => {
+            const longEnough = Array.from(password.value).length >= 14;
+            const matches = password.value !== '' && password.value === confirmation.value;
+            feedback.querySelector('[data-password-length]').textContent = `${longEnough ? '✓' : '○'} At least 14 characters`;
+            feedback.querySelector('[data-password-match]').textContent = `${matches ? '✓' : '○'} Passwords match`;
+        };
+        feedback.hidden = false;
+        password.addEventListener('input', updatePasswordFeedback);
+        confirmation.addEventListener('input', updatePasswordFeedback);
+        updatePasswordFeedback();
+    }
+
     const root = document.documentElement;
     const themeKey = 'smsapp-theme';
     const themeButtons = document.querySelectorAll('[data-theme-toggle]');

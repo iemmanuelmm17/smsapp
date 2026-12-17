@@ -7,6 +7,20 @@ $activeNumbers = count(array_filter($registeredNumbers, static fn (array $number
 $linkedAccounts = is_array($linkedUsers ?? null) ? $linkedUsers : [];
 $userErrors = is_array($userErrors ?? null) ? $userErrors : [];
 $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
+$activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create'], true) ? $activeTab : 'users';
+$reactivateNumber = null;
+foreach ($registeredNumbers as $number) {
+    if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0) && (int) ($number['active'] ?? 0) === 0) {
+        $reactivateNumber = $number;
+        break;
+    }
+}
+$formatSender = static function (string $number): string {
+    if (preg_match('/^1?([0-9]{3})([0-9]{3})([0-9]{4})$/D', $number, $m)) {
+        return '+1 (' . $m[1] . ') ' . $m[2] . '-' . $m[3];
+    }
+    return $number;
+};
 ?>
 <div class="user-admin-page">
     <section class="user-admin-hero" aria-labelledby="user-admin-title">
@@ -14,24 +28,20 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
             <div class="eyebrow"><span class="user-admin-hero-dot" aria-hidden="true"></span>Super Admin · Access management</div>
             <h1 id="user-admin-title">Users and sender access.</h1>
             <p class="muted">Manage workspace accounts, NetSapiens identities, and provider-authorized sender numbers from one place.</p>
-            <div class="user-admin-hero-actions">
-                <a class="button button-primary" href="#create-user">Create account</a>
-                <a class="button button-quiet" href="<?= e(app_url('/admin/config')) ?>">Service configuration</a>
-            </div>
+
         </div>
         <aside class="user-admin-hero-card" aria-label="Account and access overview">
             <div class="user-admin-hero-card-heading"><span>Account directory</span><strong><?= count($managedUsers) ?> total</strong></div>
             <div class="user-admin-hero-card-row"><span>Active accounts</span><strong><?= $activeAccounts ?></strong></div>
             <div class="user-admin-hero-card-row"><span>Provider-linked</span><strong><?= $accountsWithProviderLinks ?></strong></div>
             <div class="user-admin-hero-card-row"><span>Active sender numbers</span><strong><?= $activeNumbers ?></strong></div>
-            <a href="#managed-users">Review user accounts <span aria-hidden="true">→</span></a>
+            <a href="<?= e(app_url('/admin/users')) ?>">Review user accounts <span aria-hidden="true">→</span></a>
         </aside>
     </section>
 
     <nav class="user-admin-section-nav" aria-label="User management sections">
-        <a href="#managed-users">User accounts</a>
-        <a href="#sender-numbers">Sender numbers</a>
-        <a href="#create-user">Create account</a>
+        <a href="<?= e(app_url('/admin/users')) ?>"<?= $activeTab === 'users' || $activeTab === 'create' ? ' aria-current="page"' : '' ?>>User accounts</a>
+        <a href="<?= e(app_url('/admin/users?tab=senders')) ?>"<?= $activeTab === 'senders' ? ' aria-current="page"' : '' ?>>Sender numbers</a>
     </nav>
 
     <?php if ($userErrors !== []): ?>
@@ -42,14 +52,17 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
         </div>
     <?php endif; ?>
 
+    <?php if ($activeTab === 'users'): ?>
     <section class="panel user-admin-section" id="managed-users" aria-labelledby="managed-users-heading">
         <div class="panel-heading user-admin-panel-heading">
             <div><div class="eyebrow">Workspace accounts</div><h2 id="managed-users-heading">Current users</h2></div>
-            <span class="user-admin-count-pill"><?= count($managedUsers) ?> accounts</span>
+            <div class="user-admin-header-actions"><span class="user-admin-count-pill"><?= count($managedUsers) ?> accounts</span><a class="button button-primary button-small" href="<?= e(app_url('/admin/users?tab=create')) ?>">+ Create account</a></div>
         </div>
         <?php if ($managedUsers === []): ?>
             <div class="user-admin-empty" role="status"><strong>No user accounts are available.</strong><p>Create an account to begin assigning workspace access.</p></div>
         <?php else: ?>
+            <div class="field user-admin-search"><label for="user-directory-search">Search accounts</label><input type="search" id="user-directory-search" placeholder="Search username, email, role, or provider" data-user-search></div>
+            <p class="user-admin-search-empty" data-user-search-empty hidden>No matching accounts.</p>
             <div class="user-admin-directory">
                 <?php foreach ($managedUsers as $managedUser): ?>
                     <?php
@@ -63,21 +76,15 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
                     $isCurrentAccount = $managedUserId > 0 && $managedUserId === (int) ($currentUser['id'] ?? 0);
                     $userInitial = strtoupper(substr($managedUsername, 0, 1));
                     ?>
-                    <article class="user-admin-account-card" aria-labelledby="managed-user-<?= $managedUserId ?>-heading">
-                        <header class="user-admin-account-header">
+                    <details class="user-admin-account-card" data-user-row data-user-search-text="<?= e($managedUsername . ' ' . (string) ($managedUser['email'] ?? '') . ' ' . $managedRole . ' ' . $providerUser . '@' . $providerDomain) ?>">
+                        <summary class="user-admin-account-summary">
                             <span class="user-admin-avatar" aria-hidden="true"><?= e($userInitial !== '' ? $userInitial : 'U') ?></span>
-                            <div class="user-admin-account-identity">
-                                <div class="user-admin-account-name-row"><h3 id="managed-user-<?= $managedUserId ?>-heading"><?= e($managedUsername) ?></h3><span class="user-admin-account-id">Account #<?= $managedUserId ?></span></div>
-                                <p><?= e((string) ($managedUser['email'] ?? '')) ?></p>
-                                <span class="user-admin-account-meta">App timezone · <?= e((string) ($managedUser['timezone'] ?? 'UTC')) ?></span>
-                            </div>
-                            <div class="user-admin-account-badges">
-                                <?php if ($isCurrentAccount): ?><span class="user-admin-current-badge">Signed-in account</span><?php endif; ?>
-                                <span class="user-admin-role-badge"><?= e(str_replace('_', ' ', $managedRole)) ?></span>
-                                <span class="user-admin-status-badge is-<?= e($managedStatus) ?>"><span aria-hidden="true"></span><?= e($managedStatus) ?></span>
-                            </div>
-                        </header>
-
+                            <span class="user-admin-summary-identity"><strong><?= e($managedUsername) ?><?= $isCurrentAccount ? ' (you)' : '' ?></strong><small><?= e((string) ($managedUser['email'] ?? '')) ?></small></span>
+                            <span class="user-admin-role-badge"><?= e(str_replace('_', ' ', $managedRole)) ?></span>
+                            <span class="user-admin-status-badge is-<?= e($managedStatus) ?>"><span aria-hidden="true"></span><?= e($managedStatus) ?></span>
+                            <span class="user-admin-summary-provider"><?= $isProviderLinked ? e($providerUser . '@' . $providerDomain) : 'Not linked' ?></span>
+                            <span class="user-admin-manage-label">Manage <span aria-hidden="true">⌄</span></span>
+                        </summary>
                         <div class="user-admin-account-controls">
                             <section class="user-admin-control-group" aria-labelledby="access-<?= $managedUserId ?>-heading">
                                 <div class="user-admin-control-heading"><span class="user-admin-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.2-8 10-4.6-1.8-8-5-8-10V6l8-3Z"/><path d="m9 12 2 2 4-4"/></svg></span><div><h4 id="access-<?= $managedUserId ?>-heading">Account access</h4><p>Role and sign-in status</p></div></div>
@@ -128,42 +135,22 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
                                 </details>
                             </section>
                         </div>
-                    </article>
+                    </details>
                 <?php endforeach; ?>
             </div>
         <?php endif; ?>
     </section>
 
+    <?php endif; ?>
+    <?php if ($activeTab === 'senders'): ?>
     <section class="panel user-admin-section" id="sender-numbers" aria-labelledby="sender-numbers-heading">
         <div class="panel-heading user-admin-panel-heading">
             <div><div class="eyebrow">Outbound access</div><h2 id="sender-numbers-heading">Sender numbers</h2></div>
             <span class="user-admin-count-pill"><?= $activeNumbers ?> active <span aria-hidden="true">·</span> <?= count($registeredNumbers) ?> registered</span>
         </div>
         <p class="user-admin-section-intro">Register only numbers provisioned for the selected NetSapiens user and domain. SMSApp does not discover or provision provider numbers. Only matching active assignments are available to senders.</p>
-        <?php if ($registeredNumbers === []): ?>
-            <div class="user-admin-empty" role="status"><strong>No sender numbers have been registered.</strong><p>Register a provider-authorized number after linking a local account to its NetSapiens identity.</p></div>
-        <?php else: ?>
-            <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
-                <thead><tr><th scope="col">Sender number</th><th scope="col">NetSapiens identity</th><th scope="col">Assigned accounts</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
-                <tbody><?php foreach ($registeredNumbers as $smsNumber): ?>
-                    <?php $numberIsActive = (int) ($smsNumber['active'] ?? 0) === 1; $smsNumberId = (int) ($smsNumber['id'] ?? 0); ?>
-                    <tr>
-                        <td data-label="Sender number"><strong><?= e((string) (($smsNumber['label'] ?? '') !== '' ? $smsNumber['label'] : ($smsNumber['ns_number'] ?? ''))) ?></strong><span class="user-admin-table-subtext"><?= e((string) ($smsNumber['ns_number'] ?? '')) ?></span></td>
-                        <td data-label="NetSapiens identity"><?= e((string) ($smsNumber['owner_ns_user'] ?? '')) ?><span aria-hidden="true">@</span><?= e((string) ($smsNumber['ns_domain'] ?? '')) ?></td>
-                        <td data-label="Assigned accounts"><?= e((string) (($smsNumber['assigned_users'] ?? '') !== '' ? $smsNumber['assigned_users'] : 'None')) ?></td>
-                        <td data-label="Status"><span class="user-admin-status-badge is-<?= $numberIsActive ? 'active' : 'disabled' ?>"><span aria-hidden="true"></span><?= $numberIsActive ? 'Active' : 'Inactive' ?></span></td>
-                        <td data-label="Action"><?php if ($numberIsActive): ?>
-                            <form action="<?= e(app_url('/admin/sms-numbers/' . $smsNumberId . '/deactivate')) ?>" method="post" class="inline-form">
-                                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
-                                <button class="button button-small button-secondary" type="submit">Deactivate</button>
-                            </form>
-                        <?php else: ?><span class="user-admin-table-subtext">No action available</span><?php endif; ?></td>
-                    </tr>
-                <?php endforeach; ?></tbody>
-            </table></div>
-        <?php endif; ?>
-
-        <div class="user-admin-register-panel">
+        <details class="user-admin-register-panel" id="register-number"<?= $reactivateNumber !== null ? ' open' : '' ?>>
+            <summary class="user-admin-register-toggle">+ Register or assign number</summary>
             <div class="user-admin-register-heading"><span class="user-admin-control-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg></span><div><h3>Register a sender number</h3><p>Assign an existing provider number to a linked local account.</p></div></div>
             <form action="<?= e(app_url('/admin/sms-numbers')) ?>" method="post" class="form-stack user-admin-number-form">
                 <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
@@ -172,21 +159,47 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
                 <?php else: ?>
                     <div class="field-grid user-admin-number-fields">
                         <div class="field"><label for="sms_number_user">Linked local account</label><select id="sms_number_user" name="user_id" required>
+                            <option value="">Choose a linked account</option>
                             <?php foreach ($linkedAccounts as $linkedUser): ?><option value="<?= (int) $linkedUser['id'] ?>"><?= e((string) $linkedUser['username']) ?> · <?= e((string) $linkedUser['ns_user']) ?>@<?= e((string) $linkedUser['ns_domain']) ?></option><?php endforeach; ?>
                         </select></div>
-                        <div class="field"><label for="sms_number_value">SMS sender number</label><input id="sms_number_value" name="ns_number" type="tel" maxlength="24" placeholder="15551234567" required><span class="field-help">Enter the provider-authorized number as 7 to 15 digits.</span></div>
-                        <div class="field"><label for="sms_number_label">Label <span class="user-admin-optional">Optional</span></label><input id="sms_number_label" name="label" maxlength="80" placeholder="Support line"></div>
+                        <div class="field"><label for="sms_number_value">SMS sender number</label><input id="sms_number_value" name="ns_number" type="tel" maxlength="24" placeholder="15551234567" value="<?= e((string) ($reactivateNumber['ns_number'] ?? '')) ?>" required><span class="field-help">Enter the provider-authorized number as 7 to 15 digits.</span></div>
+                        <div class="field"><label for="sms_number_label">Label <span class="user-admin-optional">Optional</span></label><input id="sms_number_label" name="label" maxlength="80" placeholder="Support line" value="<?= e((string) ($reactivateNumber['label'] ?? '')) ?>"></div>
                     </div>
                     <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Register and assign</button></div>
                 <?php endif; ?>
             </form>
-        </div>
-    </section>
+        </details>
+        <?php if ($registeredNumbers === []): ?>
+            <div class="user-admin-empty" role="status"><strong>No sender numbers have been registered.</strong><p>Register a provider-authorized number after linking a local account to its NetSapiens identity.</p></div>
+        <?php else: ?>
+            <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
+                <thead><tr><th scope="col">Sender number</th><th scope="col">NetSapiens identity</th><th scope="col">Assigned accounts</th><th scope="col">Status</th><th scope="col">Action</th></tr></thead>
+                <tbody><?php foreach ($registeredNumbers as $smsNumber): ?>
+                    <?php $numberIsActive = (int) ($smsNumber['active'] ?? 0) === 1; $smsNumberId = (int) ($smsNumber['id'] ?? 0); ?>
+                    <tr>
+                        <td data-label="Sender number"><strong><?= e($formatSender((string) ($smsNumber['ns_number'] ?? ''))) ?></strong><?php if (trim((string) ($smsNumber['label'] ?? '')) !== '' && trim((string) $smsNumber['label']) !== (string) ($smsNumber['ns_number'] ?? '')): ?><span class="user-admin-table-subtext"><?= e((string) $smsNumber['label']) ?></span><?php endif; ?></td>
+                        <td data-label="NetSapiens identity"><?= e((string) ($smsNumber['owner_ns_user'] ?? '')) ?><span aria-hidden="true">@</span><?= e((string) ($smsNumber['ns_domain'] ?? '')) ?></td>
+                        <td data-label="Assigned accounts"><?= e((string) (($smsNumber['assigned_users'] ?? '') !== '' ? $smsNumber['assigned_users'] : 'None')) ?></td>
+                        <td data-label="Status"><span class="user-admin-status-badge is-<?= $numberIsActive ? 'active' : 'disabled' ?>"><span aria-hidden="true"></span><?= $numberIsActive ? 'Active' : 'Inactive' ?></span></td>
+                        <td data-label="Action"><?php if ($numberIsActive): ?>
+                            <form action="<?= e(app_url('/admin/sms-numbers/' . $smsNumberId . '/deactivate')) ?>" method="post" class="inline-form">
+                                <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
+                                <button class="button button-small button-secondary" type="submit">Deactivate</button>
+                            </form>
+                        <?php else: ?><a class="button button-small button-secondary" href="<?= e(app_url('/admin/users?tab=senders&reactivate=' . $smsNumberId . '#register-number')) ?>">Reactivate / assign</a><?php endif; ?></td>
+                    </tr>
+                <?php endforeach; ?></tbody>
+            </table></div>
+        <?php endif; ?>
 
+    </section>
+    <?php endif; ?>
+
+    <?php if ($activeTab === 'create'): ?>
     <section class="panel user-admin-section user-admin-create-section" id="create-user" aria-labelledby="create-user-heading">
         <div class="panel-heading user-admin-panel-heading">
             <div><div class="eyebrow">New workspace access</div><h2 id="create-user-heading">Create a user account</h2></div>
-            <span class="user-admin-count-pill">Password required · 14+ characters</span>
+            <a class="button button-quiet button-small" href="<?= e(app_url('/admin/users')) ?>">← Back to accounts</a>
         </div>
         <p class="user-admin-section-intro">Create sign-in credentials and choose a role. A NetSapiens link is optional and can also be added later.</p>
         <form action="<?= e(app_url('/admin/users')) ?>" method="post" class="form-stack user-admin-create-form">
@@ -197,7 +210,7 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
                     <div class="field"><label for="new_username">Username</label><input id="new_username" name="username" minlength="3" maxlength="64" pattern="[A-Za-z0-9._-]+" required autocomplete="username" value="<?= e((string) ($userFormValues['username'] ?? '')) ?>"><span class="field-help">3 to 64 letters, numbers, dots, underscores, or hyphens.</span></div>
                     <div class="field"><label for="new_email">Email</label><input id="new_email" name="email" type="email" maxlength="254" autocomplete="email" required value="<?= e((string) ($userFormValues['email'] ?? '')) ?>"></div>
                     <div class="field"><label for="new_role">Role</label><select id="new_role" name="role"><option value="user" <?= ($userFormValues['role'] ?? 'user') === 'user' ? 'selected' : '' ?>>User</option><option value="admin" <?= ($userFormValues['role'] ?? '') === 'admin' ? 'selected' : '' ?>>Admin</option><option value="super_admin" <?= ($userFormValues['role'] ?? '') === 'super_admin' ? 'selected' : '' ?>>Super Admin</option></select><span class="field-help">Choose the minimum access needed for this account.</span></div>
-                    <div class="field"><label for="new_timezone">Timezone</label><input id="new_timezone" name="timezone" maxlength="64" list="user-timezones" required value="<?= e((string) ($userFormValues['timezone'] ?? 'UTC')) ?>"><span class="field-help">IANA timezone, such as Asia/Manila.</span></div>
+                    <div class="field"><label for="new_timezone">Timezone</label><input id="new_timezone" name="timezone" maxlength="64" list="user-timezones" autocomplete="off" required value="<?= e((string) ($userFormValues['timezone'] ?? 'UTC')) ?>"><span class="field-help">Start typing to search available timezones.</span></div>
                 </div>
             </fieldset>
             <fieldset>
@@ -215,9 +228,11 @@ $userFormValues = is_array($userFormValues ?? null) ? $userFormValues : [];
                     <div class="field"><label for="new_password">Password</label><input id="new_password" name="password" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></div>
                     <div class="field"><label for="new_password_confirmation">Confirm password</label><input id="new_password_confirmation" name="password_confirmation" type="password" minlength="14" maxlength="1024" autocomplete="new-password" required></div>
                 </div>
+                <p class="user-admin-password-feedback" data-password-feedback aria-live="polite" hidden><span data-password-length>○ At least 14 characters</span> <span data-password-match>○ Passwords match</span></p>
             </fieldset>
             <datalist id="user-timezones"><?php foreach (($timezones ?? []) as $timezone): ?><option value="<?= e((string) $timezone) ?>"></option><?php endforeach; ?></datalist>
             <div class="button-row user-admin-form-actions"><button class="button button-primary" type="submit">Create account</button></div>
         </form>
     </section>
+    <?php endif; ?>
 </div>
