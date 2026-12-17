@@ -1,0 +1,31 @@
+# Shared-number implementation and test gates
+
+Status: **not enabled**. Existing one-user provider-identity restrictions and owner-scoped inboxes remain in force. Do not use this branch as a shared inbox until all phases below are implemented and validated together. Never relax an ownership constraint before every access path is protected.
+
+## Phase 1 — Permission foundation (in progress)
+
+Add and test a central per-user number permission check for a matching provider user/domain, active user, explicit assignment and, for sending, an active number. The isolated automated fixture models two app users on the same provider identity, but does not alter production schema or enable this model. Existing account, inbox and delivery behavior remains unchanged.
+
+Test: run the application test suite and confirm existing single-user inbox, sends and account isolation still work. The isolated permission test checks shared assignments, inactive numbers, cross-identity denial and revocation. Real duplicate identity links must still be rejected at this phase.
+
+## Phase 2 — Shared identity and number assignments
+
+Migrate provider identity ownership and existing links safely, with a reversible backup/upgrade plan and assignment-specific permission enforcement. Preserve explicitly confirmed transfer semantics for different provider identities. Address sender administration and CSV import/export, authorization on every read/write, user deactivation, unlink and revocation. Do not enable shared access if other phases are incomplete.
+
+Test with two app users on one provider identity, two numbers (only one shared), and an unrelated identity. Verify assignment, unassignment, mismatch rejection, disabled users, inactive senders, cross-identity transfer confirmation and migration integrity. Verify no access to the second number for an unassigned user.
+
+## Phase 3 — Shared conversations, shared state and attribution
+
+Use one authoritative conversation/message history for an identity and number, avoiding provider-event duplication. Authorize all inbox, history, export, attachment, search, action, sync and reply paths by current assignment. Read/unread, spam and delete are shared local inbox state. Capture the app user initiating each outgoing message, retain attribution across rename/disable, and show an honest unknown when no reliable attribution exists. Preserve and migrate existing data without silently exposing unrelated numbers. Review consent, automation, reporting and outgoing job behavior for shared use.
+
+Test both users see the same history and state changes, can send and identify the actual sender, and cannot access unassigned conversations or media through direct URLs. Test existing history, pagination, retries, event deduplication, conflicting syncs, cross-owner IDs, account removal, transfer, and unknown/external message attribution. Spam/delete remain local; they must not delete provider data.
+
+## Phase 4 — Per-user notification delivery
+
+Queue one notification per eligible active assigned app user with email notifications enabled. Preserve uniqueness and recheck assignment, identity, preference and user status before delivery and on retry. Prevent duplicate emails from repeated webhooks and protect message previews and related links after access is revoked.
+
+Test two enabled users, one disabled preference, duplicate events, failure/retry and revocation while queued. Verify individual email addresses and links, and ensure no notification leaks to unassigned or disabled users. In-app notification counts should follow the same access model.
+
+## Phase 5 — End-to-end staging acceptance
+
+With a non-production NetSapiens identity, two numbers, two assigned app users, a third isolated user, webhook and SMTP test addresses, verify real inbound/outbound messages, shared actions, correct sender attribution, per-user notifications, revoked access, retry and duplicate event behavior. Test upgrade from a backup and rollback, desktop/mobile UI, and native PHP/XAMPP in addition to compatibility tests. Provider access and SMTP credentials remain in the app's secure configuration, never in chat.

@@ -4385,6 +4385,31 @@ $suite->run('account creation identifies username, email and provider identity c
     } finally { $_SESSION = $oldSession; }
 });
 
+$suite->run('shared-number permission foundation requires active assigned matching identity', function () use ($suite): void {
+    // Isolated proposed multi-user identity fixture; production schema still blocks duplicate links.
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT NOT NULL);
+        CREATE TABLE user_ns_links (user_id INTEGER PRIMARY KEY, ns_user TEXT NOT NULL, ns_domain TEXT NOT NULL);
+        CREATE TABLE sms_numbers (id INTEGER PRIMARY KEY, ns_number TEXT NOT NULL, owner_ns_user TEXT NOT NULL, ns_domain TEXT NOT NULL, active INTEGER NOT NULL);
+        CREATE TABLE user_numbers (user_id INTEGER NOT NULL, sms_number_id INTEGER NOT NULL, PRIMARY KEY(user_id, sms_number_id));
+        INSERT INTO users VALUES (1, 'active'), (2, 'active'), (3, 'active'), (4, 'disabled');
+        INSERT INTO user_ns_links VALUES (1,'alice','example.invalid'), (2,'alice','example.invalid'), (3,'bob','example.invalid'), (4,'alice','example.invalid');
+        INSERT INTO sms_numbers VALUES (1,'15557654321','alice','example.invalid',1), (2,'15550003333','alice','example.invalid',0);
+        INSERT INTO user_numbers VALUES (1,1), (2,1), (2,2), (3,1), (4,1)");
+    $access = new SenderAccess($pdo);
+    $suite->true($access->canAccessNumber(1, '15557654321', true));
+    $suite->true($access->canAccessNumber(2, '15557654321', true));
+    $suite->same(false, $access->canAccessNumber(3, '15557654321'));
+    $suite->same(false, $access->canAccessNumber(4, '15557654321'));
+    $suite->same(false, $access->canAccessNumber(1, '15550003333'));
+    $suite->true($access->canAccessNumber(2, '15550003333'));
+    $suite->same(false, $access->canAccessNumber(2, '15550003333', true));
+    $suite->same(false, $access->canAccessNumber(2, "15557654321' OR 1=1 --"));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id = 2 AND sms_number_id = 1');
+    $suite->same(false, $access->canAccessNumber(2, '15557654321'));
+    $suite->true($access->canAccessNumber(1, '15557654321'));
+});
+
 $suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');

@@ -27,4 +27,29 @@ final class SenderAccess
         $query->execute([':user_id' => $userId]);
         return $query->fetchAll(PDO::FETCH_ASSOC);
     }
+
+    /**
+     * Check a single assignment against the user's current provider identity.
+     * Inactive numbers may be viewed but cannot be used to send.
+     * This is a foundation for shared numbers; it does not enable sharing.
+     */
+    public function canAccessNumber(int $userId, string $number, bool $forSending = false): bool
+    {
+        if ($userId < 1 || preg_match('/^[0-9]{7,15}$/D', $number) !== 1) {
+            return false;
+        }
+        $query = $this->pdo->prepare(
+            "SELECT 1 FROM users u
+             JOIN user_ns_links l ON l.user_id = u.id
+             JOIN user_numbers un ON un.user_id = u.id
+             JOIN sms_numbers sn ON sn.id = un.sms_number_id
+             WHERE u.id = :user_id AND u.status = 'active'
+               AND sn.ns_number = :number
+               AND sn.owner_ns_user = l.ns_user AND sn.ns_domain = l.ns_domain "
+             . ($forSending ? 'AND sn.active = 1 ' : '') . 'LIMIT 1'
+        );
+        $query->execute([':user_id' => $userId, ':number' => $number]);
+        return $query->fetchColumn() !== false;
+    }
+
 }
