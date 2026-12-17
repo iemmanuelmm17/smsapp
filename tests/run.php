@@ -2637,6 +2637,30 @@ $suite->run('contacts workspace separates directory, groups, and CSV tools and f
         $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'HTTP 403'));
         $suite->true(str_contains((string) ($syncFailure['message'] ?? ''), 'personal and domain-shared contacts'));
         $suite->same($beforeSyncFailure, $service->contacts($ownerId));
+
+        $provider->sharedContactListFailure = null;
+        $provider->sharedContacts = [];
+        $provider->personalContacts = [[
+            'unique-id' => 'sample-contact-id-1',
+            'name-last-name' => 'Contact',
+            'name-first-name' => 'Example',
+            'name-middle-name' => '',
+            'company' => '',
+            'email' => '',
+            'phonenumber-work' => '',
+            'phonenumber-cell' => '15551234567',
+            'phonenumber-home' => '',
+            'phonenumber-fax' => '',
+            'created-datetime' => '2024-01-02T03:04:05Z',
+            'tags' => ',post,',
+        ], ['name-first-name' => 'Malformed row']];
+        $beforeMalformedSync = $service->contacts($ownerId);
+        $malformedResponse = $controller->sync(new Request('POST', '/app/contacts/sync', [], [], [], '127.0.0.1', 'Contacts workspace UI test'));
+        $malformedFlash = Flash::take();
+        $suite->same(303, $malformedResponse->status);
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'Diagnostic: invalid_contact_identifier_personal_row_2.'));
+        $suite->true(str_contains((string) ($malformedFlash['message'] ?? ''), 'personal contacts response row 2'));
+        $suite->same($beforeMalformedSync, $service->contacts($ownerId));
     } finally {
         $_SESSION = $savedSession;
     }

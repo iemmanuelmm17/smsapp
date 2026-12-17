@@ -269,13 +269,13 @@ final class ContactsService
         $personalItems = $this->contactList($personalResponse);
 
         $shared = [];
-        foreach ($sharedItems as $item) {
-            $parsed = $this->parseProviderContact($item);
+        foreach ($sharedItems as $index => $item) {
+            $parsed = $this->parseSyncedContact($item, 'shared', $index + 1);
             $shared[$parsed['contact_id']] = $parsed;
         }
         $personal = [];
-        foreach ($personalItems as $item) {
-            $parsed = $this->parseProviderContact($item);
+        foreach ($personalItems as $index => $item) {
+            $parsed = $this->parseSyncedContact($item, 'personal', $index + 1);
             if (isset($shared[$parsed['contact_id']]) || $this->truthy($item['is-shared'] ?? $item['is_shared'] ?? false)) {
                 continue;
             }
@@ -992,6 +992,23 @@ final class ContactsService
             }
         }
         throw new NetSapiensException('invalid_contact_list_response');
+    }
+
+    /** @param array<string|int, mixed> $item @return array{contact_id:string,data:array<string,string>} */
+    private function parseSyncedContact(array $item, string $scope, int $rowNumber): array
+    {
+        try {
+            return $this->parseProviderContact($item);
+        } catch (NetSapiensException $exception) {
+            if ($exception->errorCode !== 'invalid_contact_identifier') {
+                throw $exception;
+            }
+            throw new NetSapiensException(
+                'invalid_contact_identifier_' . $scope . '_row_' . $rowNumber,
+                $exception->httpStatus,
+                $exception->retryable
+            );
+        }
     }
 
     /** @param array<string|int, mixed> $item @return array{contact_id:string,data:array<string,string>} */

@@ -362,7 +362,14 @@ final class ContactsController
     {
         $code = $exception->errorCode;
         $status = $exception->httpStatus;
+        $invalidIdDetails = [];
+        $hasInvalidIdDetails = preg_match('/^invalid_contact_identifier_(personal|shared)_row_([1-9][0-9]*)$/D', $code, $invalidIdDetails) === 1;
         $guidance = match (true) {
+            $hasInvalidIdDetails => sprintf(
+                'The %s contacts response row %s has no supported contact ID (unique-id, unique_id, or id), or its ID exceeds 255 characters. Inspect that provider record.',
+                $invalidIdDetails[1] === 'shared' ? 'domain-shared' : 'personal',
+                $invalidIdDetails[2]
+            ),
             $status === 401 || in_array($code, ['unauthorized', 'missing_api_key', 'missing_oauth_credentials', 'oauth_not_enabled'], true)
                 => 'Check the saved NetSapiens credentials and contact-read authorization.',
             $status === 403
