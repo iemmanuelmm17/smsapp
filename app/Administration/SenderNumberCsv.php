@@ -108,8 +108,7 @@ final class SenderNumberCsv
                     $insert->execute([':number' => $number, ':domain' => $user['ns_domain'], ':owner' => $user['ns_user'], ':label' => $label, ':active' => $status === 'active' ? 1 : 0, ':created' => $now, ':updated' => $now]);
                     $id = (int) $this->pdo->lastInsertId();
                 }
-                $assign = $this->pdo->prepare('INSERT INTO user_numbers (user_id, sms_number_id, assigned_by, assigned_at) VALUES (:user, :number, :actor, :at) ON CONFLICT(user_id, sms_number_id) DO NOTHING');
-                $assign->execute([':user' => (int) $user['id'], ':number' => $id, ':actor' => $actor, ':at' => $now]);
+                (new SharedNumberAssignments($this->pdo))->assign((int) $user['id'], $id, $actor, $now);
                 $audit->record($actor, 'sms_number.imported', 'sms_number', (string) $id, 'assignment', $ip, $agent);
             }
             if ($count === 0) throw new HttpException(422, 'sender_csv_empty', 'The CSV contains no sender rows.');

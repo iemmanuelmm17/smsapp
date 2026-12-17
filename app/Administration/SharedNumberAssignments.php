@@ -27,14 +27,14 @@ final class SharedNumberAssignments
              JOIN provider_identity_memberships m ON m.user_id = u.id
              JOIN provider_identities i ON i.id = m.identity_id
              JOIN sms_numbers n ON n.id = :number_id
-             WHERE u.id = :user_id AND u.status = 'active'
+             WHERE u.id = :user_id
                AND i.ns_user = l.ns_user AND i.ns_domain = l.ns_domain
                AND n.owner_ns_user = i.ns_user AND n.ns_domain = i.ns_domain
              LIMIT 1"
         );
         $eligible->execute([':user_id' => $userId, ':number_id' => $numberId]);
         if ($eligible->fetchColumn() === false) {
-            throw new RuntimeException('The user and number do not have a matching active account and provider identity.');
+            throw new RuntimeException('The user and number do not have a matching provider identity.');
         }
         $insert = $this->pdo->prepare(
             'INSERT INTO user_numbers (user_id, sms_number_id, assigned_by, assigned_at)

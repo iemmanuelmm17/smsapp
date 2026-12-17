@@ -4493,7 +4493,9 @@ $suite->run('future shared number assignments enforce identity and isolate revoc
     $suite->true($service->assign(2, 1, 1, 'second'));
     $suite->same(false, $service->assign(2, 1, 1, 'later'));
     $suite->same('second', $pdo->query('SELECT assigned_at FROM user_numbers WHERE user_id = 2 AND sms_number_id = 1')->fetchColumn());
-    foreach ([3,4,5,999] as $userId) $suite->throws(static fn () => $service->assign($userId, 1, 1, 'now'));
+    // Disabled accounts may retain assignments, but SenderAccess denies their use.
+    $suite->true($service->assign(4, 1, 1, 'now'));
+    foreach ([3,5,999] as $userId) $suite->throws(static fn () => $service->assign($userId, 1, 1, 'now'));
     $suite->throws(static fn () => $service->assign(1, 999, 1, 'now'));
     $pdo->exec('UPDATE provider_identity_memberships SET identity_id = 2 WHERE user_id = 2');
     $suite->throws(static fn () => $service->assign(2, 2, 1, 'now'));
@@ -4642,6 +4644,14 @@ $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', func
         $suite->same(1, $csv->import($path, 1, '127.0.0.1', 'test'));
         $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15554443333' AND owner_ns_user = 'bob'")->fetchColumn());
         $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'sms_number.imported'")->fetchColumn());
+        // A broken identity mirror must fail closed and roll the entire CSV back.
+        $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id = ' . $other);
+        file_put_contents($path, "number,username,label,status\n15554449999,sender-csv-target,Nope,active\n");
+        $suite->throws(static fn () => $csv->import($path, 1, '', ''));
+        $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15554449999'")->fetchColumn());
+        $pdo->exec('UPDATE user_ns_links SET updated_at = updated_at WHERE user_id = ' . $other);
+        // A missing mirror requires repair; an ordinary link update must not silently mask it.
+        $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) SELECT $other,id,'now','now' FROM provider_identities WHERE ns_user='bob' AND ns_domain='other.invalid'");
         file_put_contents($path, "number,username,label,status\n15556667777,sender-csv-target,New,active\n15557654321,sender-csv-target,Transfer,active\n");
         $suite->throws(static fn () => $csv->import($path, 1, '', ''));
         $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15556667777'")->fetchColumn());
@@ -4690,6 +4700,13 @@ $suite->run('sender reassignment requires confirmation and revokes old access at
         $suite->same('error', Flash::take()['type']);
         $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
         $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = 1')->fetchColumn());
+        $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id = ' . $other);
+        $controller->addSmsNumber($request($form + ['confirm_transfer' => '1']));
+        $suite->same('error', Flash::take()['type']);
+        $suite->same('alice', $pdo->query('SELECT owner_ns_user FROM sms_numbers WHERE id = 1')->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE sms_number_id = 1 AND user_id = 1')->fetchColumn());
+        $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM audit_log WHERE action = 'sms_number.transferred'")->fetchColumn());
+        $pdo->exec("INSERT INTO provider_identity_memberships (user_id, identity_id, created_at, updated_at) SELECT $other, id, 'now', 'now' FROM provider_identities WHERE ns_user = 'bob' AND ns_domain = 'other.invalid'");
         $controller->addSmsNumber($request($form + ['confirm_transfer' => '1']));
         $suite->same('success', Flash::take()['type']);
         $number = $pdo->query('SELECT * FROM sms_numbers WHERE id = 1')->fetch();

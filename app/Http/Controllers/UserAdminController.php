@@ -5,6 +5,7 @@ namespace SmsApp\Http\Controllers;
 
 use DateTimeZone;
 use SmsApp\Administration\SenderNumberCsv;
+use SmsApp\Administration\SharedNumberAssignments;
 use PDO;
 use PDOException;
 use SmsApp\Database\AuditLog;
@@ -371,17 +372,7 @@ final class UserAdminController
                 ]);
                 $smsNumberId = (int) $this->pdo->lastInsertId();
             }
-            $assignment = $this->pdo->prepare(
-                'INSERT INTO user_numbers (user_id, sms_number_id, assigned_by, assigned_at)
-                 VALUES (:user_id, :sms_number_id, :assigned_by, :assigned_at)
-                 ON CONFLICT(user_id, sms_number_id) DO NOTHING'
-            );
-            $assignment->execute([
-                ':user_id' => (int) $userId,
-                ':sms_number_id' => $smsNumberId,
-                ':assigned_by' => (int) $actor['id'],
-                ':assigned_at' => $now,
-            ]);
+            (new SharedNumberAssignments($this->pdo))->assign((int) $userId, $smsNumberId, (int) $actor['id'], $now);
             $audit = new AuditLog($this->pdo);
             if ($transferred) {
                 $audit->record((int) $actor['id'], 'sms_number.transferred', 'sms_number', (string) $smsNumberId, 'identity', $request->remoteAddress, $request->userAgent);
@@ -399,6 +390,11 @@ final class UserAdminController
                 $this->pdo->rollBack();
             }
             Flash::put('error', $exception->getMessage());
+        } catch (Throwable $exception) {
+            if ($this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            Flash::put('error', 'The sender number could not be saved. Check the linked identity and try again.');
         }
         return Response::redirect('/admin/users?tab=senders');
     }
