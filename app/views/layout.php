@@ -106,7 +106,7 @@ if ($current !== null && ($current['role'] ?? '') === 'super_admin') {
             <header class="workspace-topbar">
                 <div class="topbar-context"><span class="topbar-context-root">Workspace</span><span class="topbar-context-divider" aria-hidden="true">/</span><strong><?= e($pageTitle) ?></strong></div>
                 <div class="topbar-actions">
-                    <a class="button button-primary topbar-new-message" href="<?= e(app_url('/app/outbound')) ?>" aria-label="Create a new message">
+                    <a class="button button-primary topbar-new-message" href="<?= e(app_url('/app/outbound?view=compose')) ?>" aria-label="Create a new message">
                         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
                         <span>New message</span>
                     </a>

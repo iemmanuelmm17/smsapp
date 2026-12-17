@@ -12,6 +12,23 @@ $timezoneOptions = is_array($timezones ?? null) ? $timezones : ['UTC'];
 $queuedMessageCount = count(array_filter($scheduledRows, static fn (array $row): bool => in_array((string) ($row['status'] ?? ''), ['queued', 'claimed'], true)));
 $activeCampaignCount = count(array_filter($campaignRows, static fn (array $row): bool => in_array((string) ($row['status'] ?? ''), ['queued', 'running'], true)));
 $editing = is_array($editingRule ?? null) ? $editingRule : null;
+$activeView = is_string($activeView ?? null) && in_array($activeView, ['compose', 'queue', 'consent', 'automation'], true)
+    ? $activeView
+    : 'compose';
+$activeComposerMode = is_string($activeComposerMode ?? null) && in_array($activeComposerMode, ['single', 'campaign'], true)
+    ? $activeComposerMode
+    : 'single';
+$formatPhoneNumber = static function (mixed $value): string {
+    $raw = trim((string) $value);
+    $digits = preg_replace('/\\D+/', '', $raw) ?? '';
+    if (strlen($digits) === 10) {
+        return '+1 (' . substr($digits, 0, 3) . ') ' . substr($digits, 3, 3) . '-' . substr($digits, 6, 4);
+    }
+    if (preg_match('/^1(\\d{3})(\\d{3})(\\d{4})$/D', $digits, $parts) === 1) {
+        return '+1 (' . $parts[1] . ') ' . $parts[2] . '-' . $parts[3];
+    }
+    return str_starts_with($raw, '+') ? '+' . $digits : $raw;
+};
 $selectedRuleSender = (string) ($editing['sms_number'] ?? $defaultSender);
 $selectedRuleTimezone = (string) ($editing['timezone'] ?? ($preferences['timezone'] ?? 'UTC'));
 $selectedRuleWindows = is_array($editing['windows'] ?? null) ? $editing['windows'] : [];
@@ -31,12 +48,14 @@ $formatRuleSchedule = static function (array $rule) use ($ruleDays): string {
     }
     return $parts === [] ? 'No active windows' : implode(', ', $parts);
 };
-$renderSenderOptions = static function (string $selected) use ($senderOptions): void {
+$renderSenderOptions = static function (string $selected) use ($senderOptions, $formatPhoneNumber): void {
     foreach ($senderOptions as $sender):
         $number = (string) $sender['ns_number'];
-        $label = (string) ($sender['label'] !== '' ? $sender['label'] : $number);
+        $formattedNumber = $formatPhoneNumber($number);
+        $label = trim((string) ($sender['label'] ?? ''));
+        $showLabel = $label !== '' && !in_array($label, [$number, $formattedNumber], true);
         ?>
-        <option value="<?= e($number) ?>" <?= $selected === $number ? 'selected' : '' ?>><?= e($label) ?> · <?= e($number) ?></option>
+        <option value="<?= e($number) ?>" <?= $selected === $number ? 'selected' : '' ?>><?= $showLabel ? e($label) . ' · ' : '' ?><?= e($formattedNumber) ?></option>
         <?php
     endforeach;
 };
@@ -45,50 +64,62 @@ $consentLabel = static fn (string $status): string => match ($status) {
     'opted_out' => 'Opted out',
     default => 'Revoked',
 };
+$consentClass = static fn (string $status): string => match ($status) {
+    'opted_in' => 'is-opted-in',
+    'opted_out' => 'is-opted-out',
+    default => 'is-revoked',
+};
+$outboundViews = [
+    'compose' => 'Compose & campaigns',
+    'queue' => 'Scheduled & queue',
+    'consent' => 'Consent & compliance',
+    'automation' => 'Automation & rules',
+];
+$outboundViewDescriptions = [
+    'compose' => 'Write a one-to-one message or set up a permission-based campaign. Delivery checks remain enforced before every provider send.',
+    'queue' => 'Track scheduled messages, campaign progress, and delivery controls in one place.',
+    'consent' => 'Record recipient preferences and review the evidence kept with each consent update.',
+    'automation' => 'Set account quiet hours and manage inbound automatic-reply rules.',
+];
+$activeViewLabel = $outboundViews[$activeView];
 ?>
 <div class="outbound-page">
 <section class="page-heading outbound-hero" aria-labelledby="outbound-page-title">
     <div class="outbound-hero-copy">
-        <div class="eyebrow"><span class="outbound-live-indicator" aria-hidden="true"></span>Outbound workspace · SMS, MMS and automation</div>
-        <h1 id="outbound-page-title">Compose and campaigns</h1>
-        <p class="muted">Create a one-time message, schedule a campaign, or manage delivery rules. Sender assignment, opt-out state, and quiet hours are rechecked before a provider write.</p>
+        <div class="eyebrow"><span class="outbound-live-indicator" aria-hidden="true"></span>Outbound workspace · <?= e($activeViewLabel) ?></div>
+        <h1 id="outbound-page-title"><?= e($activeViewLabel) ?></h1>
+        <p class="muted"><?= e($outboundViewDescriptions[$activeView]) ?></p>
         <div class="outbound-hero-actions">
-            <a class="button button-primary" href="#compose">Compose a message</a>
-            <a class="button button-secondary" href="#campaign-create">Create a campaign</a>
             <a class="button button-quiet" href="<?= e(app_url('/app/inbox')) ?>">Back to Inbox</a>
         </div>
     </div>
     <dl class="outbound-summary" aria-label="Recent outbound workspace summary">
-        <div><dt>Assigned senders</dt><dd><?= count($senderOptions) ?><span>Available to this account</span></dd></div>
-        <div><dt>Queued messages</dt><dd><?= $queuedMessageCount ?><span>In the recent queue view</span></dd></div>
-        <div><dt>Active campaigns</dt><dd><?= $activeCampaignCount ?><span>Queued or running in recent view</span></dd></div>
+        <div><dt>Active lines</dt><dd><?= count($senderOptions) ?><span>Ready to send</span></dd></div>
+        <div><dt>In queue</dt><dd><?= $queuedMessageCount ?><span>Scheduled messages</span></dd></div>
+        <div><dt>Running</dt><dd><?= $activeCampaignCount ?><span>Queued or active</span></dd></div>
     </dl>
 </section>
 
 <nav class="outbound-section-nav" aria-label="Outbound workspace sections">
-    <a href="#compose">Compose</a>
-    <a href="#campaign-create">Campaigns</a>
-    <a href="#consent">Consent</a>
-    <a href="#preferences">Quiet hours</a>
-    <a href="#auto-replies">Auto-replies</a>
-    <a href="#scheduled">Scheduled messages</a>
-    <a href="#campaign-controls">Delivery controls</a>
+    <?php foreach ($outboundViews as $viewKey => $viewLabel): ?>
+        <a href="<?= e(app_url('/app/outbound?view=' . rawurlencode($viewKey))) ?>"<?= $activeView === $viewKey ? ' aria-current="page"' : '' ?>><?= e($viewLabel) ?></a>
+    <?php endforeach; ?>
 </nav>
 
-<aside class="outbound-safety-strip" aria-label="Delivery safeguards">
-    <span class="outbound-safety-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 20 6v5c0 5-3.4 8.3-8 10-4.6-1.7-8-5-8-10V6l8-3Z"/><path d="m8.5 12 2.2 2.2 4.8-5"/></svg></span>
-    <div><strong>Opt-out-aware delivery</strong><p>A recorded opt-in is not required to queue a message. Active STOP/opt-out blocks, sender assignment, and quiet hours are still enforced before sending.</p></div>
-    <a href="#consent">Review opt-out controls <span aria-hidden="true">→</span></a>
-</aside>
-
-<?php if ($senderOptions === []): ?>
+<?php if (in_array($activeView, ['compose', 'consent'], true) && $senderOptions === []): ?>
     <div class="notice notice-warning" role="status">
         <strong>No active sender number is assigned.</strong>
         <p>A Super Admin must link this account to NetSapiens and register an authorized sender number under <a href="<?= e(app_url('/admin/users')) ?>">User management</a>.</p>
     </div>
 <?php endif; ?>
 
-<div class="outbound-grid">
+<?php if ($activeView === 'compose'): ?>
+<div class="outbound-composer-workspace">
+    <div class="outbound-mode-switch" role="tablist" aria-label="Choose an outbound message type">
+        <button id="outbound-single-tab" type="button" role="tab" aria-controls="outbound-single-panel" aria-selected="<?= $activeComposerMode === 'single' ? 'true' : 'false' ?>" data-outbound-mode-trigger="single"<?= $activeComposerMode === 'single' ? '' : ' tabindex="-1"' ?>>Single message</button>
+        <button id="outbound-campaign-tab" type="button" role="tab" aria-controls="outbound-campaign-panel" aria-selected="<?= $activeComposerMode === 'campaign' ? 'true' : 'false' ?>" data-outbound-mode-trigger="campaign"<?= $activeComposerMode === 'campaign' ? '' : ' tabindex="-1"' ?>>Bulk campaign</button>
+    </div>
+    <div id="outbound-single-panel" class="outbound-mode-panel" role="tabpanel" aria-labelledby="outbound-single-tab" data-outbound-mode-panel="single">
     <section class="panel outbound-compose-panel outbound-card" id="compose" aria-labelledby="compose-heading">
         <div class="panel-heading"><div><div class="eyebrow">01 · One-time delivery</div><h2 id="compose-heading">New message</h2></div><span class="outbound-card-mark" aria-hidden="true">SMS <b>+</b> MMS</span></div>
         <p class="field-help">Enter one or more recipients separated by commas or new lines. Group sends stop as a whole if any recipient has an active opt-out block.</p>
@@ -99,18 +130,34 @@ $consentLabel = static fn (string $status): string => match ($status) {
                 <div class="field"><label for="message_sender">From number</label><select id="message_sender" name="sms_number" required <?= $senderOptions === [] ? 'disabled' : '' ?>><?php $renderSenderOptions($defaultSender); ?></select></div>
                 <div class="field"><label for="message_schedule">Send at (optional)</label><input id="message_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to send now; quiet hours may defer delivery. Future times use <?= e($preferences['timezone'] ?? 'UTC') ?> local time.</span></div>
             </div>
-            <div class="field"><label for="message_recipients"><?= $prefillSession !== '' ? 'Conversation participants' : 'Recipient phone number(s)' ?></label><textarea id="message_recipients" name="recipients" rows="3" maxlength="20000" placeholder="15551234567&#10;15557654321" required <?= $prefillSession !== '' ? 'readonly aria-readonly="true"' : '' ?>><?= e($recipientText) ?></textarea></div>
+            <div class="field outbound-recipient-field" data-recipient-field data-recipient-limit="100">
+                <label for="message_recipients"><?= $prefillSession !== '' ? 'Conversation participants' : 'Recipient phone number(s)' ?></label>
+                <textarea id="message_recipients" name="recipients" rows="3" maxlength="20000" placeholder="+1 (555) 123-4567&#10;+1 (555) 765-4321" required data-recipient-input data-recipient-limit="100" <?= $prefillSession !== '' ? 'readonly aria-readonly="true"' : '' ?>><?= e($recipientText) ?></textarea>
+                <div class="recipient-tools">
+                    <?php if ($prefillSession === ''): ?><label class="recipient-csv-trigger">Upload CSV<input class="recipient-csv-input" type="file" accept=".csv,text/csv" data-recipient-csv></label><?php endif; ?>
+                    <span class="recipient-count" data-recipient-count role="status" aria-live="polite">No recipients yet</span>
+                </div>
+                <?php if ($prefillSession === ''): ?><p class="field-help">Up to 100 unique numbers, separated by commas or new lines. CSV is read locally; use a <code>phone</code>/<code>number</code> column or one number per row.</p><?php endif; ?>
+                <div class="recipient-chip-list" data-recipient-chips role="list" aria-label="Recipient validation preview"></div>
+                <span class="recipient-import-status" data-recipient-csv-status role="status" aria-live="polite"></span>
+            </div>
             <div class="field"><label for="message_body">Text message (optional with image)</label><textarea id="message_body" name="body" rows="4" maxlength="5000" placeholder="Write a text message…"></textarea><span class="field-help">Up to 5,000 characters. Attach an image without text for an image-only MMS; when both are provided, the app sends a separate SMS and MMS.</span></div>
             <div class="field image-upload-field">
                 <label for="message_attachment">Image (optional)</label>
-                <input id="message_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="message_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
-                <span class="field-help">JPEG, PNG, or WebP; compressed to JPEG by the browser and again on the server. Maximum upload 10 MiB.</span>
-                <div class="image-preview" data-image-preview-container hidden><img id="message_image_preview" alt="Selected message attachment preview"><span data-image-preview-status></span></div>
+                <input class="outbound-file-input" id="message_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="message_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
+                <label class="outbound-upload-dropzone" for="message_attachment" data-image-dropzone>
+                    <span class="outbound-dropzone-icon" aria-hidden="true">＋</span>
+                    <span class="outbound-dropzone-copy"><strong>Drag and drop an image</strong><span>or <b>browse files</b></span></span>
+                    <span class="outbound-dropzone-meta" data-image-dropzone-status>JPG · PNG · WebP<br>Up to 10 MiB</span>
+                </label>
+                <span class="field-help">Images are validated and compressed to 5 MB or less before private storage.</span>
+                <div class="image-preview outbound-image-preview" data-image-preview-container hidden><img id="message_image_preview" alt="Selected message attachment preview"><span data-image-preview-status role="status" aria-live="polite"></span><button class="button button-small button-quiet" type="button" data-image-clear>Remove image</button></div>
             </div>
             <div class="button-row"><button class="button button-primary" type="submit" <?= $senderOptions === [] ? 'disabled' : '' ?>>Send message</button></div>
         </form>
     </section>
-
+    </div>
+    <div id="outbound-campaign-panel" class="outbound-mode-panel" role="tabpanel" aria-labelledby="outbound-campaign-tab" data-outbound-mode-panel="campaign">
     <section class="panel outbound-card outbound-campaign-card" id="campaign-create" aria-labelledby="campaign-create-heading">
         <div class="panel-heading"><div><div class="eyebrow">02 · Permission-based sending</div><h2 id="campaign-create-heading">Start a campaign</h2></div><span class="outbound-card-mark">Up to 500</span></div>
         <p class="field-help">Campaigns send one message per recipient so each opt-out can be checked independently. Throttling, pause/resume, per-recipient status, and bounded retries are handled by the worker.</p>
@@ -122,21 +169,40 @@ $consentLabel = static fn (string $status): string => match ($status) {
                 <div class="field"><label for="campaign_schedule">Start at (optional)</label><input id="campaign_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to start as soon as the worker runs.</span></div>
                 <div class="field"><label for="campaign_throttle">Messages per minute</label><input id="campaign_throttle" name="throttle_per_minute" type="number" min="1" max="60" value="30" required></div>
             </div>
-            <div class="field"><label for="campaign_recipients">Recipients</label><textarea id="campaign_recipients" name="recipients" rows="4" maxlength="20000" placeholder="15551234567&#10;15557654321" required></textarea><span class="field-help">Maximum 500 unique numbers. No recorded opt-in is required; active opt-out blocks are enforced per recipient.</span></div>
+            <div class="field outbound-recipient-field" data-recipient-field data-recipient-limit="500">
+                <label for="campaign_recipients">Recipients</label>
+                <textarea id="campaign_recipients" name="recipients" rows="4" maxlength="20000" placeholder="+1 (555) 123-4567&#10;+1 (555) 765-4321" required data-recipient-input data-recipient-limit="500"></textarea>
+                <div class="recipient-tools">
+                    <label class="recipient-csv-trigger">Upload CSV<input class="recipient-csv-input" type="file" accept=".csv,text/csv" data-recipient-csv></label>
+                    <span class="recipient-count" data-recipient-count role="status" aria-live="polite">No recipients yet</span>
+                </div>
+                <p class="field-help">Maximum 500 unique numbers. No recorded opt-in is required; active opt-out blocks are enforced per recipient. CSV is read locally and should include a <code>phone</code>/<code>number</code> column or one number per row.</p>
+                <div class="recipient-chip-list" data-recipient-chips role="list" aria-label="Recipient validation preview"></div>
+                <span class="recipient-import-status" data-recipient-csv-status role="status" aria-live="polite"></span>
+            </div>
             <div class="field"><label for="campaign_body">Message</label><textarea id="campaign_body" name="body" rows="3" maxlength="5000" required></textarea></div>
             <div class="field image-upload-field">
                 <label for="campaign_attachment">Image (optional)</label>
-                <input id="campaign_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="campaign_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
-                <div class="image-preview" data-image-preview-container hidden><img id="campaign_image_preview" alt="Selected campaign image preview"><span data-image-preview-status></span></div>
+                <input class="outbound-file-input" id="campaign_attachment" name="attachment" type="file" accept="image/jpeg,image/png,image/webp" data-image-compress data-preview-target="campaign_image_preview" <?= $senderOptions === [] ? 'disabled' : '' ?>>
+                <label class="outbound-upload-dropzone" for="campaign_attachment" data-image-dropzone>
+                    <span class="outbound-dropzone-icon" aria-hidden="true">＋</span>
+                    <span class="outbound-dropzone-copy"><strong>Drag and drop an image</strong><span>or <b>browse files</b></span></span>
+                    <span class="outbound-dropzone-meta" data-image-dropzone-status>JPG · PNG · WebP<br>Up to 10 MiB</span>
+                </label>
+                <span class="field-help">Images are validated and compressed to 5 MB or less before private storage.</span>
+                <div class="image-preview outbound-image-preview" data-image-preview-container hidden><img id="campaign_image_preview" alt="Selected campaign image preview"><span data-image-preview-status role="status" aria-live="polite"></span><button class="button button-small button-quiet" type="button" data-image-clear>Remove image</button></div>
             </div>
-            <label class="checkbox-field"><input type="checkbox" name="confirm_consent" value="1" required><span>I confirm I’m authorized to send this campaign to the listed recipients.</span></label>
+            <div class="outbound-campaign-permission-note" role="note"><strong>Permission-first sending</strong><span>Active opt-outs stay blocked for each recipient. You must be authorized to message everyone listed; campaign sends are throttled and rechecked by the worker.</span></div>
+            <label class="checkbox-field outbound-campaign-confirm"><input type="checkbox" name="confirm_consent" value="1" required><span>I confirm I’m authorized to send this campaign to the listed recipients.</span></label>
             <div class="button-row"><button class="button button-primary" type="submit" <?= $senderOptions === [] ? 'disabled' : '' ?>>Create campaign</button></div>
         </form>
     </section>
+    </div>
 </div>
+<?php endif; ?>
 
-<div class="outbound-grid outbound-secondary-grid">
-    <section class="panel outbound-card" id="consent" aria-labelledby="consent-heading">
+<?php if ($activeView === 'consent'): ?>
+<section class="panel outbound-card outbound-consent-card" id="consent" aria-labelledby="consent-heading">
         <div class="panel-heading"><div><div class="eyebrow">03 · STOP / START controls</div><h2 id="consent-heading">Record recipient consent</h2></div><span class="outbound-card-mark">Owner-scoped</span></div>
         <p class="field-help">Consent records are optional for sending. Record preferences accurately; an opted-out or revoked recipient stays blocked until a later opt-in is recorded. Application records do not replace required legal review.</p>
         <form action="<?= e(app_url('/app/outbound/consent')) ?>" method="post" class="form-stack">
@@ -153,12 +219,20 @@ $consentLabel = static fn (string $status): string => match ($status) {
         <?php if ($recentConsentRows !== []): ?>
             <div class="table-wrap"><table class="data-table compact-table"><thead><tr><th>Recipient</th><th>Sender</th><th>Status</th><th>Source · recorded UTC</th></tr></thead><tbody>
                 <?php foreach ($recentConsentRows as $consent): ?>
-                    <tr><td data-label="Recipient"><?= e($consent['remote_number']) ?></td><td data-label="Sender"><?= e($consent['sms_number']) ?></td><td data-label="Status"><?= e($consentLabel((string) $consent['consent_status'])) ?></td><td data-label="Source / recorded"><?= e($consent['source']) ?><span class="table-subtext"><?= e($consent['occurred_at']) ?></span></td></tr>
+                    <tr>
+                        <td data-label="Recipient"><?= e($formatPhoneNumber($consent['remote_number'] ?? '')) ?></td>
+                        <td data-label="Sender"><?= e($formatPhoneNumber($consent['sms_number'] ?? '')) ?></td>
+                        <td data-label="Status"><span class="consent-status-badge <?= e($consentClass((string) ($consent['consent_status'] ?? ''))) ?>"><?= e($consentLabel((string) ($consent['consent_status'] ?? ''))) ?></span></td>
+                        <td data-label="Source / recorded"><strong><?= e($consent['source'] ?? '') ?></strong><span class="table-subtext">Recorded <?= e($consent['occurred_at'] ?? '') ?> UTC</span></td>
+                    </tr>
                 <?php endforeach; ?>
             </tbody></table></div>
         <?php endif; ?>
-    </section>
+</section>
+<?php endif; ?>
 
+<?php if ($activeView === 'automation'): ?>
+<div class="outbound-automation-preferences">
     <section class="panel outbound-card" id="preferences" aria-labelledby="preferences-heading">
         <div class="panel-heading"><div><div class="eyebrow">04 · Personal delivery window</div><h2 id="preferences-heading">Quiet hours</h2></div><span class="outbound-card-mark"><?= (int) ($preferences['quiet_hours_enabled'] ?? 0) === 1 ? 'Enabled' : 'Optional' ?></span></div>
         <p class="field-help">Any queued message due inside this window will be deferred to the next local end time. Preferences apply to scheduled messages and campaigns for this account.</p>
@@ -210,7 +284,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
                 <?php endforeach; ?>
             </fieldset>
             <label class="checkbox-field"><input type="checkbox" name="enabled" value="1" <?= $editing === null || !empty($editing['enabled']) ? 'checked' : '' ?>><span>Enable this rule</span></label>
-            <div class="button-row"><button class="button button-primary" type="submit"><?= $editing !== null ? 'Save rule' : 'Create rule' ?></button><?php if ($editing !== null): ?><a class="button button-secondary" href="<?= e(app_url('/app/outbound#auto-replies')) ?>">Cancel edit</a><?php endif; ?></div>
+            <div class="button-row"><button class="button button-primary" type="submit"><?= $editing !== null ? 'Save rule' : 'Create rule' ?></button><?php if ($editing !== null): ?><a class="button button-secondary" href="<?= e(app_url('/app/outbound?view=automation#auto-replies')) ?>">Cancel edit</a><?php endif; ?></div>
         </form>
     <?php endif; ?>
 
@@ -220,17 +294,19 @@ $consentLabel = static fn (string $status): string => match ($status) {
         <div class="table-wrap"><table class="data-table"><thead><tr><th>Rule</th><th>Triggers</th><th>Schedule</th><th>Priority · cooldown</th><th>Status · actions</th></tr></thead><tbody>
             <?php foreach ($replyRules as $rule): ?>
                 <tr>
-                    <td data-label="Rule"><strong><?= e($rule['name']) ?></strong><span class="table-subtext"><?= e($rule['sms_number']) ?> · <?= e($rule['timezone']) ?></span></td>
+                    <td data-label="Rule"><strong><?= e($rule['name']) ?></strong><span class="table-subtext"><?= e($formatPhoneNumber($rule['sms_number'] ?? '')) ?> · <?= e($rule['timezone']) ?></span></td>
                     <td data-label="Triggers"><?= e(implode(', ', $rule['triggers'])) ?></td>
                     <td data-label="Schedule"><?= e($formatRuleSchedule($rule)) ?></td>
                     <td data-label="Priority / cooldown"><?= e($rule['priority']) ?><span class="table-subtext"><?= e($rule['cooldown_hours']) ?> hour(s)</span></td>
-                    <td data-label="Status / actions"><span class="status-text status-<?= !empty($rule['enabled']) ? 'sent' : 'cancelled' ?>"><?= !empty($rule['enabled']) ? 'enabled' : 'disabled' ?></span><div class="button-row"><a class="button button-small button-secondary" href="<?= e(app_url('/app/outbound?edit_rule=' . (int) $rule['id'] . '#auto-replies')) ?>">Edit</a><form action="<?= e(app_url('/app/outbound/auto-replies/' . (int) $rule['id'] . '/delete')) ?>" method="post" class="inline-form"><input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>"><button class="button button-small button-quiet" type="submit">Delete</button></form></div></td>
+                    <td data-label="Status / actions"><span class="status-text status-<?= !empty($rule['enabled']) ? 'sent' : 'cancelled' ?>"><?= !empty($rule['enabled']) ? 'enabled' : 'disabled' ?></span><div class="button-row"><a class="button button-small button-secondary" href="<?= e(app_url('/app/outbound?view=automation&edit_rule=' . (int) $rule['id'] . '#auto-replies')) ?>">Edit</a><form action="<?= e(app_url('/app/outbound/auto-replies/' . (int) $rule['id'] . '/delete')) ?>" method="post" class="inline-form"><input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>"><button class="button button-small button-quiet" type="submit">Delete</button></form></div></td>
                 </tr>
             <?php endforeach; ?>
         </tbody></table></div>
     <?php endif; ?>
 </section>
+<?php endif; ?>
 
+<?php if ($activeView === 'queue'): ?>
 <section class="panel outbound-card outbound-table-card" id="scheduled" aria-labelledby="scheduled-heading">
     <div class="panel-heading"><div><div class="eyebrow">06 · Delivery queue</div><h2 id="scheduled-heading">Scheduled messages</h2></div><span class="status-pill status-queued"><?= count($scheduledRows) ?> recent</span></div>
     <?php if ($scheduledRows === []): ?><p class="inbox-empty">No messages are queued yet.</p><?php else: ?>
@@ -239,7 +315,9 @@ $consentLabel = static fn (string $status): string => match ($status) {
             <?php foreach ($scheduledRows as $scheduled): ?>
                 <?php
                 $recipients = json_decode((string) $scheduled['recipients_json'], true);
-                $recipientSummary = is_array($recipients) ? implode(', ', array_map('strval', $recipients)) : (string) $scheduled['recipient_number'];
+                $recipientSummary = is_array($recipients)
+                    ? implode(', ', array_map($formatPhoneNumber, array_map('strval', $recipients)))
+                    : $formatPhoneNumber($scheduled['recipient_number'] ?? '');
                 ?>
                 <tr>
                     <td data-label="To"><?= e($recipientSummary) ?></td>
@@ -267,7 +345,7 @@ $consentLabel = static fn (string $status): string => match ($status) {
             <thead><tr><th>Campaign</th><th>Progress</th><th>Start</th><th>Status</th><th>Actions</th></tr></thead><tbody>
             <?php foreach ($campaignRows as $campaign): ?>
                 <tr>
-                    <td data-label="Campaign"><strong><?= e($campaign['name']) ?></strong><span class="table-subtext"><?= e($campaign['sms_number']) ?> · <?= e($campaign['throttle_per_minute']) ?>/min</span></td>
+                    <td data-label="Campaign"><strong><?= e($campaign['name']) ?></strong><span class="table-subtext"><?= e($formatPhoneNumber($campaign['sms_number'] ?? '')) ?> · <?= e($campaign['throttle_per_minute']) ?>/min</span></td>
                     <td data-label="Progress"><?= e($campaign['sent_count'] ?? 0) ?> sent · <?= e($campaign['pending_count'] ?? 0) ?> pending · <?= e($campaign['blocked_count'] ?? 0) ?> blocked</td>
                     <td data-label="Start"><?= e($campaign['scheduled_at']) ?><span class="table-subtext"><?= e($campaign['timezone']) ?></span></td>
                     <td data-label="Status"><span class="status-text status-<?= e($campaign['status']) ?>"><?= e($campaign['status']) ?></span><?php if ((int) ($campaign['uncertain_count'] ?? 0) > 0): ?><span class="table-subtext"><?= e($campaign['uncertain_count']) ?> delivery uncertain</span><?php endif; ?></td>
@@ -286,4 +364,5 @@ $consentLabel = static fn (string $status): string => match ($status) {
         </table></div>
     <?php endif; ?>
 </section>
+<?php endif; ?>
 </div>

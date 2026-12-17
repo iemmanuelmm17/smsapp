@@ -431,10 +431,201 @@
         });
     });
 
-    const MAX_IMAGE_BYTES = 2_500_000;
+    const outboundTabs = [...document.querySelectorAll('[data-outbound-mode-trigger]')];
+    const outboundPanels = [...document.querySelectorAll('[data-outbound-mode-panel]')];
+    const activateOutboundMode = (mode, moveFocus = false) => {
+        outboundTabs.forEach((tab) => {
+            const active = tab.dataset.outboundModeTrigger === mode;
+            tab.setAttribute('aria-selected', String(active));
+            tab.tabIndex = active ? 0 : -1;
+            if (active && moveFocus) tab.focus();
+        });
+        outboundPanels.forEach((panel) => {
+            panel.hidden = panel.dataset.outboundModePanel !== mode;
+        });
+    };
+    outboundTabs.forEach((tab, index) => {
+        tab.addEventListener('click', () => activateOutboundMode(tab.dataset.outboundModeTrigger || 'single'));
+        tab.addEventListener('keydown', (event) => {
+            let targetIndex = index;
+            if (event.key === 'ArrowRight') targetIndex = (index + 1) % outboundTabs.length;
+            else if (event.key === 'ArrowLeft') targetIndex = (index - 1 + outboundTabs.length) % outboundTabs.length;
+            else if (event.key === 'Home') targetIndex = 0;
+            else if (event.key === 'End') targetIndex = outboundTabs.length - 1;
+            else return;
+            event.preventDefault();
+            activateOutboundMode(outboundTabs[targetIndex]?.dataset.outboundModeTrigger || 'single', true);
+        });
+    });
+    if (outboundTabs.length > 0) {
+        const selectedTab = outboundTabs.find((tab) => tab.getAttribute('aria-selected') === 'true');
+        activateOutboundMode(selectedTab?.dataset.outboundModeTrigger || 'single');
+    }
+
+    const normalizeRecipient = (value) => {
+        let digits = value.trim().replace(/[\s().-]/g, '');
+        if (digits.startsWith('+')) digits = digits.slice(1);
+        return /^\d{7,15}$/.test(digits) && /[1-9]/.test(digits) ? digits : null;
+    };
+    const renderRecipientField = (field) => {
+        const input = field.querySelector('[data-recipient-input]');
+        const chips = field.querySelector('[data-recipient-chips]');
+        const counter = field.querySelector('[data-recipient-count]');
+        if (!(input instanceof HTMLTextAreaElement) || !(chips instanceof HTMLElement) || !(counter instanceof HTMLElement)) return;
+
+        const limit = Number(input.dataset.recipientLimit || field.dataset.recipientLimit || 100);
+        const entries = input.value.split(/[,;\r\n]+/);
+        const seen = new Set();
+        let valid = 0;
+        let invalid = 0;
+        let duplicate = 0;
+        const fragment = document.createDocumentFragment();
+
+        entries.forEach((raw, index) => {
+            const value = raw.trim();
+            if (!value) return;
+            const normalized = normalizeRecipient(value);
+            let state = 'invalid';
+            if (normalized === null) {
+                invalid += 1;
+            } else if (seen.has(normalized)) {
+                state = 'duplicate';
+                duplicate += 1;
+            } else {
+                state = 'valid';
+                seen.add(normalized);
+                valid += 1;
+            }
+
+            const chip = document.createElement('span');
+            chip.className = `recipient-chip is-${state}`;
+            chip.setAttribute('role', 'listitem');
+            chip.title = state === 'valid' ? `Valid number · ${normalized}` : state === 'duplicate' ? 'Duplicate number; it will be sent once.' : 'Enter 7 to 15 digits, optionally with +, spaces, parentheses, periods, or hyphens.';
+            const text = document.createElement('span');
+            text.className = 'recipient-chip-text';
+            text.textContent = value;
+            chip.append(text);
+            if (!input.readOnly) {
+                const remove = document.createElement('button');
+                remove.type = 'button';
+                remove.className = 'recipient-chip-remove';
+                remove.setAttribute('aria-label', `Remove recipient ${value}`);
+                remove.textContent = '×';
+                remove.addEventListener('click', () => {
+                    const chunks = input.value.split(/[,;\r\n]+/);
+                    chunks.splice(index, 1);
+                    input.value = chunks.filter((part) => part.trim() !== '').join('\n');
+                    input.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+                chip.append(remove);
+            }
+            fragment.append(chip);
+        });
+
+        chips.replaceChildren(fragment);
+        chips.hidden = valid + invalid + duplicate === 0;
+        const pieces = [`${valid} valid ${valid === 1 ? 'recipient' : 'recipients'}`];
+        if (invalid > 0) pieces.push(`${invalid} invalid`);
+        if (duplicate > 0) pieces.push(`${duplicate} duplicate${duplicate === 1 ? '' : 's'} ignored`);
+        if (valid > limit) pieces.push(`over the ${limit}-recipient limit`);
+        counter.textContent = valid + invalid + duplicate === 0 ? 'No recipients yet' : pieces.join(' · ');
+        input.setCustomValidity(invalid > 0
+            ? 'Correct or remove invalid phone numbers before sending.'
+            : valid > limit ? `The recipient limit is ${limit}.` : '');
+        field.classList.toggle('has-invalid-recipient', invalid > 0 || valid > limit);
+        field.classList.toggle('has-valid-recipient', valid > 0 && invalid === 0 && valid <= limit);
+    };
+
+    document.querySelectorAll('[data-recipient-field]').forEach((field) => {
+        const input = field.querySelector('[data-recipient-input]');
+        const csvInput = field.querySelector('[data-recipient-csv]');
+        const csvStatus = field.querySelector('[data-recipient-csv-status]');
+        if (!(input instanceof HTMLTextAreaElement)) return;
+        input.addEventListener('input', () => renderRecipientField(field));
+        renderRecipientField(field);
+        if (!(csvInput instanceof HTMLInputElement)) return;
+
+        const parseCsv = (text) => {
+            const rows = [];
+            let row = [];
+            let value = '';
+            let quoted = false;
+            for (let index = 0; index < text.length; index += 1) {
+                const character = text[index];
+                if (quoted) {
+                    if (character === '"' && text[index + 1] === '"') {
+                        value += '"';
+                        index += 1;
+                    } else if (character === '"') {
+                        quoted = false;
+                    } else {
+                        value += character;
+                    }
+                } else if (character === '"' && value === '') {
+                    quoted = true;
+                } else if (character === ',') {
+                    row.push(value);
+                    value = '';
+                } else if (character === '\n' || character === '\r') {
+                    if (character === '\r' && text[index + 1] === '\n') index += 1;
+                    row.push(value);
+                    if (row.some((cell) => cell.trim() !== '')) rows.push(row);
+                    row = [];
+                    value = '';
+                } else {
+                    value += character;
+                }
+            }
+            row.push(value);
+            if (row.some((cell) => cell.trim() !== '')) rows.push(row);
+            return rows;
+        };
+
+        csvInput.addEventListener('change', async () => {
+            const file = csvInput.files?.[0];
+            if (!(file instanceof File)) return;
+            if (file.size > 1_000_000) {
+                if (csvStatus instanceof HTMLElement) csvStatus.textContent = 'CSV files must be 1 MiB or smaller.';
+                csvInput.value = '';
+                return;
+            }
+            try {
+                const rows = parseCsv(await file.text());
+                if (rows.length === 0) throw new Error('empty_csv');
+                const headerNames = rows[0].map((cell) => cell.trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
+                const phoneColumns = headerNames
+                    .map((name, index) => ['phone', 'phonenumber', 'mobile', 'mobilenumber', 'number', 'recipient', 'recipientnumber', 'cell', 'cellphone', 'telephone'].includes(name) ? index : -1)
+                    .filter((index) => index >= 0);
+                let imported = [];
+                if (phoneColumns.length > 0) {
+                    rows.slice(1).forEach((csvRow) => phoneColumns.forEach((column) => {
+                        const value = csvRow[column];
+                        if (typeof value === 'string' && value.trim() !== '') imported.push(value.trim());
+                    }));
+                } else {
+                    imported = rows.map((csvRow) => (csvRow[0] || '').trim()).filter(Boolean);
+                }
+                if (imported.length === 0) throw new Error('no_recipient_rows');
+                input.value = [input.value.trim(), ...imported].filter(Boolean).join('\n');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+                if (csvStatus instanceof HTMLElement) {
+                    csvStatus.textContent = `Added ${imported.length} CSV row${imported.length === 1 ? '' : 's'}. Review the validation chips before sending.`;
+                }
+            } catch (_) {
+                if (csvStatus instanceof HTMLElement) csvStatus.textContent = 'Could not read recipient rows. Use a phone/number column or one phone number per row.';
+            } finally {
+                csvInput.value = '';
+            }
+        });
+    });
+
+    const MAX_IMAGE_BYTES = 5_000_000;
     document.querySelectorAll('[data-image-compress]').forEach((input) => {
         input.addEventListener('change', async () => {
-            if (!(input instanceof HTMLInputElement) || !input.files || input.files.length === 0) return;
+            if (!(input instanceof HTMLInputElement)) return;
+            const imageRevision = String((Number(input.dataset.imageRevision) || 0) + 1);
+            input.dataset.imageRevision = imageRevision;
+            if (!input.files || input.files.length === 0) return;
             const file = input.files[0];
             const container = input.closest('.image-upload-field')?.querySelector('[data-image-preview-container]');
             const preview = document.getElementById(input.dataset.previewTarget || '');
@@ -466,6 +657,7 @@
                 } finally {
                     URL.revokeObjectURL(originalUrl);
                 }
+                if (input.dataset.imageRevision !== imageRevision) return;
                 if (!image.naturalWidth || !image.naturalHeight || image.naturalWidth > 16000 || image.naturalHeight > 16000 || image.naturalWidth * image.naturalHeight > 16000000) {
                     throw new Error('image_dimensions_invalid');
                 }
@@ -483,12 +675,14 @@
                     context.drawImage(image, 0, 0, canvas.width, canvas.height);
                     for (const quality of [0.82, 0.74, 0.66, 0.58]) {
                         const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+                        if (input.dataset.imageRevision !== imageRevision) return;
                         if (!blob) continue;
                         compressed = blob;
                         if (blob.size <= MAX_IMAGE_BYTES) break;
                     }
                     if (compressed && compressed.size <= MAX_IMAGE_BYTES) break;
                 }
+                if (input.dataset.imageRevision !== imageRevision) return;
                 if (!compressed || compressed.size > MAX_IMAGE_BYTES) throw new Error('compressed_image_too_large');
 
                 const previewUrl = URL.createObjectURL(compressed);
@@ -502,8 +696,81 @@
                 }
                 status.textContent = `Compressed ${Math.max(1, Math.round(file.size / 1024))} KiB to ${Math.max(1, Math.round(compressed.size / 1024))} KiB. Server-side validation and compression will run before storage.`;
             } catch (_) {
+                if (input.dataset.imageRevision !== imageRevision) return;
                 status.textContent = 'The browser could not prepare a preview. The server will validate the selected file before storing it.';
             }
+        });
+    });
+
+    document.querySelectorAll('[data-image-compress]').forEach((input) => {
+        if (!(input instanceof HTMLInputElement)) return;
+        const field = input.closest('.image-upload-field');
+        const dropzone = field?.querySelector('[data-image-dropzone]');
+        const container = field?.querySelector('[data-image-preview-container]');
+        const preview = document.getElementById(input.dataset.previewTarget || '');
+        const status = container?.querySelector('[data-image-preview-status]');
+        const clearButton = container?.querySelector('[data-image-clear]');
+        const dropzoneStatus = dropzone?.querySelector('[data-image-dropzone-status]');
+        const restoreDropzone = () => {
+            dropzone?.classList.remove('is-dragging', 'has-error');
+            if (dropzoneStatus instanceof HTMLElement) dropzoneStatus.textContent = 'JPG · PNG · WebP · Up to 10 MiB';
+        };
+
+        input.addEventListener('change', () => {
+            input.setCustomValidity('');
+            dropzone?.classList.remove('has-error');
+            const file = input.files?.[0];
+            if (!(file instanceof File)) return;
+            if (dropzoneStatus instanceof HTMLElement) dropzoneStatus.textContent = `${file.name} · ${Math.max(1, Math.round(file.size / 1024))} KiB`;
+            if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+                input.setCustomValidity('Choose a JPG, PNG, or WebP image.');
+                dropzone?.classList.add('has-error');
+                if (status instanceof HTMLElement) status.textContent = 'Choose a JPG, PNG, or WebP image.';
+            } else if (file.size < 1 || file.size > 10 * 1024 * 1024) {
+                input.setCustomValidity('Choose an image no larger than 10 MiB.');
+                dropzone?.classList.add('has-error');
+                if (status instanceof HTMLElement) status.textContent = 'Choose an image no larger than 10 MiB.';
+            }
+        });
+
+        if (dropzone instanceof HTMLElement) {
+            ['dragenter', 'dragover'].forEach((eventName) => dropzone.addEventListener(eventName, (event) => {
+                event.preventDefault();
+                if (!input.disabled) dropzone.classList.add('is-dragging');
+            }));
+            ['dragleave', 'dragend'].forEach((eventName) => dropzone.addEventListener(eventName, (event) => {
+                if (eventName === 'dragleave' && event.relatedTarget instanceof Node && dropzone.contains(event.relatedTarget)) return;
+                dropzone.classList.remove('is-dragging');
+            }));
+            dropzone.addEventListener('drop', (event) => {
+                event.preventDefault();
+                dropzone.classList.remove('is-dragging');
+                const file = event.dataTransfer?.files?.[0];
+                if (!file || input.disabled) return;
+                try {
+                    const transfer = new DataTransfer();
+                    transfer.items.add(file);
+                    input.files = transfer.files;
+                    input.dispatchEvent(new Event('change', { bubbles: true }));
+                } catch (_) {
+                    if (status instanceof HTMLElement) status.textContent = 'Drag and drop is not supported in this browser. Use the browse files control instead.';
+                    if (container instanceof HTMLElement) container.hidden = false;
+                }
+            });
+        }
+
+        clearButton?.addEventListener('click', () => {
+            input.dataset.imageRevision = String((Number(input.dataset.imageRevision) || 0) + 1);
+            input.value = '';
+            input.setCustomValidity('');
+            const oldPreview = input.dataset.previewUrl;
+            if (oldPreview) URL.revokeObjectURL(oldPreview);
+            delete input.dataset.previewUrl;
+            if (preview instanceof HTMLImageElement) preview.removeAttribute('src');
+            if (status instanceof HTMLElement) status.textContent = '';
+            if (container instanceof HTMLElement) container.hidden = true;
+            restoreDropzone();
+            input.focus();
         });
     });
 })();

@@ -1147,6 +1147,68 @@ $suite->run('Phase 4 phone normalization and quiet-hours deferral use the config
     $suite->same('2026-12-15T04:00:00Z', $quiet->nextAllowedAt($day, $preferences)->format('Y-m-d\TH:i:s\Z'));
 });
 
+$suite->run('outbound workspace renders distinct task views and polished consent records', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new OutboundService($pdo, new MediaStorage($pdo)))->recordConsent(
+        1,
+        '15557654321',
+        '16465885860',
+        'opted_in',
+        'verbal',
+        'Permission recorded',
+        '192.0.2.20'
+    );
+    $savedSession = $_SESSION;
+    $_SESSION['user_id'] = 1;
+    $_SESSION['auth_version'] = 1;
+    $_SESSION['last_activity'] = time();
+    try {
+        $controller = new OutboundController(
+            $pdo,
+            new Auth($pdo, new Csrf()),
+            new \SmsApp\Http\View(dirname(__DIR__) . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'views'),
+            'Test',
+            new FakeMessagingProvider()
+        );
+        $render = static fn (string $view): string => $controller->index(new Request(
+            'GET',
+            '/app/outbound',
+            ['view' => $view],
+            [],
+            [],
+            '127.0.0.1',
+            'Outbound workspace view test'
+        ))->body;
+
+        $compose = $render('compose');
+        $suite->true(str_contains($compose, 'data-outbound-mode-trigger="single"'));
+        $suite->true(str_contains($compose, 'Upload CSV'));
+        $suite->true(str_contains($compose, 'Drag and drop an image'));
+        $suite->true(!str_contains($compose, 'id="consent"'));
+        $suite->true(!str_contains($compose, 'id="scheduled"'));
+
+        $queue = $render('queue');
+        $suite->true(str_contains($queue, 'id="scheduled"'));
+        $suite->true(str_contains($queue, 'id="campaign-controls"'));
+        $suite->true(!str_contains($queue, 'id="compose"'));
+
+        $consent = $render('consent');
+        $suite->true(str_contains($consent, '+1 (646) 588-5860'));
+        $suite->true(str_contains($consent, 'consent-status-badge is-opted-in'));
+        $suite->true(str_contains($consent, 'verbal'));
+        $suite->true(!str_contains($consent, 'id="compose"'));
+        $suite->true(!str_contains($consent, 'id="scheduled"'));
+        $suite->true(!str_contains($consent, '15557654321 · 15557654321'));
+
+        $automation = $render('automation');
+        $suite->true(str_contains($automation, 'id="preferences"'));
+        $suite->true(str_contains($automation, 'id="auto-replies"'));
+        $suite->true(!str_contains($automation, 'id="consent"'));
+    } finally {
+        $_SESSION = $savedSession;
+    }
+});
+
 $suite->run('outbound timezone preferences require IANA IDs and form limits retain full outbound fields', function () use ($suite): void {
     $pdo = phase4Database();
     $service = new OutboundService($pdo, new MediaStorage($pdo));

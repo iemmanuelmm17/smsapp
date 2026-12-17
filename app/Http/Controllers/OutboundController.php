@@ -46,9 +46,26 @@ final class OutboundController
     {
         $user = $this->auth->requireUser();
         $ownerId = (int) $user['id'];
+        $activeView = $this->queryString($request, 'view', 24);
+        $editRuleValue = $this->queryString($request, 'edit_rule', 12);
+        if ($activeView === '' && $editRuleValue !== '') {
+            $activeView = 'automation';
+        }
+        if (!in_array($activeView, ['compose', 'queue', 'consent', 'automation'], true)) {
+            $activeView = 'compose';
+        }
+        $pageTitle = match ($activeView) {
+            'queue' => 'Scheduled & queue',
+            'consent' => 'Consent & compliance',
+            'automation' => 'Automation & rules',
+            default => 'Compose & campaigns',
+        };
+        $activeComposerMode = $this->queryString($request, 'mode', 16);
+        if (!in_array($activeComposerMode, ['single', 'campaign'], true)) {
+            $activeComposerMode = 'single';
+        }
         $preferences = $this->outbound->preferences($ownerId);
         $autoReplyRules = $this->autoReplyRules->rules($ownerId);
-        $editRuleValue = $this->queryString($request, 'edit_rule', 12);
         $editRuleId = filter_var($editRuleValue, FILTER_VALIDATE_INT);
         $editingRule = $editRuleId !== false && $editRuleId > 0
             ? $this->autoReplyRules->find($ownerId, (int) $editRuleId)
@@ -64,7 +81,9 @@ final class OutboundController
         }
 
         return $this->view->page('outbound', [
-            'title' => 'Compose and campaigns',
+            'title' => $pageTitle,
+            'activeView' => $activeView,
+            'activeComposerMode' => $activeComposerMode,
             'appName' => $this->appName,
             'currentUser' => $user,
             'csrfToken' => (new Csrf())->token(),
@@ -181,7 +200,7 @@ final class OutboundController
             throw $exception;
         }
         $returnUrl = $this->inboxReturnUrl($request, $ownerId);
-        return Response::redirect($returnUrl ?? '/app/outbound');
+        return Response::redirect($returnUrl ?? '/app/outbound?view=compose');
     }
 
     public function createCampaign(Request $request): Response
@@ -189,6 +208,7 @@ final class OutboundController
         $user = $this->auth->requireUser();
         $ownerId = (int) $user['id'];
         $mediaRecord = null;
+        $created = false;
         try {
             $upload = $request->uploadedFile('attachment');
             if ($upload !== null) {
@@ -218,6 +238,7 @@ final class OutboundController
                 $result['local_time'],
                 $result['timezone']
             ));
+            $created = true;
         } catch (HttpException $exception) {
             if (is_array($mediaRecord)) {
                 $this->media->removeIfUnattached($ownerId, (int) $mediaRecord['id']);
@@ -229,7 +250,9 @@ final class OutboundController
             }
             throw $exception;
         }
-        return Response::redirect('/app/outbound');
+        return Response::redirect($created
+            ? '/app/outbound?view=queue'
+            : '/app/outbound?view=compose&mode=campaign');
     }
 
     public function recordConsent(Request $request): Response
@@ -250,7 +273,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound');
+        return Response::redirect('/app/outbound?view=consent');
     }
 
     public function savePreferences(Request $request): Response
@@ -269,7 +292,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound');
+        return Response::redirect('/app/outbound?view=automation');
     }
 
     public function saveAutoReply(Request $request): Response
@@ -304,7 +327,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound#auto-replies');
+        return Response::redirect('/app/outbound?view=automation#auto-replies');
     }
 
     public function deleteAutoReply(Request $request, array $params): Response
@@ -321,7 +344,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound#auto-replies');
+        return Response::redirect('/app/outbound?view=automation#auto-replies');
     }
 
     public function controlScheduled(Request $request, array $params): Response
@@ -346,7 +369,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound');
+        return Response::redirect('/app/outbound?view=queue');
     }
 
     public function controlCampaign(Request $request, array $params): Response
@@ -374,7 +397,7 @@ final class OutboundController
         } catch (HttpException $exception) {
             Flash::put('error', $exception->getMessage());
         }
-        return Response::redirect('/app/outbound');
+        return Response::redirect('/app/outbound?view=queue');
     }
 
     public function mediaPreview(array $params): Response
