@@ -25,6 +25,7 @@ use SmsApp\Messaging\ContactsService;
 use SmsApp\Messaging\CanonicalHistoryResolver;
 use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
+use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\CanonicalHistoryCandidateBackfill;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
@@ -4743,6 +4744,60 @@ $suite->run('dormant shared history storage is owner-independent and rejects ide
     $suite->same('unread', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('deleted', $pdo->query("SELECT deleted_at FROM shared_messages WHERE ns_message_id='fixture-message'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('dormant shared history backfill copies one clean conversation atomically without changing source', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $messageId = insertPhase5InboundMessage($pdo, 1, 'backfill-message', 'retain body', '15550002222', '15557654321');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread', local_deleted_at='local', remote_deleted_at='remote',last_status='read' WHERE session_id='phase5-session-backfill-message';
+        UPDATE messages SET deleted_at='deleted', status_updated_at='status-time' WHERE id=$messageId;
+        INSERT INTO session_folder (owner_user_id,session_id,folder_id,updated_at) SELECT 1,'phase5-session-backfill-message',id,'now' FROM folders WHERE owner_user_id=1 AND folder_key='spam'");
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $sessionBefore = $pdo->query('SELECT * FROM sessions_cache')->fetch(PDO::FETCH_ASSOC);
+    $messageBefore = $pdo->query('SELECT * FROM messages')->fetch(PDO::FETCH_ASSOC);
+    $backfill = new SharedHistoryBackfill($pdo);
+    $suite->same(['conversation_id'=>1,'messages'=>1,'existing'=>false], $backfill->copy($identity, 'phase5-session-backfill-message'));
+    $suite->same(['conversation_id'=>1,'messages'=>1,'existing'=>true], $backfill->copy($identity, 'phase5-session-backfill-message'));
+    $suite->same($sessionBefore, $pdo->query('SELECT * FROM sessions_cache')->fetch(PDO::FETCH_ASSOC));
+    $suite->same($messageBefore, $pdo->query('SELECT * FROM messages')->fetch(PDO::FETCH_ASSOC));
+    $target = $pdo->query('SELECT * FROM shared_conversations')->fetch(PDO::FETCH_ASSOC);
+    $copiedMessage = $pdo->query('SELECT * FROM shared_messages')->fetch(PDO::FETCH_ASSOC);
+    $suite->same('spam', $target['folder_key']);
+    foreach (['local_read_status','local_deleted_at','remote_deleted_at','last_status','smsani'] as $key) $suite->same($sessionBefore[$key], $target[$key]);
+    foreach (['text','direction','status','status_updated_at','deleted_at','occurred_at'] as $key) $suite->same($messageBefore[$key], $copiedMessage[$key]);
+    $suite->same($messageId, (int) $copiedMessage['legacy_message_id']);
+    $pdo->exec("UPDATE messages SET text='changed after copy' WHERE id=$messageId");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-backfill-message'));
+    $suite->same('retain body', $pdo->query('SELECT text FROM shared_messages')->fetchColumn());
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('dormant shared history backfill refuses dependencies and rolls back conflicts', function () use ($suite): void {
+    $pdo = phase4Database();
+    $messageId = insertPhase5InboundMessage($pdo, 1, 'blocked-message', 'body', '15550002222', '15557654321');
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $backfill = new SharedHistoryBackfill($pdo);
+    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,$messageId,'x.jpg','image/jpeg','jpg','missing',1,'hash','now')");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
+    $pdo->exec("DELETE FROM media; INSERT INTO smtp_notifications (owner_user_id,message_id,next_attempt_at,created_at,updated_at) VALUES (1,$messageId,'now','now','now')");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
+    $pdo->exec("DELETE FROM smtp_notifications; INSERT INTO auto_reply_events (owner_user_id,message_id,sms_number,remote_number,event_kind,status,created_at,updated_at) VALUES (1,$messageId,'15557654321','15550002222','no_match','no_match','now','now')");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
+    $pdo->exec("DELETE FROM auto_reply_events; INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,created_at,updated_at) VALUES ($identity,1,'other','example.invalid','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at) VALUES (1,'blocked-message','inbound','now','now','now')");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_messages')->fetchColumn());
+    $suite->same('body', $pdo->query('SELECT text FROM messages')->fetchColumn());
+    $pdo->beginTransaction(); $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message')); $suite->true($pdo->inTransaction()); $pdo->rollBack();
+    $pdo->exec('PRAGMA foreign_keys=OFF'); $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message')); $pdo->exec('PRAGMA foreign_keys=ON');
+    $pdo->exec("INSERT INTO schema_migrations (version,applied_at) VALUES ('019_unknown.sql','now')");
+    $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
