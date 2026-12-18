@@ -219,3 +219,11 @@ authorization tokens. No grants, revocations, exports or shared access are enabl
 tab. A membership match is not proof of provider authority, actual access,
 number equivalence or cutover readiness. Existing owner-scoped routes and legacy
 constraints remain unchanged.
+
+The review supports literal username/provider-identity search in both lists and
+number/label search in assignments. It uses ASCII case folding, not phone-number
+normalization or full Unicode case folding; clear the search to review missing
+references. Filtered pagination cursors are tied to the search text, not to
+permissions, and cannot establish a stable snapshot across requests. Searches
+appear in the page URL/browser history and may scan the underlying tables. This
+remains a super-admin read-only tool, not a grant/revoke or readiness check.

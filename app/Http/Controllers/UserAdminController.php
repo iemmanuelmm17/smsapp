@@ -40,7 +40,14 @@ final class UserAdminController
         $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create', 'register', 'shared-review'], true) ? $tab : 'users';
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
         $reviewCursors = ['memberships' => null, 'assignments' => null];
+        $reviewSearch = '';
         if ($tab === 'shared-review') {
+            if (array_key_exists('review_search', $request->query)) {
+                if (!is_string($request->query['review_search'])) {
+                    throw new HttpException(400, 'invalid_shared_review_search', 'Enter a valid shared access search.');
+                }
+                $reviewSearch = $request->query['review_search'];
+            }
             foreach (['memberships' => 'membership_after', 'assignments' => 'assignment_after'] as $kind => $parameter) {
                 if (array_key_exists($parameter, $request->query)) {
                     if (!is_string($request->query[$parameter])) {
@@ -50,7 +57,7 @@ final class UserAdminController
                 }
             }
         }
-        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request), $reviewCursors);
+        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request), $reviewCursors, $reviewSearch);
     }
 
     public function create(Request $request): Response
@@ -469,7 +476,7 @@ final class UserAdminController
         return Response::redirect('/admin/users?tab=senders');
     }
 
-    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = [], array $reviewCursors = []): Response
+    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = [], array $reviewCursors = [], string $reviewSearch = ''): Response
     {
         $statement = $this->pdo->query(
             'SELECT u.id, u.username, u.email, u.role, u.status, u.timezone, u.created_at,
@@ -499,9 +506,10 @@ final class UserAdminController
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,
             'sharedAccessReview' => $tab === 'shared-review'
-                ? (new SharedAccessDirectory($this->pdo))->inspect($reviewCursors['memberships'] ?? null, $reviewCursors['assignments'] ?? null)
+                ? (new SharedAccessDirectory($this->pdo))->inspect($reviewCursors['memberships'] ?? null, $reviewCursors['assignments'] ?? null, $reviewSearch)
                 : null,
             'reviewCursors' => $reviewCursors,
+            'reviewSearch' => trim($reviewSearch),
             'userFormValues' => $formValues,
             'timezones' => DateTimeZone::listIdentifiers(),
         ]);

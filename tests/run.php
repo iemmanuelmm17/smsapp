@@ -8683,6 +8683,20 @@ $suite->run('shared access review displays stored records without granting share
     $suite->same(0, (int) $result['assignments'][2]['membership_found']);
     $suite->same(null, $result['memberships'][2]['username']);
     $suite->same(null, $result['assignments'][3]['ns_number']);
+    $matched = $directory->inspect(null,null,'review-user');
+    $suite->same(1, count($matched['memberships']));
+    $suite->same(2, count($matched['assignments']));
+    $matched = $directory->inspect(null,null,'ALICE@example.invalid');
+    $suite->same(2, count($matched['memberships']));
+    $suite->same(2, count($matched['assignments']));
+    $matched = $directory->inspect(null,null,'15550003333');
+    $suite->same(0, count($matched['memberships']));
+    $suite->same(1, count($matched['assignments']));
+    $suite->same(0, count($directory->inspect(null,null,'%')['assignments']));
+    $suite->same(0, count($directory->inspect(null,null,"' OR 1=1 --")['assignments']));
+    foreach ([str_repeat('x',129), "bad\x00value", "\xff"] as $invalid) {
+        $suite->throws(static fn () => $directory->inspect(null,null,$invalid));
+    }
     $pdo->beginTransaction();
     $directory->inspect();
     $suite->true($pdo->inTransaction());
@@ -8706,6 +8720,11 @@ $suite->run('shared access review displays stored records without granting share
         $suite->true(str_contains($response->body, 'Missing number #999'));
         $suite->true(!str_contains($response->body, 'id="managed-users"'));
         $suite->true(!str_contains($response->body, 'id="sender-numbers"'));
+        $searchRequest = new Request('GET','/admin/users', ['tab'=>'shared-review','review_search'=>'<review-user>'], [], [], '127.0.0.1','test');
+        $searchResponse = $controller->index($searchRequest);
+        $suite->true(str_contains($searchResponse->body, 'value="&lt;review-user&gt;"'));
+        $suite->true(!str_contains($searchResponse->body, '<review-user>'));
+        $suite->throws(static fn () => $controller->index(new Request('GET','/admin/users', ['tab'=>'shared-review','review_search'=>['x']], [], [], '127.0.0.1','test')));
         $paged = new Request('GET','/admin/users', ['tab'=>'shared-review','membership_after'=>'1:1','assignment_after'=>'1:1'], [], [], '127.0.0.1','test');
         $pagedResponse = $controller->index($paged);
         $suite->same(200, $pagedResponse->status);
@@ -8768,6 +8787,14 @@ $suite->run('shared access review independently pages stable keys and rejects ma
     $suite->same(null, $nextAssignments['assignments_next']);
     $suite->same(200, count($nextAssignments['memberships']));
     $suite->same(200, count($directory->inspect('-1:-1', null)['memberships']));
+    $filtered = $directory->inspect(null,null,'review-cap-');
+    $suite->same(200, count($filtered['memberships']));
+    $suite->true(is_string($filtered['memberships_next']));
+    $suite->same(1, count($directory->inspect($filtered['memberships_next'],null,'REVIEW-CAP-')['memberships']));
+    $suite->throws(static fn () => $directory->inspect($filtered['memberships_next'],null,'different'));
+    $suite->throws(static fn () => $directory->inspect('200:1',null,'review-cap-'));
+    $suite->throws(static fn () => $directory->inspect($filtered['memberships_next'],null,''));
+
     foreach (['abc','1:2 OR 1=1','1:','01:1','999999999999999999999:1', str_repeat('1',50)] as $invalid) {
         $suite->throws(static fn () => $directory->inspect($invalid,null));
     }
@@ -8784,6 +8811,11 @@ $suite->run('shared access review independently pages stable keys and rejects ma
     $suite->true(str_contains($html, 'First assignments'));
     $suite->true(str_contains($html, 'assignment_after=200%3A1#review-memberships'));
     $suite->true(str_contains($html, 'membership_after=200%3A1#review-assignments'));
+    $sharedAccessReview = $filtered; $reviewCursors = []; $reviewSearch = 'review-cap-';
+    ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
+    $suite->true(str_contains($html, 'review_search=review-cap-'));
+    $suite->true(str_contains($html, 'membership_after=200%3A2~'));
+
 });
 
 $suite->run('user management views separate accounts, creation, and sender actions', function () use ($suite): void {
