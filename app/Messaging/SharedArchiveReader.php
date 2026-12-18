@@ -118,6 +118,70 @@ final class SharedArchiveReader
     }
 
     /**
+     * Fixture-only bounded snapshot, independent of the current folder filter.
+     * It contains no attachment links or bytes and is not a routed export.
+     * Stored timestamps and the row-ID tiebreaker do not establish chronology.
+     * @return array{conversation:array<string,mixed>,messages:list<array<string,mixed>>}
+     */
+    public function conversationSnapshot(int $actorId, int $conversationId): array
+    {
+        return $this->authorized($actorId, $conversationId, function () use ($conversationId): array {
+            // Check byte and count limits in SQLite before fetching message bodies into PHP.
+            $size = $this->pdo->prepare(
+                "SELECT COUNT(*) AS message_count, COALESCE(SUM(
+                    length(CAST(ns_message_id AS BLOB)) + length(CAST(direction AS BLOB)) +
+                    length(CAST(type AS BLOB)) + length(CAST(status AS BLOB)) +
+                    length(CAST(text AS BLOB)) + length(CAST(from_num AS BLOB)) +
+                    length(CAST(to_num AS BLOB)) + length(CAST(media_type AS BLOB)) +
+                    length(CAST(occurred_at AS BLOB))
+                ), 0) AS message_bytes FROM shared_messages
+                WHERE conversation_id = :id AND deleted_at IS NULL"
+            );
+            $size->execute([':id' => $conversationId]);
+            $totals = $size->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($totals) || (int) $totals['message_count'] > 5000 || (int) $totals['message_bytes'] > 5_242_880) {
+                throw new HttpException(413, 'conversation_export_too_large', 'This conversation exceeds the snapshot size limit.');
+            }
+            $conversation = $this->pdo->prepare(
+                "SELECT id AS conversation_id, identity_id, sms_number_id, provider_session_id, ns_domain,
+                        remote, smsani, session_name, participants, COALESCE(local_read_status, last_status) AS current_status,
+                        COALESCE(folder_key, 'inbox') AS current_folder_key
+                 FROM shared_conversations WHERE id = :id AND local_deleted_at IS NULL AND remote_deleted_at IS NULL
+                   AND (length(CAST(provider_session_id AS BLOB)) + length(CAST(ns_domain AS BLOB)) +
+                        length(CAST(remote AS BLOB)) + length(CAST(smsani AS BLOB)) +
+                        length(CAST(session_name AS BLOB)) + length(CAST(participants AS BLOB)) +
+                        length(CAST(COALESCE(local_read_status, last_status) AS BLOB)) +
+                        length(CAST(COALESCE(folder_key, 'inbox') AS BLOB))) <= :remaining"
+            );
+            $conversation->bindValue(':id', $conversationId, PDO::PARAM_INT);
+            $conversation->bindValue(':remaining', 5_242_880 - (int) $totals['message_bytes'], PDO::PARAM_INT);
+            $conversation->execute();
+            $header = $conversation->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($header)) {
+                throw new HttpException(413, 'conversation_export_too_large', 'This conversation exceeds the snapshot size limit.');
+            }
+            foreach (['conversation_id', 'identity_id', 'sms_number_id'] as $key) {
+                $header[$key] = (int) $header[$key];
+            }
+            $query = $this->pdo->prepare(
+                "SELECT id, ns_message_id, direction, type, status, text, from_num, to_num,
+                        media_type, media_size, occurred_at
+                 FROM shared_messages WHERE conversation_id = :id AND deleted_at IS NULL
+                 ORDER BY COALESCE(julianday(occurred_at), -1) ASC,
+                          CASE WHEN julianday(occurred_at) IS NULL THEN occurred_at ELSE '' END ASC, id ASC"
+            );
+            $query->execute([':id' => $conversationId]);
+            $messages = $query->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($messages as &$message) {
+                $message['id'] = (int) $message['id'];
+                $message['media_size'] = (int) $message['media_size'];
+            }
+            unset($message);
+            return ['conversation' => $header, 'messages' => $messages];
+        });
+    }
+
+    /**
      * @param array<string,mixed> $filters
      * @return array{conversation:?array<string,mixed>,messages:list<array<string,mixed>>,cached_count:int,has_older:bool,older_cursor:?string,is_latest:bool}
      */

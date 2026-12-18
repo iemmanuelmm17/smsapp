@@ -5108,6 +5108,79 @@ $suite->run('shared archive directory fails closed at its scan bound', function 
     $suite->same(false, $pdo->inTransaction());
 });
 
+$suite->run('shared archive snapshots enforce access, bounds, and a consistent transaction', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('snapshot-shared','snapshot-shared@example.invalid','hash','user','active','now','now'),
+        ('snapshot-other','snapshot-other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_status,folder_key,created_at,updated_at)
+        VALUES (1,1,'snapshot','example.invalid','15557654321','unread','spam','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,status,text,from_num,to_num,occurred_at,deleted_at,created_at,updated_at)
+        VALUES (:conversation,:message,'inbound','sms','received',:text,'15550002222','15557654321',:time,:deleted,'now','now')");
+    foreach ([['first','2026-01-02 03:04:05',null],['second','2026-01-02T03:04:05',null],['old','bad',null],['deleted','2026-01-04','now']] as [$message,$time,$deleted]) {
+        $insert->execute([':conversation'=>$id,':message'=>$message,':text'=>$message,':time'=>$time,':deleted'=>$deleted]);
+    }
+    $reader = new SharedArchiveReader($pdo);
+    $snapshot = $reader->conversationSnapshot(2, $id);
+    $suite->same('spam', $snapshot['conversation']['current_folder_key']);
+    $suite->same(['old','first','second'], array_column($snapshot['messages'], 'ns_message_id'));
+    $suite->same(false, array_key_exists('media_files', $snapshot['messages'][0]));
+    $suite->same($snapshot, $reader->conversationSnapshot(1, $id));
+    $suite->throws(static fn () => $reader->conversationSnapshot(3, $id));
+    $pdo->beginTransaction();
+    $reader->setReadStatus(2, $id, false);
+    $suite->same('read', $reader->conversationSnapshot(1, $id)['conversation']['current_status']);
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same('unread', $reader->conversationSnapshot(1, $id)['conversation']['current_status']);
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->throws(static fn () => $reader->conversationSnapshot(2, $id));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $reader->conversationSnapshot(2, $id));
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','snapshot collision',1,'now','now')");
+    $suite->throws(static fn () => $reader->conversationSnapshot(1, $id));
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='snapshot collision'");
+    $huge = $pdo->prepare("UPDATE shared_messages SET text=:body WHERE ns_message_id='first'");
+    $huge->execute([':body'=>str_repeat('x', 5_242_881)]);
+    try {
+        $reader->conversationSnapshot(1, $id);
+        throw new RuntimeException('Expected byte limit');
+    } catch (HttpException $exception) {
+        $suite->same('conversation_export_too_large', $exception->publicCode);
+    }
+    $pdo->exec("UPDATE shared_messages SET text='first' WHERE ns_message_id='first'; UPDATE shared_conversations SET session_name=replace(hex(zeroblob(2621441)),'00','xx') WHERE id=$id");
+    $suite->throws(static fn () => $reader->conversationSnapshot(1, $id));
+    $pdo->exec("UPDATE shared_conversations SET session_name='', remote_deleted_at='now' WHERE id=$id");
+    $suite->throws(static fn () => $reader->conversationSnapshot(1, $id));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive snapshot rejects more than five thousand messages', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'large-snapshot','example.invalid','15557654321','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+        VALUES (:conversation,:message,'inbound','2026-01-01','now','now')");
+    for ($i = 0; $i < 5001; $i++) {
+        $insert->execute([':conversation'=>$id,':message'=>'large-' . $i]);
+    }
+    $reader = new SharedArchiveReader($pdo);
+    try {
+        $reader->conversationSnapshot(1, $id);
+        throw new RuntimeException('Expected count limit');
+    } catch (HttpException $exception) {
+        $suite->same('conversation_export_too_large', $exception->publicCode);
+    }
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='large-0'");
+    $suite->same(5000, count($reader->conversationSnapshot(1, $id)['messages']));
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
