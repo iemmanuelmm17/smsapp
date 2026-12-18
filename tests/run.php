@@ -15,6 +15,7 @@ use SmsApp\Http\Router;
 use SmsApp\Http\View;
 use SmsApp\Http\SecurityHeaders;
 use SmsApp\Http\Controllers\ContactsController;
+use SmsApp\Http\Controllers\InboxController;
 use SmsApp\Http\Controllers\OperationsController;
 use SmsApp\Http\Controllers\OutboundController;
 use SmsApp\Http\Controllers\UserAdminController;
@@ -4626,6 +4627,61 @@ $suite->run('inbox number filter matches provider formats and missing session nu
     $pdo->exec("UPDATE sms_numbers SET ns_number = '5557654321' WHERE id = 1");
     $tenDigitFilter = $inbox->normalizeFilters(['number' => '5557654321'], $inbox->foldersForOwner(1));
     $suite->same('outbound', $inbox->thread(1, 'outbound', $tenDigitFilter)['session']['session_id']);
+});
+
+$suite->run('inbox attribution requires one sent same-owner provider ID match', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,created_at,updated_at)
+        VALUES (1,'example.invalid','attribution-session','15551234567','15557654321','now','now')");
+    $pdo->exec("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,text,occurred_at,created_at,updated_at)
+        VALUES (1,'attribution-session','provider-123','outbound','hello','2026-01-01T00:00:00Z','now','now')");
+    $service = new OutboundService($pdo, new MediaStorage($pdo));
+    $job = $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'hello', null, null, '', $service->preferences(1), 1);
+    $jobId = (int) $job['id'];
+    $inbox = new InboxService($pdo);
+    $filters = $inbox->normalizeFilters([], $inbox->foldersForOwner(1));
+    $sender = static function () use ($inbox, $filters): mixed {
+        $thread = $inbox->thread(1, 'attribution-session', $filters);
+        return $thread['messages'][0]['initiated_by_username'] ?? null;
+    };
+    $suite->same(null, $sender());
+    $pdo->exec("UPDATE scheduled_messages SET provider_message_id='provider-123' WHERE id=$jobId");
+    $suite->same(null, $sender()); // queued is not evidence of a successful send
+    $pdo->exec("UPDATE scheduled_messages SET status='sent', session_id='other-session' WHERE id=$jobId");
+    $suite->same(null, $sender());
+    $pdo->exec("UPDATE scheduled_messages SET session_id='attribution-session' WHERE id=$jobId");
+    $suite->same('outbound-owner', $sender());
+    $otherOwner = insertPhase5Owner($pdo, 'unrelated-attribution', 'unrelated-attribution@example.invalid', 'bob', 'elsewhere.invalid', '15550002222');
+    $otherOwnerJob = $service->createScheduledMessage($otherOwner, '15550002222', ['15551234567'], 'other owner', null, null, '', $service->preferences($otherOwner), $otherOwner);
+    $pdo->exec("UPDATE scheduled_messages SET status='sent', provider_message_id='provider-123' WHERE id=" . (int) $otherOwnerJob['id']);
+    $suite->same('outbound-owner', $sender()); // another owner's queue cannot supply or disqualify attribution
+    $pdo->exec("UPDATE scheduled_messages SET provider_message_id='different-id' WHERE id=$jobId");
+    $suite->same(null, $sender()); // never use another owner's matching job
+    $pdo->exec("UPDATE scheduled_messages SET provider_message_id='provider-123' WHERE id=$jobId");
+    $pdo->exec("UPDATE users SET username='renamed', status='disabled' WHERE id=1");
+    $suite->same('outbound-owner', $sender());
+    $pdo->exec("UPDATE users SET status='active' WHERE id=1");
+    $otherJob = $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'second', null, null, '', $service->preferences(1));
+    $pdo->exec("UPDATE scheduled_messages SET provider_message_id='provider-123' WHERE id=" . (int) $otherJob['id']);
+    $suite->same(null, $sender()); // duplicate provider IDs are ambiguous, even if one job is unattributed
+    $pdo->exec('DELETE FROM scheduled_messages WHERE id=' . (int) $otherJob['id']);
+    $pdo->exec("UPDATE messages SET direction='inbound' WHERE ns_message_id='provider-123'");
+    $suite->same(null, $sender());
+    $pdo->exec("UPDATE messages SET direction='outbound' WHERE ns_message_id='provider-123'");
+    $pdo->exec("UPDATE scheduled_messages SET initiated_by_username='<Maria>' WHERE id=$jobId");
+    $suite->same('<Maria>', $sender());
+    $provider = new FakeMessagingProvider();
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $sync = new MessageSyncService($pdo, $provider, $processor);
+    $savedSession = $_SESSION;
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $controller = new InboxController($inbox, $service, $sync, new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test');
+        $html = $controller->index(new Request('GET','/app/inbox',['session'=>'attribution-session'],[],[],'',''))->body;
+        $suite->true(str_contains($html, 'Sent by &lt;Maria&gt;'));
+        $suite->true(!str_contains($html, 'Sent by <Maria>'));
+    } finally { $_SESSION = $savedSession; }
 });
 
 $suite->run('inbox thread action icons retain accessible labels and form behavior', function () use ($suite): void {

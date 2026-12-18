@@ -2691,3 +2691,13 @@
 .inbox-number-filter { min-width: 0; gap: 4px; }
 .inbox-number-filter label { color: var(--muted); font-size: .72rem; font-weight: 700; }
 .inbox-number-filter select { width: 100%; min-height: 36px; font-size: .78rem; }
+
+/* Attribution is shown only for a verified, uniquely matched outgoing job. */
+.message-list > .message-item > .message-sender {
+    margin: 5px 4px 0;
+    color: var(--muted);
+    font-size: .67rem;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+.message-list > .message-item > .message-sender + .message-time { margin-top: 1px; }

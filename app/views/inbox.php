@@ -485,6 +485,8 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' |
                                     </div>
                                 <?php endif; ?>
                             </article>
+                            <?php $senderName = $direction === 'outbound' && is_string($message['initiated_by_username'] ?? null) ? trim($message['initiated_by_username']) : ''; ?>
+                            <?php if ($senderName !== ''): ?><span class="message-sender">Sent by <?= e($senderName) ?></span><?php endif; ?>
                             <time class="message-time" datetime="<?= e($messageOccurredAt) ?>" title="<?= e($messageTimeInfo['exact']) ?>"><?= e($messageTimeInfo['time']) ?></time>
                         </li>
                     <?php endforeach; ?>

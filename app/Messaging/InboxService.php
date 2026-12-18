@@ -213,6 +213,18 @@ final class InboxService
             'SELECT messages.id, messages.ns_message_id, messages.direction, messages.type,
                     messages.status_raw, messages.status, messages.text, messages.from_num, messages.to_num,
                     messages.media_type, messages.media_size, messages.occurred_at,
+                    CASE WHEN messages.direction = \'outbound\'
+                        AND (SELECT COUNT(*) FROM scheduled_messages attribution_count
+                            WHERE attribution_count.owner_user_id = messages.owner_user_id
+                              AND attribution_count.provider_message_id = messages.ns_message_id) = 1
+                        THEN (SELECT attribution.initiated_by_username FROM scheduled_messages attribution
+                            WHERE attribution.owner_user_id = messages.owner_user_id
+                              AND attribution.provider_message_id = messages.ns_message_id
+                              AND attribution.status = \'sent\'
+                              AND (attribution.session_id IS NULL OR attribution.session_id = \'\'
+                                   OR attribution.session_id = messages.session_id)
+                            LIMIT 1)
+                        ELSE NULL END AS initiated_by_username,
                     CASE
                         WHEN messages.direction = \'outbound\'
                             AND LOWER(COALESCE(NULLIF(messages.status, \'\'), \'unknown\')) IN (\'unknown\', \'queued\', \'sending\')
