@@ -101,3 +101,22 @@ historical number transfer, provenance, conflicting records and timestamps,
 retention, legal consent scope, concurrent changes and worker rechecks before
 integrating with manual sends, campaigns and automation. No policy or production
 behavior is changed by this inventory.
+
+### Atomic provisioning fixture
+
+The non-routed `SharedAccessProvisioning` composes the existing fixture-only
+membership and number grant primitives in one transaction, or an isolated
+savepoint within a caller transaction. It validates a bounded number selection
+against the requested identity, requires active super-admin status and enabled
+SQLite foreign keys, then uses the existing membership and assignment checks
+and their separate audit records. Duplicate number IDs are deduplicated; if any
+assignment or audit insert fails, the complete operation is rolled back. A
+caller can still roll back a successful operation. Tests cover mismatched and
+inactive numbers, disabled targets, rollback of partial work and audits,
+idempotence, caller transactions and FK-disabled refusal.
+
+This fixture is not a route, does not authenticate the caller or verify provider
+authority, and must not be used on production data. It does not protect legacy
+inbox paths, handle queued work, remove access, implement a user interface or
+make shared access safe to enable. A coordinated live authorization and
+administrative design is still required.

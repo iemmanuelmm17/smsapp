@@ -4991,6 +4991,76 @@ $suite->run('shared consent inventory does not treat one owner or absent history
     $suite->same(0, $counts['multi_owner_pairs_with_block_and_nonblock']);
 });
 
+$suite->run('fixture provisioning grants a membership and multiple numbers atomically', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('provision-target','target@example.invalid','hash','user','active','now','now'),
+        ('provision-disabled','disabled@example.invalid','hash','user','disabled','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15550003333','example.invalid','alice','second',1,'now','now'),
+        ('15550004444','example.invalid','alice','inactive',0,'now','now'),
+        ('15550005555','example.invalid','bob','different identity',1,'now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','example.invalid','now')");
+    $provision = new \SmsApp\Administration\SharedAccessProvisioning($pdo);
+    $suite->throws(static fn () => $provision->grant(2,2,1,[1]));
+    $suite->throws(static fn () => $provision->grant(1,3,1,[1]));
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1,4]));
+    $suite->throws(static fn () => $provision->grant(1,2,1,[]));
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1,'2']));
+    $suite->throws(static fn () => $provision->grant(1,2,1,array_fill(0,101,1)));
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1,3])); // inactive after first number
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec("CREATE TRIGGER provision_fail BEFORE INSERT ON user_numbers WHEN NEW.user_id=2 AND NEW.sms_number_id=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET timezone='UTC' WHERE id=2");
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1,2]));
+    $suite->true($pdo->inTransaction());
+    $suite->same('UTC', $pdo->query('SELECT timezone FROM users WHERE id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER provision_fail');
+    $pdo->exec("CREATE TRIGGER provision_audit_fail BEFORE INSERT ON audit_log
+        WHEN NEW.action='sms_number.assignment_granted' AND NEW.entity_id='2:2' BEGIN SELECT RAISE(ABORT,'audit_failure'); END");
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1,2]));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=2')->fetchColumn());
+    $pdo->exec('DROP TRIGGER provision_audit_fail');
+    $suite->same(['membership_created'=>true,'assignments_created'=>2], $provision->grant(1,2,1,[1,2,1]));
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(['membership_created'=>false,'assignments_created'=>0], $provision->grant(1,2,1,[2,1]));
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'provision-shared','example.invalid','15557654321','now','now')");
+    $suite->true((new SharedArchiveReader($pdo))->resolveAccess(2,1) !== null);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture provisioning respects caller rollback and refuses disabled foreign keys', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES ('provision-rollback','rollback@example.invalid','hash','user','active','now','now')");
+    $provision = new \SmsApp\Administration\SharedAccessProvisioning($pdo);
+    $pdo->beginTransaction();
+    $suite->same(['membership_created'=>true,'assignments_created'=>1], $provision->grant(1,2,1,[1]));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec('PRAGMA foreign_keys=OFF');
+    $suite->throws(static fn () => $provision->grant(1,2,1,[1]));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
