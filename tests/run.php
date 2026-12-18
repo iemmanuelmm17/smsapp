@@ -31,6 +31,7 @@ use SmsApp\Messaging\SharedArchiveReader;
 use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
 use SmsApp\Messaging\SharedArchiveNotificationEligibility;
+use SmsApp\Messaging\SharedArchiveNotificationPreview;
 use SmsApp\Messaging\SharedArchiveReplySender;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
@@ -5477,6 +5478,67 @@ $suite->run('shared archive message cursors preserve malformed timestamp bytes a
         $suite->same('shared_inbox_invalid_timestamp', $exception->publicCode);
     }
     $suite->same(false, $pdo->inTransaction());
+});
+
+$suite->run('shared archive notification preview is bounded and rechecks the recipient', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('preview-shared','preview-shared@example.invalid','hash','user','active','now','now'),
+        ('preview-unassigned','preview-unassigned@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES
+            (1,1,'now','now'),(2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'preview-test','example.invalid','15557654321','now','now')");
+    $conversation = (int) $pdo->lastInsertId();
+    $pdo->exec("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,text,from_num,to_num,occurred_at,created_at,updated_at) VALUES
+        ($conversation,'preview-old','inbound','sms','prior private text','15550002222','15557654321','2026-01-02 03:04:05','now','now'),
+        ($conversation,'preview-event','inbound','sms','triggering text','15550002222','15557654321','2026-01-02 03:04:05','now','now'),
+        ($conversation,'preview-outbound','outbound','sms','sent','15557654321','15550002222','2026-01-02 03:04:05','now','now')");
+    $event = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='preview-event'")->fetchColumn();
+    $outbound = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='preview-outbound'")->fetchColumn();
+    $preview = new SharedArchiveNotificationPreview($pdo);
+    $expectedMessage = ['id'=>$event,'conversation_id'=>$conversation,'type'=>'sms','text'=>'triggering text',
+        'from_num'=>'15550002222','to_num'=>'15557654321','occurred_at'=>'2026-01-02 03:04:05'];
+    $suite->same(['recipient'=>['user_id'=>1,'email'=>'outbound-owner@example.invalid'],'message'=>$expectedMessage], $preview->forRecipient($event,1));
+    $suite->same(['recipient'=>['user_id'=>2,'email'=>'preview-shared@example.invalid'],'message'=>$expectedMessage], $preview->forRecipient($event,2));
+    $suite->same(null, $preview->forRecipient($event,3));
+    $suite->same(null, $preview->forRecipient($outbound,1));
+    $suite->same(null, $preview->forRecipient(0,1));
+    $suite->same(null, $preview->forRecipient($event,0));
+    $pdo->beginTransaction();
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2');
+    $suite->same(null, $preview->forRecipient($event,2));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same($expectedMessage, $preview->forRecipient($event,2)['message']);
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $preview->forRecipient($event,2));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same(null, $preview->forRecipient($event,2));
+    $pdo->exec("UPDATE users SET status='active',email='bad' WHERE id=2");
+    $suite->same(null, $preview->forRecipient($event,2));
+    $pdo->exec("UPDATE users SET email='preview-shared@example.invalid' WHERE id=2; DELETE FROM provider_identity_memberships WHERE user_id=2 AND identity_id=1");
+    $suite->same(null, $preview->forRecipient($event,2));
+    $pdo->exec("UPDATE shared_conversations SET smsani='15550009999' WHERE id=$conversation");
+    $suite->same(null, $preview->forRecipient($event,1));
+    $pdo->exec("UPDATE shared_conversations SET smsani='15557654321' WHERE id=$conversation; UPDATE shared_messages SET text=replace(hex(zeroblob(4097)),'00','xx') WHERE id=$event");
+    $suite->same(null, $preview->forRecipient($event,2)); // no size leak to an ineligible recipient
+    try {
+        $preview->forRecipient($event,1);
+        throw new RuntimeException('Expected preview size limit');
+    } catch (HttpException $exception) {
+        $suite->same('shared_notification_preview_too_large', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec("UPDATE shared_messages SET text='triggering text',deleted_at='now' WHERE id=$event");
+    $suite->same(null, $preview->forRecipient($event,1));
+    $pdo->exec("UPDATE shared_messages SET deleted_at=NULL WHERE id=$event; UPDATE shared_conversations SET local_deleted_at='now' WHERE id=$conversation");
+    $suite->same(null, $preview->forRecipient($event,1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
