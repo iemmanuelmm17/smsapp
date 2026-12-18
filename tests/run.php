@@ -31,6 +31,7 @@ use SmsApp\Messaging\SharedArchiveReader;
 use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
 use SmsApp\Messaging\SharedArchiveNotificationEligibility;
+use SmsApp\Messaging\SharedArchiveReplySender;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedSyncReadiness;
@@ -5346,6 +5347,60 @@ $suite->run('shared archive notification eligibility rejects oversized candidate
     $suite->same(false, $pdo->inTransaction());
     $suite->same(['user_id'=>2,'email'=>'notify-cap-0@example.invalid'], $eligibility->recipient($message, 2));
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+});
+
+$suite->run('shared archive reply sender resolves only an active assigned matching identity', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('reply-shared','reply-shared@example.invalid','hash','user','active','now','now'),
+        ('reply-isolated','reply-isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','example.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES
+        (2,1,'now','now'),(2,2,'now','now'),(3,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15550003333','example.invalid','alice','private',1,'now','now'),
+        ('15550004444','example.invalid','bob','second identity',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now'),(2,3,'now'),(3,3,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,folder_key,created_at,updated_at) VALUES
+        (1,1,'reply-shared','example.invalid','+1 (555) 765-4321','spam','now','now'),
+        (1,2,'reply-private','example.invalid','15550003333',NULL,'now','now'),
+        (2,3,'reply-second','example.invalid','15550004444',NULL,'now','now')");
+    $resolver = new SharedArchiveReplySender($pdo);
+    $expected = ['id'=>1,'identity_id'=>1,'ns_number'=>'15557654321','ns_domain'=>'example.invalid','owner_ns_user'=>'alice','label'=>'Support'];
+    $suite->same($expected, $resolver->resolve(1,1,1));
+    $suite->same($expected, $resolver->resolve(2,1,1));
+    $suite->same(['id'=>3,'identity_id'=>2,'ns_number'=>'15550004444','ns_domain'=>'example.invalid','owner_ns_user'=>'bob','label'=>'second identity'], $resolver->resolve(2,3,3));
+    $suite->same(null, $resolver->resolve(2,1,3));
+    $suite->same(null, $resolver->resolve(2,2,2));
+    $suite->same(null, $resolver->resolve(3,1,1));
+    $suite->same(null, $resolver->resolve(0,1,1));
+    $suite->same(null, $resolver->resolve(1,0,1));
+    $suite->same(null, $resolver->resolve(1,1,0));
+    $pdo->beginTransaction();
+    $pdo->exec('UPDATE sms_numbers SET active=0 WHERE id=1');
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same($expected, $resolver->resolve(2,1,1));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); DELETE FROM provider_identity_memberships WHERE user_id=2 AND identity_id=1");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; UPDATE shared_conversations SET smsani='15550009999' WHERE id=1");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("UPDATE shared_conversations SET smsani='15557654321' WHERE id=1;
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','reply collision',1,'now','now')");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='reply collision'; UPDATE shared_conversations SET local_deleted_at='now' WHERE id=1");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $pdo->exec("UPDATE shared_conversations SET local_deleted_at=NULL,remote_deleted_at='now' WHERE id=1");
+    $suite->same(null, $resolver->resolve(2,1,1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_messages')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_scheduled_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
