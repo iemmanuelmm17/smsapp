@@ -5,6 +5,7 @@ use SmsApp\Administration\SenderNumberCsv;
 use SmsApp\Administration\SharedNumberRevocation;
 use SmsApp\Administration\SharedNumberGrant;
 use SmsApp\Administration\SharedIdentityMembershipGrant;
+use SmsApp\Administration\SharedIdentityMembershipRevocation;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -6500,6 +6501,116 @@ $suite->run('fixture identity membership grant and audit roll back together', fu
     $pdo->rollBack();
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture identity membership revocation protects legacy links and rejects residual assignments', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('unmember-super','unmember-super@example.invalid','hash','super_admin','active','now','now'),
+        ('unmember-user','unmember-user@example.invalid','hash','user','active','now','now'),
+        ('unmember-admin','unmember-admin@example.invalid','hash','admin','active','now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','second.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now'),(3,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550004444','second.invalid','bob','second',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,1,'now'),(3,2,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'unmember-fixture','example.invalid','15557654321','now','now')");
+    $membership = new SharedIdentityMembershipRevocation($pdo);
+    $reader = new SharedArchiveReader($pdo);
+    $suite->true($reader->resolveAccess(3,1) !== null);
+    $suite->throws(static fn () => $membership->revoke(1,3,1));
+    $suite->throws(static fn () => $membership->revoke(4,3,1));
+    $suite->throws(static fn () => $membership->revoke(2,0,1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $membership->revoke(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; UPDATE sms_numbers SET active=0 WHERE id=1");
+    try {
+        $membership->revoke(2,1,1);
+        throw new RuntimeException('Expected legacy link refusal');
+    } catch (HttpException $exception) {
+        $suite->same('membership_legacy_linked', $exception->publicCode);
+    }
+    try {
+        $membership->revoke(2,3,1);
+        throw new RuntimeException('Expected remaining assignment refusal');
+    } catch (HttpException $exception) {
+        $suite->same('membership_assignments_remain', $exception->publicCode);
+    }
+    $suite->true($reader->resolveAccess(3,1) !== null); // inactive numbers remain viewable
+    $suite->same(false, $membership->revoke(2,999,999));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(true, (new SharedNumberRevocation($pdo))->revoke(2,3,1));
+    $suite->same(null, $reader->resolveAccess(3,1));
+    $suite->same(true, $membership->revoke(2,3,1,'192.0.2.4','fixture unmember'));
+    $suite->same(false, $membership->revoke(2,3,1));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3 AND identity_id=2')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=2')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_ns_links WHERE user_id=1')->fetchColumn());
+    $audit = $pdo->query("SELECT actor_user_id,action,entity_type,entity_id,field_name,ip_hash,user_agent_hash FROM audit_log WHERE action='provider_identity.membership_revoked'")->fetch(PDO::FETCH_ASSOC);
+    $suite->same(['actor_user_id'=>2,'action'=>'provider_identity.membership_revoked','entity_type'=>'identity_membership',
+        'entity_id'=>'3:1','field_name'=>'membership','ip_hash'=>hash('sha256','192.0.2.4'),'user_agent_hash'=>hash('sha256','fixture unmember')], $audit);
+    $suite->same(true, (new SharedIdentityMembershipGrant($pdo))->grant(2,3,1));
+    $suite->same(null, $reader->resolveAccess(3,1)); // no latent number assignment was restored
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture identity membership revocation and audit roll back together', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('unmember-audit-super','unmember-audit-super@example.invalid','hash','super_admin','active','now','now'),
+        ('unmember-audit-user','unmember-audit-user@example.invalid','hash','user','disabled','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now');
+        CREATE TRIGGER unmember_audit_failure BEFORE INSERT ON audit_log
+        WHEN NEW.action='provider_identity.membership_revoked' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $membership = new SharedIdentityMembershipRevocation($pdo);
+    $suite->throws(static fn () => $membership->revoke(2,3,1));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET username='unmember-caller-change' WHERE id=3");
+    $suite->throws(static fn () => $membership->revoke(2,3,1));
+    $suite->true($pdo->inTransaction());
+    $suite->same('unmember-caller-change', $pdo->query('SELECT username FROM users WHERE id=3')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER unmember_audit_failure');
+    $pdo->beginTransaction();
+    $suite->same(true, $membership->revoke(2,3,1)); // disabled targets may be revoked
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture membership changes fail closed for disabled foreign keys and orphan assignments', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('membership-fk-super','membership-fk-super@example.invalid','hash','super_admin','active','now','now'),
+        ('membership-fk-remove','membership-fk-remove@example.invalid','hash','user','active','now','now'),
+        ('membership-fk-add','membership-fk-add@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now')");
+    $grant = new SharedIdentityMembershipGrant($pdo);
+    $revoke = new SharedIdentityMembershipRevocation($pdo);
+    $pdo->exec("PRAGMA foreign_keys=OFF; INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,999,'now'),(4,999,'now')");
+    $suite->throws(static fn () => $grant->grant(2,4,1));
+    $suite->throws(static fn () => $revoke->revoke(2,3,1));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    foreach ([static fn () => $grant->grant(2,4,1), static fn () => $revoke->revoke(2,3,1)] as $action) {
+        try {
+            $action();
+            throw new RuntimeException('Expected unresolved assignment refusal');
+        } catch (HttpException $exception) {
+            $suite->same('membership_unresolved_assignments', $exception->publicCode);
+        }
+    }
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec('DELETE FROM user_numbers WHERE sms_number_id=999');
+    $suite->same(true, $grant->grant(2,4,1));
+    $suite->same(true, $revoke->revoke(2,3,1));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 

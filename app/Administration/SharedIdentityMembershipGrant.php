@@ -51,6 +51,17 @@ final class SharedIdentityMembershipGrant
             $existing->execute([':user_id'=>$userId, ':identity_id'=>$identityId]);
             $created = false;
             if ($existing->fetchColumn() === false) {
+                if ((int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 1) {
+                    throw new RuntimeException('Membership changes require SQLite foreign keys.');
+                }
+                $orphan = $this->pdo->prepare(
+                    'SELECT 1 FROM user_numbers un LEFT JOIN sms_numbers n ON n.id=un.sms_number_id
+                     WHERE un.user_id=:user_id AND n.id IS NULL LIMIT 1'
+                );
+                $orphan->execute([':user_id'=>$userId]);
+                if ($orphan->fetchColumn() !== false) {
+                    throw new HttpException(409, 'membership_unresolved_assignments', 'Existing number assignments need review before membership can change.');
+                }
                 // Do not turn stale or previously transferred assignments into
                 // access merely by adding a membership, even for inactive numbers.
                 $stale = $this->pdo->prepare(
