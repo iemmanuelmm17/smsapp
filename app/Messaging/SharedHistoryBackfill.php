@@ -28,6 +28,11 @@ final class SharedHistoryBackfill
         'created_at','updated_at',
     ];
 
+    private const NOTIFICATION_FIELDS = [
+        'status','attempts','retry_count','next_attempt_at','claimed_at','claim_token','sent_at',
+        'last_error_code','created_at','updated_at',
+    ];
+
     public function __construct(private readonly PDO $pdo) {}
 
     /** @return array{conversation_id:int,messages:int,existing:bool} */
@@ -40,7 +45,7 @@ final class SharedHistoryBackfill
         try {
             // A newer schema could introduce dependencies this experiment does not know about.
             $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-            if (count($versions) !== 18 || end($versions) !== '018_shared_history_storage.sql') {
+            if (count($versions) !== 19 || end($versions) !== '019_shared_notification_archive.sql') {
                 throw new RuntimeException('Unsupported migration version.');
             }
             $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identityId, $sessionId);
@@ -77,9 +82,11 @@ final class SharedHistoryBackfill
                 $target = $findMessage->fetch(PDO::FETCH_ASSOC);
                 if (is_array($target)) {
                     $this->assertSame($values, $target);
+                    $sharedMessageId = (int) $target['id'];
                 } else {
-                    $this->insert('shared_messages', $values);
+                    $sharedMessageId = $this->insert('shared_messages', $values);
                 }
+                $this->archiveNotifications((int) $message['id'], $sharedMessageId);
                 $messageCount++;
             }
             $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_messages WHERE conversation_id=:conversation');
@@ -109,7 +116,6 @@ final class SharedHistoryBackfill
             "SELECT 1 FROM media WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM message_media WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM message_media_import_attempts WHERE message_id IN ($messageIds) LIMIT 1",
-            "SELECT 1 FROM smtp_notifications WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM auto_reply_events WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM campaign_recipients WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM scheduled_messages WHERE source_message_id IN ($messageIds) LIMIT 1",
@@ -120,6 +126,32 @@ final class SharedHistoryBackfill
             $query = $this->pdo->prepare($sql);
             $query->execute($params);
             if ($query->fetchColumn() !== false) throw new RuntimeException('Unsupported legacy dependency.');
+        }
+    }
+
+    /** Snapshot only: rows are never fed to a delivery worker. */
+    private function archiveNotifications(int $legacyMessageId, int $sharedMessageId): void
+    {
+        $query = $this->pdo->prepare('SELECT * FROM smtp_notifications WHERE message_id=:message ORDER BY id');
+        $query->execute([':message'=>$legacyMessageId]);
+        $find = $this->pdo->prepare('SELECT * FROM shared_notification_archive WHERE legacy_notification_id=:id');
+        $notificationCount = 0;
+        while ($row = $query->fetch(PDO::FETCH_ASSOC)) {
+            $values = ['legacy_notification_id'=>(int) $row['id'], 'recipient_user_id'=>(int) $row['owner_user_id'], 'shared_message_id'=>$sharedMessageId];
+            foreach (self::NOTIFICATION_FIELDS as $field) $values[$field] = $row[$field];
+            $find->execute([':id'=>$row['id']]);
+            $existing = $find->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existing)) {
+                $this->assertSame($values, $existing);
+            } else {
+                $this->insert('shared_notification_archive', $values);
+            }
+            $notificationCount++;
+        }
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_notification_archive WHERE shared_message_id=:message');
+        $count->execute([':message'=>$sharedMessageId]);
+        if ((int) $count->fetchColumn() !== $notificationCount) {
+            throw new RuntimeException('Target contains unexpected notification snapshots.');
         }
     }
 
