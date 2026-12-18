@@ -27,6 +27,7 @@ use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
+use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedMediaReadiness;
 use SmsApp\Messaging\SharedMediaStager;
 use SmsApp\Messaging\SharedMediaArchive;
@@ -4801,6 +4802,41 @@ $suite->run('dormant shared history storage is owner-independent and rejects ide
     $suite->same('unread', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('deleted', $pdo->query("SELECT deleted_at FROM shared_messages WHERE ns_message_id='fixture-message'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('dormant shared sync guard rejects cross-identity and provider message collisions', function () use ($suite): void {
+    $pdo = phase4Database();
+    $message = insertPhase5InboundMessage($pdo, 1, 'sync-existing', 'private', '15550002222', '15557654321');
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    (new SharedHistoryBackfill($pdo))->copy($identity, 'phase5-session-sync-existing');
+    $other = insertPhase5Owner($pdo,'sync-other','sync-other@example.invalid','bob','other.invalid','15550009999');
+    insertPhase5InboundMessage($pdo, $other, 'sync-foreign', 'secret', '15550002222', '15550009999','other.invalid');
+    $otherIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='bob'")->fetchColumn();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at) VALUES ($otherIdentity,2,'phase5-session-sync-existing','other.invalid','15550009999','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES (2,'sync-other-shared','inbound','secret','now','now','now')");
+    $guard = new SharedSyncGuard($pdo);
+    $suite->throws(static fn () => $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-existing'));
+    $pdo->beginTransaction();
+    $suite->same(['conversation_id'=>1,'sms_number_id'=>1], $guard->conversation($identity,'phase5-session-sync-existing','+1 (555) 765-4321'));
+    $suite->same(['conversation_id'=>1,'sms_number_id'=>1,'message_id'=>1], $guard->message($identity,'phase5-session-sync-existing','5557654321','sync-existing'));
+    $suite->same(['conversation_id'=>1,'sms_number_id'=>1,'message_id'=>null], $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-new'));
+    $pdo->exec("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,occurred_at,created_at,updated_at) VALUES (1,'phase5-session-sync-existing','sync-pending-legacy','inbound','now','now','now')");
+    $suite->same(null, $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-pending-legacy')); // same-session legacy row was not migrated
+    $suite->same(null, $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-foreign')); // legacy-only collision
+    $suite->same(null, $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-other-shared')); // canonical collision
+    $suite->same(null, $guard->conversation($identity,'phase5-session-sync-existing','15550009999'));
+    $suite->same(null, $guard->conversation($otherIdentity,'phase5-session-sync-existing','15557654321'));
+    $suite->same(['conversation_id'=>2,'sms_number_id'=>2], $guard->conversation($otherIdentity,'phase5-session-sync-existing','15550009999'));
+    $suite->same(null, $guard->message($identity,'phase5-session-sync-existing','15557654321',''));
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('5557654321','example.invalid','alice','',1,'now','now')");
+    $suite->same(null, $guard->conversation($identity,'phase5-session-sync-existing','15557654321')); // ambiguous normalized numbers
+    $pdo->exec("DELETE FROM sms_numbers WHERE ns_number='5557654321'; UPDATE sms_numbers SET active=0 WHERE id=1");
+    $suite->same(['conversation_id'=>1,'sms_number_id'=>1], $guard->conversation($identity,'phase5-session-sync-existing','15557654321')); // inactive numbers still reconcile history
+    $pdo->exec("UPDATE shared_messages SET legacy_message_id=NULL WHERE ns_message_id='sync-existing'");
+    $suite->same(null, $guard->message($identity,'phase5-session-sync-existing','15557654321','sync-existing'));
+    $pdo->rollBack();
+    $suite->same('private', $pdo->query('SELECT text FROM messages WHERE id=' . $message)->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
