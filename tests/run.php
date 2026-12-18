@@ -22,6 +22,7 @@ use SmsApp\Http\Controllers\UserAdminController;
 use SmsApp\Http\Controllers\WebhookController;
 use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\ContactsService;
+use SmsApp\Messaging\CanonicalHistoryResolver;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
 use SmsApp\Messaging\NotificationService;
@@ -4680,6 +4681,28 @@ $suite->run('shared conversation access requires matching identity and explicit 
     $suite->same(null, $access->resolve(2,1,'shared'));
 });
 
+$suite->run('canonical history resolver anchors existing history without authorizing or changing it', function () use ($suite): void {
+    $pdo = phase4Database();
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user = 'alice'")->fetchColumn();
+    insertPhase5InboundMessage($pdo, 1, 'canonical-test', 'private body', '15550002222', '+1 (555) 765-4321');
+    $service = new CanonicalHistoryResolver($pdo);
+    $suite->same(['status' => 'resolved', 'owner_user_id' => 1, 'sms_number_id' => 1], $service->resolve($identity, 'phase5-session-canonical-test'));
+    $suite->same(['status' => 'not_found'], $service->resolve($identity, 'absent'));
+    $suite->same(['status' => 'not_found'], $service->resolve($identity + 100, 'phase5-session-canonical-test'));
+    $suite->same(['status' => 'invalid'], $service->resolve(0, 'x'));
+    $pdo->exec("UPDATE sessions_cache SET smsani = '' WHERE session_id = 'phase5-session-canonical-test'");
+    $suite->same(['status' => 'invalid_number'], $service->resolve($identity, 'phase5-session-canonical-test'));
+    $pdo->exec("UPDATE sessions_cache SET smsani = '15550003333' WHERE session_id = 'phase5-session-canonical-test'");
+    $suite->same(['status' => 'number_not_found'], $service->resolve($identity, 'phase5-session-canonical-test'));
+    $pdo->exec("UPDATE sessions_cache SET smsani = '15557654321' WHERE session_id = 'phase5-session-canonical-test'");
+    $pdo->exec("INSERT INTO sms_numbers (ns_number, ns_domain, owner_ns_user, label, active, created_at, updated_at) VALUES ('5557654321', 'example.invalid', 'alice', '', 1, 'now', 'now')");
+    $suite->same(['status' => 'ambiguous_number'], $service->resolve($identity, 'phase5-session-canonical-test'));
+    $pdo->exec("DELETE FROM sms_numbers WHERE ns_number = '5557654321'");
+    $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id = 1');
+    $suite->same(['status' => 'missing_membership'], $service->resolve($identity, 'phase5-session-canonical-test'));
+    $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM messages WHERE ns_message_id = 'canonical-test'")->fetchColumn());
+});
+
 $suite->run('shared identity test fixtures accept Windows and Unix migration line endings', function () use ($suite): void {
     $sql = (string) file_get_contents(dirname(__DIR__) . '/database/migrations/001_core.sql');
     $unix = str_replace("\r\n", "\n", $sql);
@@ -4725,6 +4748,15 @@ $suite->run('unified inbox directory paginates authorized conversations across i
         (3,'example.invalid','duplicate','15551234567','15557654321','2026-01-03T00:00:00Z','SECRET duplicate B','read','now','now');
         INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
         (3,'zeta','latest-zeta','inbound','Newest preview','2026-01-03T00:00:00Z','now','now')");
+    $canonical = new CanonicalHistoryResolver($pdo);
+    $aliceIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $bobIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='bob'")->fetchColumn();
+    $suite->same(['status' => 'duplicate_owners'], $canonical->resolve($aliceIdentity, 'duplicate'));
+    $suite->same(['status' => 'resolved', 'owner_user_id' => 3, 'sms_number_id' => 1], $canonical->resolve($aliceIdentity, 'same'));
+    $suite->same(['status' => 'resolved', 'owner_user_id' => 2, 'sms_number_id' => 2], $canonical->resolve($bobIdentity, 'same'));
+    $pdo->exec("DELETE FROM provider_identity_memberships WHERE user_id=1 AND identity_id=$aliceIdentity");
+    $suite->same(['status' => 'duplicate_owners'], $canonical->resolve($aliceIdentity, 'duplicate'));
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (1,$aliceIdentity,'now','now')");
     (new Seeder())->seedFirstUser($pdo,2); (new Seeder())->seedFirstUser($pdo,3);
     $directory = new \SmsApp\Messaging\SharedConversationDirectory($pdo);
     $first = $directory->page(1,'inbox','all',null,null,2);
