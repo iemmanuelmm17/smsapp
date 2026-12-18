@@ -5667,6 +5667,40 @@ $suite->run('shared archive directory cursors preserve timestamp bytes and bind 
     $suite->same(false, $pdo->inTransaction());
 });
 
+$suite->run('shared archive message cursors detect context changes without granting access', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('thread-cursor-shared','thread-cursor@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_status,created_at,updated_at) VALUES
+        (1,1,'thread-cursor-a','example.invalid','15557654321','unread','now','now'),
+        (1,1,'thread-cursor-b','example.invalid','15557654321','unread','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at) VALUES
+        (1,'thread-cursor-first','inbound','2026-01-01','now','now'),
+        (1,'thread-cursor-second','inbound','2026-01-02','now','now'),
+        (2,'thread-cursor-other','inbound','2026-01-03','now','now')");
+    $reader = new SharedArchiveReader($pdo);
+    $first = $reader->thread(2, 1, limit: 1);
+    $suite->same('thread-cursor-second', $first['messages'][0]['ns_message_id']);
+    $suite->same('thread-cursor-first', $reader->thread(2, 1, cursor: $first['older_cursor'], limit: 1)['messages'][0]['ns_message_id']);
+    $suite->throws(static fn () => $reader->thread(1, 1, cursor: $first['older_cursor']));
+    $suite->throws(static fn () => $reader->thread(2, 2, cursor: $first['older_cursor']));
+    $suite->throws(static fn () => $reader->thread(2, 1, filters: ['folder'=>'spam'], cursor: $first['older_cursor']));
+    $suite->throws(static fn () => $reader->thread(2, 1, filters: ['status'=>'unread'], cursor: $first['older_cursor']));
+    // Both previously issued cursor representations remain usable.
+    $secondId = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='thread-cursor-second'")->fetchColumn();
+    foreach ([['timestamp'=>'2026-01-02','id'=>$secondId], ['timestamp_b64'=>base64_encode('2026-01-02'),'id'=>$secondId]] as $data) {
+        $legacy = rtrim(strtr(base64_encode(json_encode($data, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        $suite->same('thread-cursor-first', $reader->thread(2, 1, cursor: $legacy, limit: 1)['messages'][0]['ns_message_id']);
+    }
+    $invalid = rtrim(strtr(base64_encode(json_encode(['v'=>2,'timestamp_b64'=>base64_encode('2026-01-02'),'id'=>$secondId], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    $suite->throws(static fn () => $reader->thread(2, 1, cursor: $invalid));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->throws(static fn () => $reader->thread(2, 1, cursor: $first['older_cursor']));
+    $suite->same(false, $pdo->inTransaction());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)

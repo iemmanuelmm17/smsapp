@@ -192,7 +192,7 @@ final class SharedArchiveReader
         ?string $cursor = null,
         int $limit = 50,
     ): array {
-        return $this->authorized($actorId, $conversationId, function (array $grant) use ($conversationId, $filters, $cursor, $limit): array {
+        return $this->authorized($actorId, $conversationId, function (array $grant) use ($actorId, $conversationId, $filters, $cursor, $limit): array {
             $folder = (string) ($filters['folder'] ?? 'inbox');
             if (!in_array($folder, self::SYSTEM_FOLDERS, true)) {
                 throw new HttpException(400, 'invalid_shared_inbox_filter', 'Choose a valid conversation filter.');
@@ -201,7 +201,9 @@ final class SharedArchiveReader
             if (!in_array($status, ['all', 'read', 'unread'], true)) {
                 throw new HttpException(400, 'invalid_shared_inbox_filter', 'Choose a valid conversation filter.');
             }
-            $decodedCursor = $this->decodeCursor($cursor);
+            // An unsigned cursor is only a page boundary, never authorization.
+            $scope = hash('sha256', json_encode([$actorId, $conversationId, $folder, $status], JSON_THROW_ON_ERROR));
+            $decodedCursor = $this->decodeCursor($cursor, $scope);
             $limit = max(1, min(100, $limit));
 
             $where = [
@@ -308,7 +310,7 @@ final class SharedArchiveReader
             $olderCursor = null;
             if ($hasOlder && $rows !== []) {
                 $oldest = $rows[array_key_last($rows)];
-                $olderCursor = $this->encodeCursor((string) $oldest['occurred_at'], (int) $oldest['id']);
+                $olderCursor = $this->encodeCursor((string) $oldest['occurred_at'], (int) $oldest['id'], $scope);
             }
             $messages = $this->attachArchivedMedia(array_reverse($rows));
             return [
@@ -548,19 +550,19 @@ final class SharedArchiveReader
         return strlen($number) === 11 && str_starts_with($number, '1') ? substr($number, 1) : $number;
     }
 
-    private function encodeCursor(string $timestamp, int $id): string
+    private function encodeCursor(string $timestamp, int $id, string $scope): string
     {
         // Legacy timestamps may be malformed or non-UTF-8. Preserve their exact
         // bytes for the SQL page boundary instead of emitting an unusable cursor.
         if (strlen($timestamp) > 256) {
             throw new HttpException(503, 'shared_inbox_invalid_timestamp', 'The message page cannot be safely loaded yet.');
         }
-        $json = json_encode(['timestamp_b64' => base64_encode($timestamp), 'id' => $id], JSON_THROW_ON_ERROR);
+        $json = json_encode(['v' => 2, 'timestamp_b64' => base64_encode($timestamp), 'id' => $id, 'scope' => $scope], JSON_THROW_ON_ERROR);
         return rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
     }
 
     /** @return array{timestamp:string,id:int}|null */
-    private function decodeCursor(?string $cursor): ?array
+    private function decodeCursor(?string $cursor, string $scope): ?array
     {
         if ($cursor === null || $cursor === '') {
             return null;
@@ -582,6 +584,12 @@ final class SharedArchiveReader
         if (!is_array($value)) {
             throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
         }
+        if (array_key_exists('v', $value) || array_key_exists('scope', $value)) {
+            if (($value['v'] ?? null) !== 2 || !is_string($value['scope'] ?? null) || !hash_equals($scope, $value['scope'])) {
+                throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
+            }
+        }
+        // Unscoped pre-v2 cursors remain supported for prototype compatibility.
         $id = isset($value['id']) ? filter_var($value['id'], FILTER_VALIDATE_INT) : false;
         $timestamp = false;
         if (isset($value['timestamp_b64']) && is_string($value['timestamp_b64']) && strlen($value['timestamp_b64']) <= 344) {
