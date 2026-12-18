@@ -10,8 +10,8 @@ use Throwable;
 /**
  * Test-fixture-only experiment. The fixture queue table is deliberately NOT
  * created by any migration. No route, webhook, worker, or SMTP path uses it.
- * Not a production queue: no claim, delivery, retry, cancellation, consent,
- * history migration, cross-process recovery, or exactly-once guarantee exists.
+ * Not a production queue: no claim, delivery, retry, production cancellation,
+ * consent, history migration, cross-process recovery, or exactly-once guarantee exists.
  */
 final class SharedArchiveNotificationQueuePrototype
 {
@@ -65,6 +65,32 @@ final class SharedArchiveNotificationQueuePrototype
             $query->execute([':id'=>$fixtureId]);
             $row = $query->fetch(PDO::FETCH_ASSOC);
             return is_array($row) ? $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) : null;
+        });
+    }
+
+    /**
+     * Cancel an existing pending fixture row if its recipient is not eligible
+     * at this transaction's snapshot. This terminal fixture decision is not a
+     * production policy or a claim/delivery operation. Caller-owned
+     * transactions must be rolled back on any exception.
+     */
+    public function cancelIfIneligible(int $fixtureId): bool
+    {
+        return $this->inTransaction(function () use ($fixtureId): bool {
+            $this->assertFixture();
+            if ($fixtureId < 1) return false;
+            $query = $this->pdo->prepare(
+                "SELECT shared_message_id,recipient_user_id FROM fixture_shared_notification_queue
+                 WHERE id = :id AND status = 'pending' LIMIT 1"
+            );
+            $query->execute([':id'=>$fixtureId]);
+            $row = $query->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row) || $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) !== null) {
+                return false;
+            }
+            $update = $this->pdo->prepare("UPDATE fixture_shared_notification_queue SET status='cancelled' WHERE id=:id AND status='pending'");
+            $update->execute([':id'=>$fixtureId]);
+            return $update->rowCount() === 1;
         });
     }
 

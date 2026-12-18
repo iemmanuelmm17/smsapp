@@ -5762,6 +5762,7 @@ $suite->run('shared archive fixture notification queue deduplicates and rechecks
     $pdo = phase4Database();
     $queue = new SharedArchiveNotificationQueuePrototype($pdo);
     $suite->throws(static fn () => $queue->enqueue(1)); // No production migration creates the fixture table.
+    $suite->throws(static fn () => $queue->cancelIfIneligible(1));
     $suite->same(false, $pdo->inTransaction());
     $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -5800,6 +5801,16 @@ $suite->run('shared archive fixture notification queue deduplicates and rechecks
     $suite->same(['user_id'=>1,'email'=>'outbound-owner@example.invalid'], $queue->pendingRecipient(1));
     $suite->same(['user_id'=>2,'email'=>'queue-shared@example.invalid'], $queue->pendingRecipient(2));
     $suite->same(null, $queue->pendingRecipient(999));
+    $suite->same(false, $queue->cancelIfIneligible(1));
+    $suite->same(false, $queue->cancelIfIneligible(999));
+    $suite->same(false, $queue->cancelIfIneligible(0));
+    $pdo->beginTransaction();
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(true, $queue->cancelIfIneligible(2));
+    $suite->same(null, $queue->pendingRecipient(2));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same(['user_id'=>2,'email'=>'queue-shared@example.invalid'], $queue->pendingRecipient(2));
     $pdo->beginTransaction();
     $suite->same(2, $queue->enqueue(3));
     $suite->true($pdo->inTransaction());
@@ -5807,6 +5818,12 @@ $suite->run('shared archive fixture notification queue deduplicates and rechecks
     $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
     $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
     $suite->same(null, $queue->pendingRecipient(2));
+    $pdo->exec("CREATE TRIGGER fixture_cancel_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN NEW.id=2 BEGIN SELECT RAISE(ABORT,'fixture_cancel_failure'); END");
+    $suite->throws(static fn () => $queue->cancelIfIneligible(2));
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=2')->fetchColumn());
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec('DROP TRIGGER fixture_cancel_failure');
     $suite->same(1, $queue->enqueue(3));
     $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2");
     $suite->same(null, $queue->pendingRecipient(2));
@@ -5816,11 +5833,16 @@ $suite->run('shared archive fixture notification queue deduplicates and rechecks
     $suite->same(null, $queue->pendingRecipient(2));
     $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now')");
     $suite->same(['user_id'=>2,'email'=>'new@example.invalid'], $queue->pendingRecipient(2));
-    $pdo->exec("UPDATE fixture_shared_notification_queue SET status='cancelled' WHERE id=2");
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2');
+    $suite->same(true, $queue->cancelIfIneligible(2));
+    $suite->same(false, $queue->cancelIfIneligible(2));
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=1 WHERE owner_user_id=2');
     $suite->same(null, $queue->pendingRecipient(2));
     $suite->same(0, $queue->enqueue(1)); // Cancelled records are not resurrected by duplicate events.
     $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE id=1");
     $suite->same(null, $queue->pendingRecipient(1));
+    $suite->same(true, $queue->cancelIfIneligible(1));
+    $suite->same(false, $queue->cancelIfIneligible(1));
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
