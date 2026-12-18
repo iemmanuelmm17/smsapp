@@ -26,6 +26,7 @@ use SmsApp\Messaging\CanonicalHistoryResolver;
 use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
+use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedMediaReadiness;
 use SmsApp\Messaging\SharedMediaStager;
 use SmsApp\Messaging\SharedMediaArchive;
@@ -4799,6 +4800,66 @@ $suite->run('dormant shared history storage is owner-independent and rejects ide
     $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('deleted', $pdo->query("SELECT deleted_at FROM shared_messages WHERE ns_message_id='fixture-message'")->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared history comparison detects missing changed and extra database records without writing', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $message = insertPhase5InboundMessage($pdo, 1, 'compare-message', 'private text', '15550002222', '15557654321');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread' WHERE session_id='phase5-session-compare-message';
+        INSERT INTO session_folder (owner_user_id,session_id,folder_id,updated_at) SELECT 1,'phase5-session-compare-message',id,'now' FROM folders WHERE owner_user_id=1 AND folder_key='spam';
+        INSERT INTO smtp_notifications (owner_user_id,message_id,status,next_attempt_at,created_at,updated_at) VALUES (1,$message,'sent','now','now','now')");
+    $comparison = new SharedHistoryComparison($pdo);
+    $initial = $comparison->inspect();
+    $suite->same(1, $initial['missing_sessions']);
+    $suite->same(1, $initial['missing_messages']);
+    $suite->same(1, $initial['missing_notifications']);
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    (new SharedHistoryBackfill($pdo))->copy($identity, 'phase5-session-compare-message');
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $clean = $comparison->inspect();
+    foreach (['missing_sessions','extra_sessions','changed_sessions','missing_messages','extra_messages','changed_messages','missing_notifications','extra_notifications','changed_notifications','unresolved_or_mismatched_identity'] as $key) $suite->same(0, $clean[$key]);
+    $suite->same($clean, $comparison->inspect());
+    $suite->true(!str_contains((string) json_encode($clean), 'private text'));
+    $suite->throws(static fn () => $pdo->exec('DELETE FROM messages'));
+    $pdo->commit(); $pdo->exec('PRAGMA query_only=OFF');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='read' WHERE id=1; UPDATE messages SET text='new text' WHERE id=$message; UPDATE smtp_notifications SET status='failed' WHERE message_id=$message");
+    $changed = $comparison->inspect();
+    $suite->same(1, $changed['changed_sessions']);
+    $suite->same(1, $changed['changed_messages']);
+    $suite->same(1, $changed['changed_notifications']);
+    $pdo->exec("DELETE FROM messages WHERE id=$message; DELETE FROM sessions_cache WHERE id=1");
+    $extra = $comparison->inspect();
+    $suite->same(1, $extra['extra_sessions']);
+    $suite->same(1, $extra['extra_messages']);
+    $suite->same(1, $extra['extra_notifications']);
+});
+
+$suite->run('shared history comparison detects media link metadata drift and unsupported jobs', function () use ($suite): void {
+    $pdo = phase4Database();
+    $message = insertPhase5InboundMessage($pdo, 1, 'compare-media', 'body', '15550002222', '15557654321');
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    (new SharedHistoryBackfill($pdo))->copy($identity, 'phase5-session-compare-media');
+    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,$message,'file.jpg','image/jpeg','jpg','missing',1,'hash','now');
+        INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,$message,1,'link-time')");
+    $comparison = new SharedHistoryComparison($pdo);
+    $missing = $comparison->inspect();
+    $suite->same(1, $missing['missing_media']);
+    $suite->same(2, $missing['missing_media_links']);
+    $pdo->exec("INSERT INTO shared_media_archive (legacy_media_id,original_name,mime_type,extension,original_size,compressed_size,width,height,sha256,created_at,expires_at)
+        SELECT id,original_name,mime_type,extension,original_size,compressed_size,width,height,sha256,created_at,expires_at FROM media WHERE id=1;
+        INSERT INTO shared_media_archive_links (shared_media_id,shared_message_id,link_kind,linked_at) VALUES (1,1,'direct',NULL),(1,1,'linked','link-time')");
+    $clean = $comparison->inspect();
+    $suite->same(0, $clean['missing_media']); $suite->same(0, $clean['missing_media_links']);
+    $suite->same(0, $clean['changed_media']); $suite->same(0, $clean['changed_media_links']);
+    $pdo->exec("UPDATE media SET original_name='changed.jpg' WHERE id=1; UPDATE message_media SET created_at='changed' WHERE media_id=1;
+        INSERT INTO message_media_import_attempts (owner_user_id,message_id,attempted_at,result) VALUES (1,$message,'now','pending')");
+    $changed = $comparison->inspect();
+    $suite->same(1, $changed['changed_media']); $suite->same(1, $changed['changed_media_links']);
+    $suite->same(1, $changed['media_import_attempts']);
+    $pdo->exec("DELETE FROM message_media WHERE media_id=1; DELETE FROM media WHERE id=1");
+    $extra = $comparison->inspect();
+    $suite->same(1, $extra['extra_media']); $suite->same(2, $extra['extra_media_links']);
 });
 
 $suite->run('dormant shared history backfill copies one clean conversation atomically without changing source', function () use ($suite): void {
