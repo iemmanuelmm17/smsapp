@@ -138,3 +138,20 @@ handle missing/orphaned number records as a remediation tool. The notification
 fixture remains pending until explicitly cancelled; a recheck cannot eliminate a
 race after the check. It is not safe to use this fixture on production data or
 as a substitute for a coordinated live revocation workflow.
+
+### Archive access snapshot hardening
+
+A standalone `SharedArchiveReader::resolveAccess` now uses one SQLite read
+transaction for both assignment and normalized-number collision checks. When
+called inside another transaction it preserves the caller's snapshot and does
+not commit or roll it back. Owned transactions are cleaned up on errors. This
+prevents the two checks in a standalone call from observing different database
+snapshots; it does not lock access after the method returns.
+
+A two-connection WAL fixture now tests withdrawal against an already-open
+archive read, export, notification eligibility and local-state write. The old
+snapshot can still read previously authorized content after revocation, while
+an attempted stale write receives SQLite busy and requires rollback; a fresh
+snapshot denies access. This is one interleaving, not a delivery or concurrency
+proof. No current live route uses the shared archive reader, and no production
+notification queue, email delivery, or provider call is covered by this test.

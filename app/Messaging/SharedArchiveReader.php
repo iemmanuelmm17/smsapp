@@ -32,6 +32,24 @@ final class SharedArchiveReader
         if ($actorId < 1 || $conversationId < 1) {
             return null;
         }
+        // The assignment and equivalent-number collision queries must see the
+        // same snapshot, including when called outside an authorized operation.
+        // This remains a point-in-time result, not a lock against later changes.
+        $ownsTransaction = !$this->pdo->inTransaction();
+        if ($ownsTransaction) $this->pdo->beginTransaction();
+        try {
+            $result = $this->resolveAccessInSnapshot($actorId, $conversationId);
+            if ($ownsTransaction) $this->pdo->commit();
+            return $result;
+        } catch (Throwable $exception) {
+            if ($ownsTransaction && $this->pdo->inTransaction()) $this->pdo->rollBack();
+            throw $exception;
+        }
+    }
+
+    /** @return array{conversation_id:int,identity_id:int,sms_number_id:int}|null */
+    private function resolveAccessInSnapshot(int $actorId, int $conversationId): ?array
+    {
         $query = $this->pdo->prepare(
             "SELECT c.id AS conversation_id, c.identity_id, c.sms_number_id,
                     c.ns_domain, c.smsani, n.ns_number

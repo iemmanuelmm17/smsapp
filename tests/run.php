@@ -5154,6 +5154,87 @@ $suite->run('fixture withdrawal preserves legacy links and supports assignment-o
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared archive standalone access owns a consistent transaction and preserves caller transactions', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'snapshot-access','example.invalid','15557654321','now','now')");
+    $reader = new SharedArchiveReader($pdo);
+    $suite->same(['conversation_id'=>1,'identity_id'=>1,'sms_number_id'=>1], $reader->resolveAccess(1,1));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(null, $reader->resolveAccess(1,999));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->beginTransaction();
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('5557654321','example.invalid','alice','duplicate',0,'now','now')");
+    $suite->same(null, $reader->resolveAccess(1,1));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same(['conversation_id'=>1,'identity_id'=>1,'sms_number_id'=>1], $reader->resolveAccess(1,1));
+    $pdo->exec('DROP TABLE user_numbers');
+    $suite->throws(static fn () => $reader->resolveAccess(1,1));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->beginTransaction();
+    $suite->throws(static fn () => $reader->resolveAccess(1,1));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+});
+
+$suite->run('shared fixture withdrawal and archive access expose snapshot limits and block stale writes', function () use ($suite): void {
+    $path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-access-race-' . bin2hex(random_bytes(12)) . '.sqlite';
+    $a = null; $b = null; $reader = null; $export = null; $eligibility = null;
+    try {
+        $options = [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC];
+        $a = new PDO('sqlite:' . $path, null, null, $options);
+        $a->exec('PRAGMA foreign_keys=ON');
+        $suite->same('wal', strtolower((string) $a->query('PRAGMA journal_mode=WAL')->fetchColumn()));
+        $a->exec('PRAGMA busy_timeout=0');
+        (new Migrator())->migrate($a, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        $a->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+            ('race-admin','admin@example.invalid','hash','super_admin','active','now','now'),
+            ('race-shared','shared@example.invalid','hash','user','active','now','now');
+            INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','now','now');
+            INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15557654321','example.invalid','alice','Support',1,'now','now');
+            INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+            INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (2,1,'now','now');
+            INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_status,created_at,updated_at)
+                VALUES (1,1,'withdraw-race','example.invalid','15557654321','unread','now','now');
+            INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at)
+                VALUES (1,'withdraw-race-message','inbound','synthetic','2026-01-01T00:00:00Z','now','now')");
+        (new \SmsApp\Administration\SharedAccessProvisioning($a))->grant(1,2,1,[1]);
+        $b = new PDO('sqlite:' . $path, null, null, $options);
+        $b->exec('PRAGMA foreign_keys=ON'); $b->exec('PRAGMA busy_timeout=0');
+        $reader = new SharedArchiveReader($a);
+        $export = new SharedArchiveExport($a);
+        $eligibility = new SharedArchiveNotificationEligibility($a);
+        $a->beginTransaction();
+        $suite->true($reader->resolveAccess(2,1) !== null); // establish a read snapshot
+        $suite->same(['user_id'=>2,'email'=>'shared@example.invalid'], $eligibility->recipient(1,2));
+        $suite->same(['assignments_removed'=>1,'membership_removed'=>true], (new \SmsApp\Administration\SharedAccessWithdrawal($b))->revoke(1,2,1,[1],true));
+        $suite->true($reader->resolveAccess(2,1) !== null); // snapshot still sees prior authorization
+        $suite->true(str_contains($export->export(2,1,'text')['bytes'], 'synthetic'));
+        $suite->same(['user_id'=>2,'email'=>'shared@example.invalid'], $eligibility->recipient(1,2));
+        try {
+            $reader->setReadStatus(2,1,false);
+            throw new RuntimeException('Expected stale SQLite write to fail');
+        } catch (PDOException $exception) {
+            $suite->same(5, ((int) ($exception->errorInfo[1] ?? 0)) & 0xff);
+        }
+        $suite->true($a->inTransaction());
+        $a->rollBack();
+        $suite->same(null, $reader->resolveAccess(2,1));
+        $suite->throws(static fn () => $export->export(2,1,'text'));
+        $suite->same(null, $eligibility->recipient(1,2));
+        $suite->throws(static fn () => $reader->setReadStatus(2,1,false));
+        $suite->same(null, $b->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+        $suite->same([], $b->query('PRAGMA foreign_key_check')->fetchAll());
+    } finally {
+        if ($a instanceof PDO && $a->inTransaction()) $a->rollBack();
+        if ($b instanceof PDO && $b->inTransaction()) $b->rollBack();
+        $reader = null; $export = null; $eligibility = null; $a = null; $b = null;
+        @unlink($path . '-wal'); @unlink($path . '-shm'); @unlink($path);
+    }
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
