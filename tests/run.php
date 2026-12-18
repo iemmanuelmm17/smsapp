@@ -114,6 +114,17 @@ function phase2WebhookRequest(string $secret, string $externalId, array $events,
     );
 }
 
+/** Remove one legacy constraint only in in-memory shared-inbox fixtures. */
+function sharedIdentityFixtureCoreSql(string $sql): string
+{
+    $sql = str_replace("\r\n", "\n", $sql);
+    $result = str_replace("    updated_at TEXT NOT NULL,\n    UNIQUE (ns_user, ns_domain)\n", "    updated_at TEXT NOT NULL\n", $sql, $count);
+    if ($count !== 1) {
+        throw new RuntimeException('The test fixture could not locate the legacy identity constraint.');
+    }
+    return $result;
+}
+
 function phase4Database(): PDO
 {
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
@@ -312,7 +323,9 @@ final class TestSuite
     public function same(mixed $expected, mixed $actual): void
     {
         if ($expected !== $actual) {
-            throw new RuntimeException('Values differ.');
+            $caller = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 1)[0] ?? [];
+            throw new RuntimeException(sprintf('Values differ at assertion line %d (expected %s, got %s).',
+                (int) ($caller['line'] ?? 0), get_debug_type($expected), get_debug_type($actual)));
         }
     }
 
@@ -4388,7 +4401,12 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $suite->same(16, $verified['migrations']);
         $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
         $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
-        $suite->same($restoredDirectory, $restored['path']);
+        // restoreTo resolves the parent path; Windows may return different case,
+        // slash style or a canonical temp path than sys_get_temp_dir().
+        $expectedRestorePath = realpath($restoredDirectory);
+        $actualRestorePath = realpath($restored['path']);
+        $suite->true(is_string($expectedRestorePath) && is_string($actualRestorePath));
+        $suite->same($expectedRestorePath, $actualRestorePath);
         $suite->same(16, $restored['migrations']);
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
@@ -4662,6 +4680,14 @@ $suite->run('shared conversation access requires matching identity and explicit 
     $suite->same(null, $access->resolve(2,1,'shared'));
 });
 
+$suite->run('shared identity test fixtures accept Windows and Unix migration line endings', function () use ($suite): void {
+    $sql = (string) file_get_contents(dirname(__DIR__) . '/database/migrations/001_core.sql');
+    $unix = str_replace("\r\n", "\n", $sql);
+    $windows = str_replace("\n", "\r\n", $unix);
+    $suite->same(sharedIdentityFixtureCoreSql($unix), sharedIdentityFixtureCoreSql($windows));
+    $suite->true(!str_contains(sharedIdentityFixtureCoreSql($windows), 'UNIQUE (ns_user, ns_domain)'));
+});
+
 $suite->run('unified inbox directory paginates authorized conversations across identities', function () use ($suite): void {
     // Test-only schema removes the legacy unique identity link; production sharing remains disabled.
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
@@ -4670,8 +4696,7 @@ $suite->run('unified inbox directory paginates authorized conversations across i
     foreach ($files as $file) {
         $sql = (string) file_get_contents($file);
         if (basename($file)==='001_core.sql') {
-            $sql = str_replace("    updated_at TEXT NOT NULL,\n    UNIQUE (ns_user, ns_domain)\n", "    updated_at TEXT NOT NULL\n", $sql, $count);
-            $suite->same(1, $count);
+            $sql = sharedIdentityFixtureCoreSql($sql);
         }
         $pdo->exec($sql);
     }
@@ -4756,8 +4781,7 @@ $suite->run('shared inbox operations act on one conversation and reject revoked 
     foreach ($files as $file) {
         $sql = (string) file_get_contents($file);
         if (basename($file) === '001_core.sql') {
-            $sql = str_replace("    updated_at TEXT NOT NULL,\n    UNIQUE (ns_user, ns_domain)\n", "    updated_at TEXT NOT NULL\n", $sql, $count);
-            $suite->same(1, $count);
+            $sql = sharedIdentityFixtureCoreSql($sql);
         }
         $pdo->exec($sql);
     }
@@ -5143,8 +5167,8 @@ $suite->run('sender CSV filters, import, rollback, and spreadsheet safety', func
         $suite->throws(static fn () => $csv->import($path, 1, '', ''));
         $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15554449999'")->fetchColumn());
         $pdo->exec('UPDATE user_ns_links SET updated_at = updated_at WHERE user_id = ' . $other);
-        // A missing mirror requires repair; an ordinary link update must not silently mask it.
-        $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) SELECT $other,id,'now','now' FROM provider_identities WHERE ns_user='bob' AND ns_domain='other.invalid'");
+        // Migration 016 recreates a missing legacy mirror on link update.
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id = ' . $other)->fetchColumn());
         file_put_contents($path, "number,username,label,status\n15556667777,sender-csv-target,New,active\n15557654321,sender-csv-target,Transfer,active\n");
         $suite->throws(static fn () => $csv->import($path, 1, '', ''));
         $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sms_numbers WHERE ns_number = '15556667777'")->fetchColumn());
