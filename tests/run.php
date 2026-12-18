@@ -4673,6 +4673,31 @@ $suite->run('multi identity sender authorization requires both membership and nu
     $suite->same(['15550002222'], array_column($sender->assignedNumbers($other), 'ns_number'));
 });
 
+$suite->run('legacy shared access impact is aggregate read-only and excludes deleted records', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo, 1, 'impact-allowed', 'private text', '15551234567', '15557654321');
+    insertPhase5InboundMessage($pdo, 1, 'impact-blocked', 'private text', '15551234567', '');
+    insertPhase5InboundMessage($pdo, 1, 'impact-hidden', 'private text', '15551234567', '15557654321');
+    $pdo->exec("UPDATE sessions_cache SET local_deleted_at='2026-01-01' WHERE session_id='phase5-session-impact-hidden'");
+    $pdo->exec("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,occurred_at,created_at,updated_at,deleted_at)
+        VALUES (1,'phase5-session-impact-blocked','impact-deleted','inbound','now','now','now','now')");
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\SharedAccessImpact($pdo))->inspect();
+    $pdo->commit();
+    $suite->same(2, $result['visible_sessions']);
+    $suite->same(2, $result['visible_messages']);
+    $suite->same(1, $result['prototype_allowed_sessions']);
+    $suite->same(1, $result['prototype_blocked_sessions']);
+    $suite->same(1, $result['prototype_blocked_messages']);
+    $suite->same(1, $result['prototype_blocked_active_owner_sessions']);
+    $pdo->exec('PRAGMA query_only=OFF');
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $result = (new \SmsApp\Messaging\SharedAccessImpact($pdo))->inspect();
+    $suite->same(0, $result['prototype_allowed_sessions']);
+    $suite->same(2, $result['prototype_blocked_inactive_or_missing_owner_sessions']);
+});
+
 $suite->run('shared conversation access requires matching identity and explicit assigned local number', function () use ($suite): void {
     // This fixture permits duplicate links; production does not enable them yet.
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);

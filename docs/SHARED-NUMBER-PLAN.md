@@ -45,3 +45,20 @@ Test two enabled users, one disabled preference, duplicate events, failure/retry
 ## Phase 5 — End-to-end staging acceptance
 
 With a non-production NetSapiens identity, two numbers, two assigned app users, a third isolated user, webhook and SMTP test addresses, verify real inbound/outbound messages, shared actions, per-user notifications, revoked access, retry and duplicate event behavior. Test upgrade from a backup and rollback, desktop/mobile UI, and native PHP/XAMPP in addition to compatibility tests. Provider access and SMTP credentials remain in the app's secure configuration, never in chat.
+
+### Legacy owner access impact diagnostic
+
+Before considering live authorization changes, run `php cli/shared-access-impact.php`
+against a staging copy. It takes a read-only snapshot and reports aggregate counts
+of non-deleted legacy sessions and their non-deleted messages that the dormant
+`SharedConversationAccess` check would allow or block for the existing owner.
+Spam and archived folders are included; sessions or messages already marked
+deleted are excluded. Inactive or missing owners are separately counted. The
+check makes no changes and returns no session, user, number, or message details.
+It performs a per-session authorization query and holds a read transaction while
+running, so schedule it appropriately on large databases.
+
+This is an impact estimate, not a proposed cutover or an authorization audit:
+it does not assess other users, every live endpoint, active-number status, provider
+semantics, history completeness, or delivery. A zero blocked count does not
+make sharing safe. Production remains owner-scoped and shared access disabled.
