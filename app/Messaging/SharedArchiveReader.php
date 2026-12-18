@@ -82,6 +82,41 @@ final class SharedArchiveReader
         ];
     }
 
+    /** Change shared local read state only; no provider action or live route. */
+    public function setReadStatus(int $actorId, int $conversationId, bool $unread): void
+    {
+        $this->authorized($actorId, $conversationId, function () use ($conversationId, $unread): void {
+            $query = $this->pdo->prepare(
+                'UPDATE shared_conversations SET local_read_status = :status, updated_at = :updated_at
+                 WHERE id = :id AND local_deleted_at IS NULL AND remote_deleted_at IS NULL'
+            );
+            $query->execute([
+                ':status' => $unread ? 'unread' : 'read',
+                ':updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
+                ':id' => $conversationId,
+            ]);
+        });
+    }
+
+    /** Move shared local state only; even the deleted folder does not delete provider data. */
+    public function moveToFolder(int $actorId, int $conversationId, string $folder): void
+    {
+        $this->authorized($actorId, $conversationId, function () use ($conversationId, $folder): void {
+            if (!in_array($folder, self::SYSTEM_FOLDERS, true)) {
+                throw new HttpException(422, 'invalid_inbox_action', 'Choose a valid conversation action.');
+            }
+            $query = $this->pdo->prepare(
+                'UPDATE shared_conversations SET folder_key = :folder, updated_at = :updated_at
+                 WHERE id = :id AND local_deleted_at IS NULL AND remote_deleted_at IS NULL'
+            );
+            $query->execute([
+                ':folder' => $folder,
+                ':updated_at' => gmdate('Y-m-d\TH:i:s\Z'),
+                ':id' => $conversationId,
+            ]);
+        });
+    }
+
     /**
      * @param array<string,mixed> $filters
      * @return array{conversation:?array<string,mixed>,messages:list<array<string,mixed>>,cached_count:int,has_older:bool,older_cursor:?string,is_latest:bool}

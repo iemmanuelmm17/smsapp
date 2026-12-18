@@ -4999,6 +4999,49 @@ $suite->run('shared archive reader enforces number access, paginates tied timest
     }
 });
 
+$suite->run('shared archive local actions require current access and remain transactional', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('shared-action','action@example.invalid','hash','user','active','now','now'),
+        ('isolated-action','isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_status,created_at,updated_at)
+        VALUES (1,1,'action-test','example.invalid','15557654321','unread','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $reader = new SharedArchiveReader($pdo);
+    $reader->setReadStatus(2, $id, false);
+    $suite->same('read', $reader->thread(1, $id)['conversation']['current_status']);
+    $reader->moveToFolder(1, $id, 'spam');
+    $suite->same('spam', $reader->thread(2, $id, ['folder' => 'spam'])['conversation']['current_folder_key']);
+    $reader->moveToFolder(2, $id, 'deleted');
+    $suite->same('deleted', $reader->thread(1, $id, ['folder' => 'deleted'])['conversation']['current_folder_key']);
+    $suite->same(null, $pdo->query("SELECT local_deleted_at FROM shared_conversations WHERE id=$id")->fetchColumn());
+    $suite->throws(static fn () => $reader->moveToFolder(2, $id, 'custom'));
+    $suite->throws(static fn () => $reader->setReadStatus(3, $id, true));
+    $suite->throws(static fn () => $reader->moveToFolder(3, $id, 'inbox'));
+    $pdo->beginTransaction();
+    $reader->setReadStatus(2, $id, true);
+    $reader->moveToFolder(2, $id, 'inbox');
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $state = $reader->thread(1, $id, ['folder' => 'deleted'])['conversation'];
+    $suite->same('read', $state['current_status']);
+    $suite->same('deleted', $state['current_folder_key']);
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->throws(static fn () => $reader->setReadStatus(2, $id, true));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $reader->moveToFolder(2, $id, 'inbox'));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; DELETE FROM provider_identity_memberships WHERE user_id=2 AND identity_id=1");
+    $suite->throws(static fn () => $reader->setReadStatus(2, $id, true));
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','collision',1,'now','now')");
+    $suite->throws(static fn () => $reader->moveToFolder(1, $id, 'inbox'));
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='collision'; UPDATE shared_conversations SET remote_deleted_at='now' WHERE id=$id");
+    $suite->throws(static fn () => $reader->setReadStatus(1, $id, true));
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
