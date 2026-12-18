@@ -304,3 +304,16 @@ no route calls it, no migration creates its fixture queue, explicit IDs do not
 establish complete discovery, and it cannot cancel SMTP or other real queued
 work. It does not authenticate a caller, establish provider authority or solve
 revocation versus in-flight transport. Do not use it on production data.
+
+The same fixture composition can instead discover pending/claimed rows for the
+specified recipient, identity and affected number(s), within the withdrawal
+transaction. It refuses more than 100 discovered rows rather than partially
+withdrawing, and refuses unresolved fixture references for that recipient. It
+reports scoped sending and uncertain fixture rows without modifying them.
+This is bounded fixture-row discovery, not a production queue inventory: no
+schema, job runner or real delivery path uses it. Results are a transaction
+snapshot; SQLite busy/concurrency failures require rollback and a fresh attempt.
+It cannot prevent or recall actual transport already in progress. Fixture tests
+cover the 100/101 boundary, other recipients and numbers, membership removal,
+invalid references, injected failure and caller rollback; they do not establish
+multi-process delivery safety or readiness for live shared access.
