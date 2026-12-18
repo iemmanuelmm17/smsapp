@@ -239,3 +239,13 @@ same-owner cached local and remote session numbers by explicit direction. This
 is a bounded observational comparison, not an independent source of routing
 truth; cached values may themselves come from the event. See the evidence notes
 before interpreting or acting on the counts.
+
+A cross-phase fixture exercises two shared users, two assigned numbers and an
+isolated third user through provisioning, backfill, read/preview isolation,
+per-recipient fixture notification claims and a single-number withdrawal. It
+checks that revocation blocks a new fixture attempt for that number while the
+other number and other user remain eligible, and records an uncertain synthetic
+outcome without contacting SMTP. This is sequential in-memory coverage, not a
+production route, cross-process revocation guarantee, provider sync, actual
+email delivery, or staging acceptance. In particular, revocation after a real
+transport starts still needs an explicit policy and cannot recall a sent email.

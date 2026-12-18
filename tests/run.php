@@ -2,6 +2,8 @@
 declare(strict_types=1);
 
 use SmsApp\Administration\SenderNumberCsv;
+use SmsApp\Administration\SharedAccessProvisioning;
+use SmsApp\Administration\SharedAccessWithdrawal;
 use SmsApp\Administration\SharedNumberRevocation;
 use SmsApp\Administration\SharedNumberGrant;
 use SmsApp\Administration\SharedIdentityMembershipGrant;
@@ -5620,6 +5622,65 @@ $suite->run('shared fixture lifecycle combines backfill permissions state export
     $suite->same(null, $queue->pendingRecipient($row)); // cancellation is terminal in the fixture
     $suite->same('first private body', $reader->conversationSnapshot(2, $first)['messages'][0]['text']);
     $suite->same('first private body', $pdo->query("SELECT text FROM messages WHERE ns_message_id='lifecycle-one'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared fixture withdrawal isolates two users and two numbers through claimed notifications', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('shared-a','shared-a@example.invalid','hash','user','active','now','now'),
+        ('shared-b','shared-b@example.invalid','hash','user','active','now','now'),
+        ('isolated-c','isolated-c@example.invalid','hash','user','active','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','second',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at)
+        VALUES (1,1,'now','now'),(2,1,'now','now'),(3,1,'now','now'),(4,1,'now','now');
+        CREATE TABLE fixture_shared_notification_queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT, shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+          recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          status TEXT NOT NULL CHECK(status IN ('pending','claimed','sending','sent','uncertain','cancelled')),
+          claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id))");
+    $provision = new SharedAccessProvisioning($pdo);
+    $withdraw = new SharedAccessWithdrawal($pdo);
+    $suite->same(['membership_created'=>true,'assignments_created'=>2], $provision->grant(1,2,1,[1,2]));
+    $suite->same(['membership_created'=>true,'assignments_created'=>1], $provision->grant(1,3,1,[1]));
+    insertPhase5InboundMessage($pdo,1,'isolation-a','private first','15550002222','15557654321');
+    insertPhase5InboundMessage($pdo,1,'isolation-b','private second','15550002222','15550003333');
+    $backfill = new SharedHistoryBackfill($pdo);
+    $a = $backfill->copy(1,'phase5-session-isolation-a')['conversation_id'];
+    $b = $backfill->copy(1,'phase5-session-isolation-b')['conversation_id'];
+    $messageA = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='isolation-a'")->fetchColumn();
+    $messageB = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='isolation-b'")->fetchColumn();
+    $reader = new SharedArchiveReader($pdo);
+    $preview = new SharedArchiveNotificationPreview($pdo);
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->same('private first', $reader->conversationSnapshot(3,$a)['messages'][0]['text']);
+    $suite->throws(static fn () => $reader->conversationSnapshot(3,$b));
+    $suite->throws(static fn () => $reader->conversationSnapshot(4,$a));
+    $suite->same(null, $preview->forRecipient($messageB,3));
+    $suite->same(3, $queue->enqueue($messageA));
+    $suite->same(2, $queue->enqueue($messageB));
+    $find = $pdo->prepare('SELECT id FROM fixture_shared_notification_queue WHERE shared_message_id=:message AND recipient_user_id=:user');
+    $find->execute([':message'=>$messageA,':user'=>2]); $rowA = (int) $find->fetchColumn();
+    $find->execute([':message'=>$messageB,':user'=>2]); $rowB = (int) $find->fetchColumn();
+    $find->execute([':message'=>$messageA,':user'=>3]); $rowOther = (int) $find->fetchColumn();
+    $claimA = $queue->claim($rowA); $claimB = $queue->claim($rowB); $claimOther = $queue->claim($rowOther);
+    $suite->true(is_array($claimA) && is_array($claimB) && is_array($claimOther));
+    $suite->same(['assignments_removed'=>1,'membership_removed'=>false], $withdraw->revoke(1,2,1,[1],false));
+    $suite->same(null, $queue->claimedRecipient($rowA,$claimA['token']));
+    $suite->same(null, $queue->beginAttempt($rowA,$claimA['token']));
+    $suite->same(true, $queue->cancelClaimIfIneligible($rowA,$claimA['token']));
+    $suite->same(2, $queue->claimedRecipient($rowB,$claimB['token'])['user_id']);
+    $suite->same(3, $queue->claimedRecipient($rowOther,$claimOther['token'])['user_id']);
+    $suite->throws(static fn () => $reader->conversationSnapshot(2,$a));
+    $suite->same('private second', $reader->conversationSnapshot(2,$b)['messages'][0]['text']);
+    $suite->same(2, $queue->beginAttempt($rowB,$claimB['token'])['user_id']);
+    $suite->same(true, $queue->finishAttempt($rowB,$claimB['token'],'unknown'));
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id='.$rowB)->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 

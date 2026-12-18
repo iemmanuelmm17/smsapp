@@ -120,3 +120,12 @@ selected `dialed`, none contained the checked `from-number` or `from-user-id`
 aliases, and seven each explicitly indicated inbound and outbound. None had a
 checked candidate revision/update-time key. This small retained sample is not
 representative of all sources or historical periods.
+
+In the operator's subsequent 14-event sample, `dialed` matched the same-owner
+cached local number in six inbound and six outbound events, and matched the
+cached remote number in one inbound and one outbound event. Neither direction
+had a match to both or neither, invalid values, or an unavailable session in
+that sample. These event counts may not represent distinct messages, and the
+cache can be stale or derived from webhook input. The mixed result does not
+establish whether `dialed` means local or remote, or justify reconstructing
+missing sender fields.
