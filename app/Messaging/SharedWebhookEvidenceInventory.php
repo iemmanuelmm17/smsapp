@@ -44,9 +44,18 @@ final class SharedWebhookEvidenceInventory
             'from_alias_masked_nonempty','to_alias_masked_nonempty','timestamp_alias_masked_nonempty','status_alias_masked_nonempty',
             'explicit_inbound_direction','explicit_outbound_direction','direction_missing_or_other',
         ], 0);
+        // Each explicit-direction dialed event gets one mutually exclusive
+        // comparison outcome. Cache values are observations, never authority.
+        foreach (['inbound','outbound'] as $direction) {
+            foreach (['no_owner_or_session','session_not_found','invalid_dialed','invalid_cached_numbers',
+                'matches_local_only','matches_remote_only','matches_both','matches_neither'] as $outcome) {
+                $counts['dialed_' . $direction . '_' . $outcome] = 0;
+            }
+        }
+        $sessionLookup = $this->pdo->prepare('SELECT smsani, remote FROM sessions_cache WHERE owner_user_id = :owner AND session_id = :session');
         $query = $this->pdo->query(
             "SELECT CASE WHEN length(CAST(payload_ciphertext AS BLOB)) <= " . self::MAX_CIPHER_BYTES . "
-                THEN payload_ciphertext ELSE NULL END AS safe_ciphertext
+                THEN payload_ciphertext ELSE NULL END AS safe_ciphertext, owner_user_id
              FROM webhook_events WHERE model='message' ORDER BY id DESC LIMIT " . (self::MAX_EVENTS + 1)
         );
         while ($row = $query->fetch(PDO::FETCH_ASSOC)) {
@@ -110,6 +119,13 @@ final class SharedWebhookEvidenceInventory
             if (in_array($direction, ['in','inbound','term','terminating','received'], true)) $counts['explicit_inbound_direction']++;
             elseif (in_array($direction, ['out','outbound','orig','originating','sent'], true)) $counts['explicit_outbound_direction']++;
             else $counts['direction_missing_or_other']++;
+            if ($toKey === 'dialed' && ($direction === 'in' || in_array($direction, ['inbound','term','terminating','received'], true))) {
+                $outcome = self::compareDialed($event, $row['owner_user_id'], $toValue, $sessionLookup);
+                $counts['dialed_inbound_' . $outcome]++;
+            } elseif ($toKey === 'dialed' && in_array($direction, ['out','outbound','orig','originating','sent'], true)) {
+                $outcome = self::compareDialed($event, $row['owner_user_id'], $toValue, $sessionLookup);
+                $counts['dialed_outbound_' . $outcome]++;
+            }
             // Only fixed candidate key names are counted. Presence does not
             // establish their semantics, validity, monotonicity or provenance.
             if (self::hasAnyKey($event, ['revision','version','message-revision','message_revision'])) $counts['candidate_revision_key_present']++;
@@ -117,6 +133,29 @@ final class SharedWebhookEvidenceInventory
             unset($event, $decoded, $plaintext);
         }
         return $counts;
+    }
+
+    /** @param array<string,mixed> $event */
+    private static function compareDialed(array $event, mixed $owner, string $dialed, \PDOStatement $lookup): string
+    {
+        // Use exactly the message parser's session aliases and truncation.
+        $session = self::selectedText($event, ['messagesession-id','messagesession_id','session-id','session_id'], 255);
+        if (!is_numeric($owner) || (int) $owner < 1 || $session === '') return 'no_owner_or_session';
+        $lookup->execute([':owner' => (int) $owner, ':session' => $session]);
+        $cached = $lookup->fetch(PDO::FETCH_ASSOC);
+        if (!is_array($cached)) return 'session_not_found';
+        try { $number = PhoneNumber::normalize(substr($dialed, 0, 255)); }
+        catch (HttpException) { return 'invalid_dialed'; }
+        try {
+            $local = PhoneNumber::normalize((string) $cached['smsani']);
+            $remote = PhoneNumber::normalize((string) $cached['remote']);
+        } catch (HttpException) { return 'invalid_cached_numbers'; }
+        $matchesLocal = $number === $local;
+        $matchesRemote = $number === $remote;
+        if ($matchesLocal && $matchesRemote) return 'matches_both';
+        if ($matchesLocal) return 'matches_local_only';
+        if ($matchesRemote) return 'matches_remote_only';
+        return 'matches_neither';
     }
 
     /** @param array<string,mixed> $event @param list<string> $aliases */

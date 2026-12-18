@@ -29,6 +29,7 @@ try {
     echo "older_events_not_scanned is a yes/no flag. Failures and oversized payloads are excluded from field counts.\n";
     echo "Field groups include documented app aliases; nonempty does not mean a valid number, timestamp or status.\n";
     echo "Fallback and selected alias counts reflect current parser precedence; phone-like does not establish a real phone or sender identity.\n";
+    echo "Dialed comparisons use the same owner and cached session local/remote numbers; they do not establish actual routing.\n";
     echo "Candidate key presence does not prove an update revision, monotonic ordering, timezone, historical coverage or readiness.\n";
     echo "No payloads, identifiers, secrets, or message content are printed. No files or rows were changed.\n";
 } catch (Throwable $e) {

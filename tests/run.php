@@ -5191,6 +5191,37 @@ $suite->run('webhook evidence reports sender fallback and first-scalar alias mas
     $suite->true(!str_contains((string) json_encode($counts), '15551234567'));
 });
 
+$suite->run('webhook dialed comparisons are bounded owner-scoped observations', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,timezone,created_at,updated_at) VALUES ('other','other@example.invalid','hash','user','active','UTC','now','now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at) VALUES
+        (1,'example.invalid','one','15551111111','15552222222','now','now'),
+        (1,'example.invalid','same','15551111111','15551111111','now','now'),
+        (1,'example.invalid','invalid','15551111111','not-a-phone','now','now'),
+        (2,'example.invalid','private','15551111111','15552222222','now','now')");
+    $insert = $pdo->prepare("INSERT INTO webhook_events (model,dedupe_key,payload_ciphertext,received_at,owner_user_id) VALUES ('message',:key,:payload,'now',:owner)");
+    $events = [
+        [1,'one','in','+1 (555) 111-1111'], [1,'one','in','15552222222'],
+        [1,'same','in','15551111111'], [1,'one','in','15553333333'],
+        [1,'one','in','bad'], [1,'invalid','in','15551111111'],
+        [1,'private','in','15551111111'], [null,'one','in','15551111111'],
+        [1,'one','out','15552222222'], [1,'one','other','15552222222'],
+    ];
+    foreach ($events as $i=>[$owner,$session,$direction,$dialed]) {
+        $insert->execute([':key'=>'dialed-'.$i,':owner'=>$owner,':payload'=>json_encode(['messagesession-id'=>$session,'direction'=>$direction,'dialed'=>$dialed], JSON_THROW_ON_ERROR)]);
+    }
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\SharedWebhookEvidenceInventory($pdo, static fn (string $v): string => $v))->inspect();
+    $pdo->commit();
+    foreach (['matches_local_only','matches_remote_only','matches_both','matches_neither','invalid_dialed','invalid_cached_numbers','session_not_found','no_owner_or_session'] as $state) {
+        $suite->same(1, $result['dialed_inbound_'.$state]);
+    }
+    $suite->same(1, $result['dialed_outbound_matches_remote_only']);
+    $suite->same(10, $result['selected_to_dialed']);
+    $suite->true(!str_contains((string) json_encode($result), '15551111111'));
+    $suite->same(10, (int) $pdo->query('SELECT COUNT(*) FROM webhook_events')->fetchColumn());
+});
+
 $suite->run('webhook evidence inventory opens native encrypted events without exposing them', function () use ($suite): void {
     $pdo = phase4Database();
     $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));

@@ -233,3 +233,9 @@ presence in retained encrypted message events without writing or printing their
 contents. It does not validate field semantics or event ordering. See the
 [webhook evidence limits](SHARED-SYNC-EVIDENCE.md#retained-webhook-metadata-inventory)
 before running it; this is not a cutover or sync-readiness test.
+
+The webhook evidence inventory can compare selected `dialed` values with
+same-owner cached local and remote session numbers by explicit direction. This
+is a bounded observational comparison, not an independent source of routing
+truth; cached values may themselves come from the event. See the evidence notes
+before interpreting or acting on the counts.

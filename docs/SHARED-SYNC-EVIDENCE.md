@@ -94,3 +94,29 @@ nonempty scalar for origin, destination, timestamp or status. Alias-presence
 counts in the first section use *any* nonempty alias and therefore can differ
 from the parser's effective choice. No diagnostic changes the parser, resolves
 historical data or proves provider field semantics.
+
+### Dialed versus cached session fields
+
+The inventory compares a selected `dialed` value to the retained session's
+`smsani` (local) and `remote`, split by explicitly recognized webhook direction.
+It uses the webhook's owner and the message parser's session-ID aliases, never
+another owner's session. Each eligible event is classified once: missing owner
+or session ID; session not found; invalid `dialed`; invalid cached number(s);
+or a normalized match to local only, remote only, both, or neither. Both cache
+numbers must pass the application's phone normalizer for a match comparison;
+multivalued or otherwise invalid cache values are excluded. Non-dialed events
+and unknown directions are not included in these comparisons. All counts are
+per retained event, not per distinct message or conversation.
+
+These are observations of the **current cache**, which can be stale, incomplete,
+transformed, or populated by the same webhook: the comparisons are not
+independent proof of provider semantics or of an event's historical routing.
+They do not justify filling missing sender values, changing parser behavior,
+backfilling data, or enabling shared sync. A controlled provider-side experiment
+and authoritative semantics remain necessary.
+
+The operator's December 2026 sample contained 14 retained message webhooks: all
+selected `dialed`, none contained the checked `from-number` or `from-user-id`
+aliases, and seven each explicitly indicated inbound and outbound. None had a
+checked candidate revision/update-time key. This small retained sample is not
+representative of all sources or historical periods.
