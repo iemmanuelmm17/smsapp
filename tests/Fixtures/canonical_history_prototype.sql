@@ -28,3 +28,12 @@ CREATE TABLE prototype_media_links (
     linked_at TEXT,
     PRIMARY KEY(media_id, message_id, link_kind)
 );
+-- Snapshot only, deliberately disconnected from any delivery worker.
+CREATE TABLE prototype_notifications (
+    id INTEGER PRIMARY KEY,
+    legacy_notification_id INTEGER NOT NULL UNIQUE,
+    recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    message_id INTEGER NOT NULL REFERENCES prototype_messages(id) ON DELETE CASCADE,
+    notification_snapshot TEXT NOT NULL,
+    UNIQUE(recipient_user_id, message_id)
+);

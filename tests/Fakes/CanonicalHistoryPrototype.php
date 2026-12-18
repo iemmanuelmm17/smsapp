@@ -38,7 +38,7 @@ final class CanonicalHistoryPrototype
                     throw new RuntimeException('Ambiguous session.');
                 }
                 $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identity, $session);
-                foreach (['smtp_notifications', 'scheduled_reply_jobs', 'campaign_message_references'] as $unsupported) {
+                foreach (['scheduled_reply_jobs', 'campaign_message_references'] as $unsupported) {
                     if ($plan['counts'][$unsupported] !== 0) {
                         throw new RuntimeException('Fixture has unsupported linked records.');
                     }
@@ -83,6 +83,7 @@ final class CanonicalHistoryPrototype
                         $targetMessageId = (int) $this->pdo->lastInsertId();
                     }
                     $this->copyMediaLinks($owner, $legacyMessageId, $targetMessageId);
+                    $this->copyNotificationSnapshots($legacyMessageId, $targetMessageId);
                 }
             }
             $this->pdo->commit();
@@ -129,6 +130,30 @@ final class CanonicalHistoryPrototype
                 $insert = $this->pdo->prepare('INSERT INTO prototype_media_links (media_id,message_id,link_kind,linked_at) VALUES (:media,:message,:kind,:linked_at)');
                 $insert->execute([':media'=>$targetMediaId, ':message'=>$targetMessageId, ':kind'=>$kind, ':linked_at'=>$linkedAt]);
             }
+        }
+    }
+
+    /** Fixture snapshot only. This table cannot be processed by the SMTP worker. */
+    private function copyNotificationSnapshots(int $legacyMessageId, int $targetMessageId): void
+    {
+        $query = $this->pdo->prepare('SELECT * FROM smtp_notifications WHERE message_id=:message ORDER BY id');
+        $query->execute([':message'=>$legacyMessageId]);
+        while ($notification = $query->fetch(PDO::FETCH_ASSOC)) {
+            $legacyId = (int) $notification['id'];
+            $recipient = (int) $notification['owner_user_id'];
+            unset($notification['id'], $notification['owner_user_id'], $notification['message_id']);
+            $snapshot = json_encode($notification, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            $find = $this->pdo->prepare('SELECT recipient_user_id,message_id,notification_snapshot FROM prototype_notifications WHERE legacy_notification_id=:id');
+            $find->execute([':id'=>$legacyId]);
+            $existing = $find->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existing)) {
+                if ((int) $existing['recipient_user_id'] !== $recipient || (int) $existing['message_id'] !== $targetMessageId || $existing['notification_snapshot'] !== $snapshot) {
+                    throw new RuntimeException('Notification state drift.');
+                }
+                continue;
+            }
+            $insert = $this->pdo->prepare('INSERT INTO prototype_notifications (legacy_notification_id,recipient_user_id,message_id,notification_snapshot) VALUES (:id,:recipient,:message,:snapshot)');
+            $insert->execute([':id'=>$legacyId, ':recipient'=>$recipient, ':message'=>$targetMessageId, ':snapshot'=>$snapshot]);
         }
     }
 

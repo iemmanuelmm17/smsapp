@@ -4765,12 +4765,39 @@ $suite->run('owner-independent fixture copies direct and linked media metadata w
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
-$suite->run('owner-independent copy prototype rejects notification queues and rolls back fixture copies', function () use ($suite): void {
+$suite->run('owner-independent prototype preserves notification state without queueing or resending', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
+    $first = insertPhase5InboundMessage($pdo, 1, 'notice-queued', 'body', '15550002222', '15557654321');
+    $second = insertPhase5InboundMessage($pdo, 1, 'notice-sent', 'body', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO smtp_notifications (owner_user_id,message_id,status,attempts,retry_count,next_attempt_at,claimed_at,claim_token,sent_at,created_at,updated_at) VALUES
+        (1,$first,'claimed',2,1,'2026-01-02T00:00:00Z','2026-01-01T00:00:00Z','token',NULL,'now','now'),
+        (1,$second,'sent',1,0,'2026-01-02T00:00:00Z',NULL,NULL,'2026-01-03T00:00:00Z','now','now')");
+    $copy = new CanonicalHistoryPrototype($pdo);
+    $copy->copy(); $copy->copy();
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM prototype_notifications')->fetchColumn());
+    $records = $pdo->query('SELECT n.recipient_user_id,n.notification_snapshot,m.provider_message_id FROM prototype_notifications n JOIN prototype_messages m ON m.id=n.message_id ORDER BY n.legacy_notification_id')->fetchAll(PDO::FETCH_ASSOC);
+    $claimed = json_decode((string) $records[0]['notification_snapshot'], true, 512, JSON_THROW_ON_ERROR);
+    $sent = json_decode((string) $records[1]['notification_snapshot'], true, 512, JSON_THROW_ON_ERROR);
+    $suite->same(1, (int) $records[0]['recipient_user_id']);
+    $suite->same('notice-queued', $records[0]['provider_message_id']);
+    $suite->same('claimed', $claimed['status']);
+    $suite->same(2, (int) $claimed['attempts']);
+    $suite->same('token', $claimed['claim_token']);
+    $suite->same('sent', $sent['status']);
+    $suite->same('2026-01-03T00:00:00Z', $sent['sent_at']);
+    $pdo->exec("UPDATE smtp_notifications SET status='failed' WHERE message_id=$first");
+    $suite->throws(static fn () => $copy->copy());
+    $suite->same('claimed', json_decode((string) $pdo->query('SELECT notification_snapshot FROM prototype_notifications ORDER BY id LIMIT 1')->fetchColumn(), true)['status']);
+});
+
+$suite->run('owner-independent copy prototype rejects scheduled jobs and rolls back fixture copies', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
     insertPhase5InboundMessage($pdo, 1, 'prototype-clean', 'clean', '15550002222', '15557654321');
-    $message = insertPhase5InboundMessage($pdo, 1, 'prototype-notification', 'notice', '15550002222', '15557654321');
-    $pdo->exec("INSERT INTO smtp_notifications (owner_user_id,message_id,next_attempt_at,created_at,updated_at) VALUES (1,$message,'now','now','now')");
+    insertPhase5InboundMessage($pdo, 1, 'prototype-job', 'job', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO scheduled_messages (owner_user_id,sms_number,recipient_number,body,scheduled_at,timezone,status,session_id,created_at,updated_at) VALUES (1,'15557654321','15550002222','reply','now','UTC','queued','phase5-session-prototype-job','now','now')");
     $copy = new CanonicalHistoryPrototype($pdo);
     $suite->throws(static fn () => $copy->copy());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM prototype_conversations')->fetchColumn());
