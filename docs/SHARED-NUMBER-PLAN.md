@@ -36,7 +36,7 @@ Deferred at the user's request. The provider send POST returns 202 Accepted with
 
 ## Phase 4 — Per-user notification delivery
 
-A non-routed eligibility check identifies active assigned users with enabled email preferences and valid addresses, and fails closed on ambiguous conversation ownership. It does not queue or send email. Existing owner-scoped SMTP queue triggers, snapshots, delivery/retry checks and per-user deduplication still require coordinated changes before sharing can be enabled.
+A non-routed eligibility check identifies active assigned users with enabled email preferences and valid addresses, and fails closed on ambiguous conversation ownership. A separate fixture-only `SharedArchiveNotificationEligibility` checks archived inbound messages against active recipients, current membership and assignment, email preference, valid address and archive access; it supports a point-in-time single-recipient recheck and refuses lists over 1,000 candidates. It applies view access even to inactive numbers and currently does not filter by folder or mute state; those delivery policies are undecided. Neither check queues or sends email, deduplicates events, or guarantees access remains valid during delivery. Existing owner-scoped SMTP queue triggers, snapshots, delivery/retry checks and per-user deduplication still require coordinated changes before sharing can be enabled.
 
 Queue one notification per eligible active assigned app user with email notifications enabled. Preserve uniqueness and recheck assignment, identity, preference and user status before delivery and on retry. Prevent duplicate emails from repeated webhooks and protect message previews and related links after access is revoked.
 

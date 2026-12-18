@@ -30,6 +30,7 @@ use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
 use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
+use SmsApp\Messaging\SharedArchiveNotificationEligibility;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedSyncReadiness;
@@ -5254,6 +5255,97 @@ $suite->run('shared archive exports bound output and reject invalid CSV encoding
     }
     $update->execute([':body'=>str_repeat('x', 5_242_881)]);
     $suite->throws(static fn () => $export->export(1, $id, 'csv'));
+});
+
+$suite->run('shared archive notification eligibility rechecks current recipient access', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('notify-shared','notify-shared@example.invalid','hash','user','active','now','now'),
+        ('notify-unassigned','notify-other@example.invalid','hash','user','active','now','now'),
+        ('notify-invalid','invalid','hash','user','active','now','now'),
+        ('notify-off','notify-off@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES
+        (2,1,'now','now'),(3,1,'now','now'),(4,1,'now','now'),(5,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'),(4,1,'now'),(5,1,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES
+        (1,1,'now','now'),(2,1,'now','now'),(3,1,'now','now'),(4,1,'now','now'),(5,0,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'notify-archive','example.invalid','15557654321','now','now')");
+    $conversation = (int) $pdo->lastInsertId();
+    $pdo->exec("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+        VALUES ($conversation,'notify-archive-inbound','inbound','now','now','now'),
+               ($conversation,'notify-archive-outbound','outbound','now','now','now')");
+    $message = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='notify-archive-inbound'")->fetchColumn();
+    $outbound = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='notify-archive-outbound'")->fetchColumn();
+    $eligibility = new SharedArchiveNotificationEligibility($pdo);
+    $expected = [['user_id'=>1,'email'=>'outbound-owner@example.invalid'],['user_id'=>2,'email'=>'notify-shared@example.invalid']];
+    $suite->same($expected, $eligibility->recipients($message));
+    $suite->same($expected, $eligibility->recipients($message));
+    $suite->same($expected[1], $eligibility->recipient($message, 2));
+    $suite->same(null, $eligibility->recipient($message, 3));
+    $suite->same(null, $eligibility->recipient($message, 0));
+    $suite->same([], $eligibility->recipients($outbound));
+    $suite->same([], $eligibility->recipients(0));
+    $pdo->beginTransaction();
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2');
+    $suite->same(null, $eligibility->recipient($message, 2));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same($expected[1], $eligibility->recipient($message, 2));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $eligibility->recipient($message, 2));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); DELETE FROM provider_identity_memberships WHERE user_id=2 AND identity_id=1");
+    $suite->same(null, $eligibility->recipient($message, 2));
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same(null, $eligibility->recipient($message, 2));
+    $pdo->exec("UPDATE users SET status='active',email='changed@example.invalid' WHERE id=2");
+    $suite->same(['user_id'=>2,'email'=>'changed@example.invalid'], $eligibility->recipient($message, 2));
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','notify collision',1,'now','now')");
+    $suite->same([], $eligibility->recipients($message));
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='notify collision'; UPDATE sms_numbers SET active=0 WHERE id=1");
+    $suite->same(['user_id'=>2,'email'=>'changed@example.invalid'], $eligibility->recipient($message, 2)); // view eligibility permits inactive numbers
+    $pdo->exec("UPDATE sms_numbers SET active=1 WHERE id=1; UPDATE shared_conversations SET smsani='15550009999' WHERE id=$conversation");
+    $suite->same([], $eligibility->recipients($message));
+    $pdo->exec("UPDATE shared_conversations SET smsani='15557654321' WHERE id=$conversation; UPDATE shared_messages SET deleted_at='now' WHERE id=$message");
+    $suite->same([], $eligibility->recipients($message));
+    $pdo->exec("UPDATE shared_messages SET deleted_at=NULL WHERE id=$message; UPDATE shared_conversations SET local_deleted_at='now' WHERE id=$conversation");
+    $suite->same([], $eligibility->recipients($message));
+    $pdo->exec("UPDATE shared_conversations SET local_deleted_at=NULL, remote_deleted_at='now' WHERE id=$conversation");
+    $suite->same([], $eligibility->recipients($message));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive notification eligibility rejects oversized candidate lists', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'notify-cap','example.invalid','15557654321','now','now')");
+    $conversation = (int) $pdo->lastInsertId();
+    $pdo->exec("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+        VALUES ($conversation,'notify-cap-message','inbound','now','now','now')");
+    $message = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES (:username,:email,'hash','user','active','now','now')");
+    $membership = $pdo->prepare("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (:id,1,'now','now')");
+    $number = $pdo->prepare("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (:id,1,'now')");
+    $preference = $pdo->prepare("INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (:id,1,'now','now')");
+    for ($i = 0; $i < 1001; $i++) {
+        $insert->execute([':username'=>'notify-cap-'.$i,':email'=>'notify-cap-'.$i.'@example.invalid']);
+        $id = (int) $pdo->lastInsertId();
+        $membership->execute([':id'=>$id]); $number->execute([':id'=>$id]); $preference->execute([':id'=>$id]);
+    }
+    $eligibility = new SharedArchiveNotificationEligibility($pdo);
+    try {
+        $eligibility->recipients($message);
+        throw new RuntimeException('Expected candidate limit');
+    } catch (HttpException $exception) {
+        $suite->same('shared_notification_candidate_limit', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(['user_id'=>2,'email'=>'notify-cap-0@example.invalid'], $eligibility->recipient($message, 2));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
