@@ -32,3 +32,23 @@ Never paste raw payloads, phone numbers, message text, domains, identities, prov
 - Documented guarantees must cover the actual source and historical period; controlled observations are corroboration, not proof of global behavior. Conflicts and unknowns remain blockers, not reasons to pick the most common pattern.
 - An eventual design must preserve originals and provenance, define deterministic handling for missing/contradictory values, timezone gaps/overlaps, same-second ties and unreliable event ordering, and quarantine unresolved records without inventing facts. It needs tests for duplicates, status regressions, partial updates, MMS and transfer/revocation.
 - Separately complete dependency and media migration, private access, authorization, queue/notification cutover, concurrent sync, recovery/rollback and staging acceptance before live sharing. A successful preflight or this checklist does not authorize backfill or cutover.
+
+## Operator-reported observations (2026-12)
+
+The operator reports NetSapiens timestamps are UTC; one message-list timestamp
+without an offset matched a known Eastern Standard Time observation. This is
+useful corroboration, not version-specific proof that every session, webhook,
+update and historical source uses UTC. The operator expects both origin and
+destination fields to be present; this does not establish their exact meaning
+for every source, direction, status-only event or legacy transformed row. Invalid
+and missing historical values remain unresolved. A stable per-message update
+revision or timestamp is still unknown.
+
+The operator also reports that sending a reply with a different selected number
+uses that number and the message appears in a different provider session
+associated with it. Whether the provider creates or reuses a session, and how
+this behaves across versions and unusual cases, remains unverified. The existing
+worker sends the selected number with the original session ID; a fake-provider
+test records that request but cannot prove provider routing. Reply UI warnings
+are informational; they do not alter routing or authorize sending. Do not infer
+provider message chronology from the cached timestamp or these observations.

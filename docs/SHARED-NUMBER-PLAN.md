@@ -197,3 +197,10 @@ it is a valid bounded phone value, or “Unavailable” otherwise, so the user c
 compare it with the selected sender. This remains cached data and is not proof
 of provider routing. The focused [provider question worksheet](NETSAPIENS-SHARED-QUESTIONS.md)
 collects the documentation needed to resolve the remaining sync and routing gates.
+
+Both reply composers warn that selecting a different sender may place a reply in
+another conversation, based on the operator's reported NetSapiens behavior.
+The worker continues to submit the selected sender and original session ID; a
+fake-provider regression checks the outgoing request only, not real delivery or
+session selection. The warning neither blocks sending nor changes provider or
+shared-inbox behavior.

@@ -520,7 +520,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' |
                             <option value="<?= e($senderNumber) ?>" <?= $senderNumber === $replySmsNumber ? 'selected' : '' ?>><?= e($senderLabel) ?> · <?= e($senderNumber) ?></option>
                         <?php endforeach; ?>
                     </select>
-                    <?php if ($replySmsNumber === ''): ?><span id="reply-sender-help" class="field-help">The cached conversation number has no unique assigned match. Choose and verify the sender before replying.</span><?php else: ?><span id="reply-sender-help" class="field-help">Suggested from the cached conversation number; verify before sending.</span><?php endif; ?>
+                    <?php if ($replySmsNumber === ''): ?><span id="reply-sender-help" class="field-help">The cached conversation number has no unique assigned match. Choose and verify the sender before replying. A different sender may appear in another conversation.</span><?php else: ?><span id="reply-sender-help" class="field-help">Suggested from the cached conversation number; verify before sending. A different sender may appear in another conversation.</span><?php endif; ?>
                     <label class="sr-only" for="inbox-reply-body">Write a reply</label>
                     <textarea id="inbox-reply-body" name="body" rows="2" maxlength="5000" placeholder="Write a reply or attach an image…" data-reply-body></textarea>
                     <div class="image-preview inbox-reply-image-preview" data-image-preview-container hidden>

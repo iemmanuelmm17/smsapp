@@ -1555,10 +1555,12 @@ $suite->run('inbox and outbound reply pages suggest only the matching assigned s
         preg_match('/<select class="inbox-reply-sender".*?<\\/select>/s', $inboxHtml, $match);
         $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
         $suite->true(str_contains($inboxHtml, 'no unique assigned match'));
+        $suite->true(str_contains($inboxHtml, 'A different sender may appear in another conversation.'));
         $outboundHtml = $outbound->index($compose)->body;
         preg_match('/<select id="message_sender".*?<\\/select>/s', $outboundHtml, $match);
         $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
         $suite->true(str_contains($outboundHtml, 'Cached conversation number (normalized): <strong>Unavailable</strong>'));
+        $suite->true(str_contains($outboundHtml, 'A different sender may appear in another conversation.'));
         $pdo->exec("UPDATE sessions_cache SET smsani='<script>alert(1)</script>' WHERE session_id='sender-ui'");
         $outboundHtml = $outbound->index($compose)->body;
         $suite->true(str_contains($outboundHtml, 'Cached conversation number (normalized): <strong>Unavailable</strong>'));
@@ -1566,6 +1568,27 @@ $suite->run('inbox and outbound reply pages suggest only the matching assigned s
         $suite->same([], $provider->calls);
         $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM scheduled_messages')->fetchColumn());
     } finally { $_SESSION = $savedSession; }
+});
+
+$suite->run('reply with a different assigned sender preserves the requested sender and session in the fake provider call', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','second',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,created_at,updated_at)
+        VALUES (1,'example.invalid','different-sender-session','15551234567','15557654321','now','now')");
+    $media = new MediaStorage($pdo);
+    $outbound = new OutboundService($pdo, $media);
+    $provider = new FakeMessagingProvider();
+    $created = $outbound->createScheduledMessage(1,'15550003333',['15551234567'],'fixture message',null,
+        'different-sender-session','',$outbound->preferences(1));
+    $result = (new OutboundWorker($pdo,$provider,$media))->sendScheduledMessageImmediately(1,(int) $created['id']);
+    $suite->same('sent', $result['status'] ?? null); // fake acceptance only
+    $suite->same(1, count($provider->calls));
+    $suite->same('different-sender-session', $provider->calls[0]['id']);
+    $suite->same('15550003333', $provider->calls[0]['payload']['from-number']);
+    $suite->same('15551234567', $provider->calls[0]['payload']['destination']);
+    $suite->same('different-sender-session', $pdo->query('SELECT session_id FROM scheduled_messages')->fetchColumn());
 });
 
 $suite->run('reply sender impact compares current owner sessions without changing queued work', function () use ($suite): void {
