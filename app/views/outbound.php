@@ -5,6 +5,8 @@ $preferences = is_array($preferences ?? null) ? $preferences : [];
 $recipientText = is_string($prefillRecipients ?? null) ? $prefillRecipients : '';
 $prefillSession = is_string($prefillSessionId ?? null) ? $prefillSessionId : '';
 $composeSender = $prefillSession !== '' ? (string) ($replySenderSuggestion ?? '') : (string) $defaultSender;
+$cachedReplyNumber = is_string($cachedReplyNumber ?? null) ? trim($cachedReplyNumber) : '';
+if (strlen($cachedReplyNumber) > 80) $cachedReplyNumber = '';
 $replyRules = is_array($autoReplyRules ?? null) ? $autoReplyRules : [];
 $scheduledRows = is_array($scheduledMessages ?? null) ? $scheduledMessages : [];
 $campaignRows = is_array($campaigns ?? null) ? $campaigns : [];
@@ -125,7 +127,7 @@ $activeViewLabel = $outboundViews[$activeView];
         <p class="field-help">Enter one or more recipients separated by commas or new lines. Group sends stop as a whole if any recipient has an active opt-out block.</p>
         <form action="<?= e(app_url('/app/outbound/message')) ?>" method="post" enctype="multipart/form-data" class="form-stack">
             <input type="hidden" name="_csrf" value="<?= e($csrfToken) ?>">
-            <?php if ($prefillSession !== ''): ?><input type="hidden" name="session_id" value="<?= e($prefillSession) ?>"><div class="notice notice-info">Replying in an existing conversation. Its participant list is checked again when the message is queued.</div><?php endif; ?>
+            <?php if ($prefillSession !== ''): ?><input type="hidden" name="session_id" value="<?= e($prefillSession) ?>"><div class="notice notice-info">Replying in an existing conversation. Its participant list is checked again when the message is queued.<br>Cached conversation number (normalized): <strong><?= $cachedReplyNumber !== '' ? e($cachedReplyNumber) : 'Unavailable' ?></strong>. This is cached information, not provider verification.</div><?php endif; ?>
             <div class="field-grid">
                 <div class="field"><label for="message_sender">From number</label><select id="message_sender" name="sms_number" required <?= $senderOptions === [] ? 'disabled' : '' ?><?= $prefillSession !== '' ? ' aria-describedby="message-sender-help"' : '' ?>><?php if ($prefillSession !== '' && $composeSender === ''): ?><option value="" selected disabled>Choose a sender number</option><?php endif; ?><?php $renderSenderOptions($composeSender); ?></select><?php if ($prefillSession !== '' && $composeSender === ''): ?><span id="message-sender-help" class="field-help">The cached conversation number has no unique assigned match. Choose and verify the sender before replying.</span><?php elseif ($prefillSession !== ''): ?><span id="message-sender-help" class="field-help">Suggested from the cached conversation number; verify before sending.</span><?php endif; ?></div>
                 <div class="field"><label for="message_schedule">Send at (optional)</label><input id="message_schedule" name="scheduled_local" type="datetime-local"><span class="field-help">Leave blank to send now; quiet hours may defer delivery. Future times use <?= e($preferences['timezone'] ?? 'UTC') ?> local time.</span></div>

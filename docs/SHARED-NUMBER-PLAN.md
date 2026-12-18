@@ -191,3 +191,9 @@ This is a usability safeguard, not server-side enforcement, provider evidence,
 or permission to send. The sender can still be changed; forged requests and
 existing queued work do not depend on browser validation. Server and worker
 checks remain as described above. Shared access remains disabled.
+
+The full reply composer displays the normalized cached conversation number when
+it is a valid bounded phone value, or “Unavailable” otherwise, so the user can
+compare it with the selected sender. This remains cached data and is not proof
+of provider routing. The focused [provider question worksheet](NETSAPIENS-SHARED-QUESTIONS.md)
+collects the documentation needed to resolve the remaining sync and routing gates.

@@ -1547,6 +1547,7 @@ $suite->run('inbox and outbound reply pages suggest only the matching assigned s
         preg_match('/<select class="inbox-reply-sender".*?<\\/select>/s', $inboxHtml, $match);
         $suite->true(isset($match[0]) && str_contains($match[0], 'value="15557654321" selected'));
         $outboundHtml = $outbound->index($compose)->body;
+        $suite->true(str_contains($outboundHtml, 'Cached conversation number (normalized): <strong>15557654321</strong>'));
         preg_match('/<select id="message_sender".*?<\\/select>/s', $outboundHtml, $match);
         $suite->true(isset($match[0]) && str_contains($match[0], 'value="15557654321" selected'));
         $pdo->exec("UPDATE sessions_cache SET smsani='' WHERE session_id='sender-ui'");
@@ -1557,6 +1558,11 @@ $suite->run('inbox and outbound reply pages suggest only the matching assigned s
         $outboundHtml = $outbound->index($compose)->body;
         preg_match('/<select id="message_sender".*?<\\/select>/s', $outboundHtml, $match);
         $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
+        $suite->true(str_contains($outboundHtml, 'Cached conversation number (normalized): <strong>Unavailable</strong>'));
+        $pdo->exec("UPDATE sessions_cache SET smsani='<script>alert(1)</script>' WHERE session_id='sender-ui'");
+        $outboundHtml = $outbound->index($compose)->body;
+        $suite->true(str_contains($outboundHtml, 'Cached conversation number (normalized): <strong>Unavailable</strong>'));
+        $suite->true(!str_contains($outboundHtml, '<script>alert(1)</script>'));
         $suite->same([], $provider->calls);
         $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM scheduled_messages')->fetchColumn());
     } finally { $_SESSION = $savedSession; }

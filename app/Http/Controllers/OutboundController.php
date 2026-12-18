@@ -87,6 +87,15 @@ final class OutboundController
         $replySenderSuggestion = is_array($composeContext)
             ? ReplySenderSuggestion::forSession((string) $composeContext['cached_sms_number'], $senders)
             : null;
+        $cachedReplyNumber = '';
+        $rawReplyNumber = is_array($composeContext) ? (string) $composeContext['cached_sms_number'] : '';
+        if ($rawReplyNumber !== '' && strlen($rawReplyNumber) <= 80) {
+            try {
+                $cachedReplyNumber = PhoneNumber::normalize($rawReplyNumber);
+            } catch (HttpException) {
+                // Do not present arbitrary provider data as a phone number.
+            }
+        }
 
         return $this->view->page('outbound', [
             'title' => $pageTitle,
@@ -98,6 +107,7 @@ final class OutboundController
             'flash' => Flash::take(),
             'senders' => $senders,
             'replySenderSuggestion' => $replySenderSuggestion,
+            'cachedReplyNumber' => $cachedReplyNumber,
             'preferences' => $preferences,
             'scheduledMessages' => $this->outbound->scheduledMessages($ownerId),
             'campaigns' => $this->outbound->campaigns($ownerId),
