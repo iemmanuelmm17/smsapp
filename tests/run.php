@@ -4,6 +4,7 @@ declare(strict_types=1);
 use SmsApp\Administration\SenderNumberCsv;
 use SmsApp\Administration\SharedNumberRevocation;
 use SmsApp\Administration\SharedNumberGrant;
+use SmsApp\Administration\SharedIdentityMembershipGrant;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -6422,6 +6423,82 @@ $suite->run('fixture shared number grant and audit roll back together', function
     $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
     $pdo->rollBack();
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture identity membership grants reject latent number access and require an active admin', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('membership-super','membership-super@example.invalid','hash','super_admin','active','now','now'),
+        ('membership-target','membership-target@example.invalid','hash','user','active','now','now'),
+        ('membership-admin','membership-admin@example.invalid','hash','admin','active','now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','second.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550004444','second.invalid','bob','second',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,1,'stale'),(3,2,'other');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'membership-fixture','example.invalid','15557654321','now','now')");
+    $membership = new SharedIdentityMembershipGrant($pdo);
+    $reader = new SharedArchiveReader($pdo);
+    $suite->same(null, $reader->resolveAccess(3,1));
+    $suite->throws(static fn () => $membership->grant(1,3,1));
+    $suite->throws(static fn () => $membership->grant(4,3,1));
+    $suite->throws(static fn () => $membership->grant(2,3,999));
+    $suite->throws(static fn () => $membership->grant(2,0,1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $membership->grant(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; UPDATE users SET status='disabled' WHERE id=3");
+    $suite->throws(static fn () => $membership->grant(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=3; UPDATE sms_numbers SET active=0 WHERE id=1");
+    try {
+        $membership->grant(2,3,1);
+        throw new RuntimeException('Expected stale assignment refusal');
+    } catch (HttpException $exception) {
+        $suite->same('membership_stale_assignments', $exception->publicCode);
+    }
+    $suite->same(null, $reader->resolveAccess(3,1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=3 AND sms_number_id=1');
+    $suite->same(true, $membership->grant(2,3,1,'192.0.2.3','fixture membership'));
+    $suite->same(false, $membership->grant(2,3,1));
+    $suite->same(null, $reader->resolveAccess(3,1)); // membership alone does not assign a number
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=2')->fetchColumn());
+    $audit = $pdo->query('SELECT actor_user_id,action,entity_type,entity_id,field_name,ip_hash,user_agent_hash FROM audit_log')->fetchAll(PDO::FETCH_ASSOC);
+    $suite->same([['actor_user_id'=>2,'action'=>'provider_identity.membership_granted','entity_type'=>'identity_membership',
+        'entity_id'=>'3:1','field_name'=>'membership','ip_hash'=>hash('sha256','192.0.2.3'),'user_agent_hash'=>hash('sha256','fixture membership')]], $audit);
+    $pdo->exec('UPDATE sms_numbers SET active=1 WHERE id=1');
+    $suite->same(true, (new SharedNumberGrant($pdo))->grant(2,3,1));
+    $suite->true($reader->resolveAccess(3,1) !== null);
+    $suite->same(false, $membership->grant(2,3,1)); // existing grant remains idempotent with assignments
+    $suite->same(false, $membership->grant(2,1,1)); // legacy mirrored membership not changed
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture identity membership grant and audit roll back together', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('membership-audit-super','membership-audit-super@example.invalid','hash','super_admin','active','now','now'),
+        ('membership-audit-user','membership-audit-user@example.invalid','hash','user','active','now','now');
+        CREATE TRIGGER membership_audit_failure BEFORE INSERT ON audit_log
+        WHEN NEW.action='provider_identity.membership_granted' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $membership = new SharedIdentityMembershipGrant($pdo);
+    $suite->throws(static fn () => $membership->grant(2,3,1));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET username='membership-caller-change' WHERE id=3");
+    $suite->throws(static fn () => $membership->grant(2,3,1));
+    $suite->true($pdo->inTransaction());
+    $suite->same('membership-caller-change', $pdo->query('SELECT username FROM users WHERE id=3')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER membership_audit_failure');
+    $pdo->beginTransaction();
+    $suite->same(true, $membership->grant(2,3,1));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=3')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
