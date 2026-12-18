@@ -204,3 +204,16 @@ The worker continues to submit the selected sender and original session ID; a
 fake-provider regression checks the outgoing request only, not real delivery or
 session selection. The warning neither blocks sending nor changes provider or
 shared-inbox behavior.
+
+### Super-admin shared access review
+
+The existing user-management page has a super-admin-only **Shared access review**
+tab. It displays stored identity membership and number-assignment records in a
+read-only snapshot, including disabled accounts, inactive numbers, and missing
+references. A legacy-linked membership is identified separately from additional
+membership records; assignment rows show whether an exact matching membership
+record exists. Each list is limited to its first 200 rows and visibly warns when
+truncated. No grants, revocations, exports or shared access are enabled by this
+tab. A membership match is not proof of provider authority, actual access,
+number equivalence or cutover readiness. Existing owner-scoped routes and legacy
+constraints remain unchanged.

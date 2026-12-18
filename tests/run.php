@@ -8658,6 +8658,87 @@ $suite->run('sender reassignment requires confirmation and revokes old access at
     } finally { $_SESSION = $oldSession; }
 });
 
+$suite->run('shared access review displays stored records without granting shared access', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('<review-user>','review@example.invalid','hash','user','disabled','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','bob','other',0,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'),(2,2,'now')");
+    $pdo->exec('PRAGMA foreign_keys=OFF');
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (999,999,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (999,999,'now')");
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    $directory = new \SmsApp\Administration\SharedAccessDirectory($pdo);
+    $pdo->exec('PRAGMA query_only=ON');
+    $result = $directory->inspect();
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(3, count($result['memberships']));
+    $suite->same(4, count($result['assignments']));
+    $suite->same(1, (int) $result['memberships'][0]['legacy_linked']);
+    $suite->same(0, (int) $result['memberships'][1]['legacy_linked']);
+    $suite->same(1, (int) $result['assignments'][1]['membership_found']);
+    $suite->same(0, (int) $result['assignments'][2]['membership_found']);
+    $suite->same(null, $result['memberships'][2]['username']);
+    $suite->same(null, $result['assignments'][3]['ns_number']);
+    $pdo->beginTransaction();
+    $directory->inspect();
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $saved = $_SESSION ?? [];
+    try {
+        $_SESSION = ['user_id'=>1,'auth_version'=>1,'last_activity'=>time()];
+        $view = new View(dirname(__DIR__) . '/app/views');
+        $controller = new UserAdminController($pdo,new Auth($pdo,new Csrf()),new PasswordHasher(),$view,'Test');
+        $request = new Request('GET','/admin/users',['tab'=>'shared-review'],[],[],'127.0.0.1','test');
+        $response = $controller->index($request);
+        $suite->same(200, $response->status);
+        $suite->true(str_contains($response->body, 'Shared inbox access is not enabled'));
+        $suite->true(str_contains($response->body, '&lt;review-user&gt;'));
+        $suite->true(!str_contains($response->body, '<review-user>'));
+        $suite->true(str_contains($response->body, 'Additional membership'));
+        $suite->true(str_contains($response->body, 'Legacy-linked'));
+        $suite->true(str_contains($response->body, 'inactive'));
+        $suite->true(str_contains($response->body, 'Missing account #999'));
+        $suite->true(str_contains($response->body, 'Missing identity #999'));
+        $suite->true(str_contains($response->body, 'Missing number #999'));
+        $suite->true(!str_contains($response->body, 'id="managed-users"'));
+        $suite->true(!str_contains($response->body, 'id="sender-numbers"'));
+        $suite->same(4, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers')->fetchColumn());
+        $pdo->exec('PRAGMA query_only=OFF');
+        $pdo->exec("UPDATE users SET status='active' WHERE id=2");
+        $_SESSION = ['user_id'=>2,'auth_version'=>1,'last_activity'=>time()];
+        $nonAdmin = new UserAdminController($pdo,new Auth($pdo,new Csrf()),new PasswordHasher(),$view,'Test');
+        $suite->throws(static fn () => $nonAdmin->index($request));
+    } finally { $_SESSION = $saved; }
+});
+
+$suite->run('shared access review caps rows and marks truncated lists', function () use ($suite): void {
+    $pdo = phase4Database();
+    $user = $pdo->prepare("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES (:name,:email,'hash','user','active','now','now')");
+    $membership = $pdo->prepare("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (:id,1,'now','now')");
+    $assignment = $pdo->prepare("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (:id,1,'now')");
+    for ($i=0; $i<200; $i++) {
+        $user->execute([':name'=>'review-cap-'.$i,':email'=>'review-cap-'.$i.'@example.invalid']);
+        $id = (int) $pdo->lastInsertId();
+        $membership->execute([':id'=>$id]); $assignment->execute([':id'=>$id]);
+    }
+    $result = (new \SmsApp\Administration\SharedAccessDirectory($pdo))->inspect();
+    $suite->same(200, count($result['memberships']));
+    $suite->same(200, count($result['assignments']));
+    $suite->same(true, $result['memberships_truncated']);
+    $suite->same(true, $result['assignments_truncated']);
+    $suite->same(1, (int) $result['memberships'][0]['user_id']);
+    $suite->same(200, (int) $result['memberships'][199]['user_id']);
+    $activeTab = 'shared-review'; $sharedAccessReview = $result; $csrfToken = 'test';
+    ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
+    $suite->true(str_contains($html, 'Only the first 200 membership records are shown.'));
+    $suite->true(str_contains($html, 'Only the first 200 assignment records are shown.'));
+});
+
 $suite->run('user management views separate accounts, creation, and sender actions', function () use ($suite): void {
     $render = static function (string $activeTab, int $reactivateNumberId = 0): string {
         $currentUser = ['id' => 1, 'timezone' => 'Asia/Manila'];

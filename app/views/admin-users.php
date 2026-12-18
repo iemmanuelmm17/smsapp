@@ -11,7 +11,10 @@ $senderFilters = is_array($senderFilters ?? null) ? $senderFilters : [];
 $senderExportQuery = http_build_query(array_filter($senderFilters, static fn ($value): bool => is_string($value) && $value !== ''), '', '&', PHP_QUERY_RFC3986);
 $senderExportUrl = app_url('/admin/sms-numbers/export' . ($senderExportQuery !== '' ? '?' . $senderExportQuery : ''));
 
-$activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create', 'register'], true) ? $activeTab : 'users';
+$activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create', 'register', 'shared-review'], true) ? $activeTab : 'users';
+$sharedAccessReview = is_array($sharedAccessReview ?? null) ? $sharedAccessReview : [];
+$reviewMemberships = is_array($sharedAccessReview['memberships'] ?? null) ? $sharedAccessReview['memberships'] : [];
+$reviewAssignments = is_array($sharedAccessReview['assignments'] ?? null) ? $sharedAccessReview['assignments'] : [];
 $reactivateNumber = null;
 foreach ($registeredNumbers as $number) {
     if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0)) {
@@ -46,6 +49,7 @@ $formatSender = static function (string $number): string {
     <nav class="user-admin-section-nav" aria-label="User management sections">
         <a href="<?= e(app_url('/admin/users')) ?>"<?= $activeTab === 'users' || $activeTab === 'create' ? ' aria-current="page"' : '' ?>>User accounts</a>
         <a href="<?= e(app_url('/admin/users?tab=senders')) ?>"<?= in_array($activeTab, ['senders', 'register'], true) ? ' aria-current="page"' : '' ?>>Sender numbers</a>
+        <a href="<?= e(app_url('/admin/users?tab=shared-review')) ?>"<?= $activeTab === 'shared-review' ? ' aria-current="page"' : '' ?>>Shared access review</a>
     </nav>
 
     <?php if ($userErrors !== []): ?>
@@ -54,6 +58,38 @@ $formatSender = static function (string $number): string {
             <p>Review the details below and try again.</p>
             <ul><?php foreach ($userErrors as $error): ?><li><?= e((string) $error) ?></li><?php endforeach; ?></ul>
         </div>
+    <?php endif; ?>
+
+    <?php if ($activeTab === 'shared-review'): ?>
+    <section class="panel user-admin-section" aria-labelledby="shared-review-heading">
+        <div class="panel-heading user-admin-panel-heading"><div><div class="eyebrow">Read-only preparation</div><h2 id="shared-review-heading">Shared access review</h2></div></div>
+        <div class="notice notice-info">Shared inbox access is not enabled. These are stored membership and assignment records, not proof of provider authorization or current inbox access. No changes can be made here.</div>
+        <h3>Identity memberships</h3>
+        <p class="user-admin-section-intro">Legacy-linked memberships mirror the current one-to-one link. Other memberships are preparation data and are not active shared inbox permissions.</p>
+        <?php if (($sharedAccessReview['memberships_truncated'] ?? false) === true): ?><p class="notice notice-warning" role="status">Only the first 200 membership records are shown. This list is incomplete.</p><?php endif; ?>
+        <?php if ($reviewMemberships === []): ?><p>No membership records found.</p><?php else: ?>
+        <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
+            <thead><tr><th scope="col">Account</th><th scope="col">Identity</th><th scope="col">Record</th></tr></thead><tbody>
+            <?php foreach ($reviewMemberships as $membership): ?>
+                <tr><td data-label="Account"><?= e((string) ($membership['username'] ?? ('Missing account #' . (int) $membership['user_id']))) ?><span class="user-admin-table-subtext"><?= e((string) ($membership['user_status'] ?? 'missing')) ?></span></td>
+                    <td data-label="Identity"><?= $membership['ns_user'] !== null && $membership['ns_domain'] !== null ? e((string) $membership['ns_user'] . '@' . (string) $membership['ns_domain']) : e('Missing identity #' . (int) $membership['identity_id']) ?></td>
+                    <td data-label="Record"><?= (int) $membership['legacy_linked'] === 1 ? 'Legacy-linked' : 'Additional membership' ?></td></tr>
+            <?php endforeach; ?></tbody>
+        </table></div><?php endif; ?>
+        <h3>Number assignments</h3>
+        <p class="user-admin-section-intro">A matching membership does not establish effective access. Inactive numbers and accounts are included.</p>
+        <?php if (($sharedAccessReview['assignments_truncated'] ?? false) === true): ?><p class="notice notice-warning" role="status">Only the first 200 assignment records are shown. This list is incomplete.</p><?php endif; ?>
+        <?php if ($reviewAssignments === []): ?><p>No assignment records found.</p><?php else: ?>
+        <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
+            <thead><tr><th scope="col">Account</th><th scope="col">Number</th><th scope="col">Provider identity</th><th scope="col">Membership record</th></tr></thead><tbody>
+            <?php foreach ($reviewAssignments as $assignment): ?>
+                <tr><td data-label="Account"><?= e((string) ($assignment['username'] ?? ('Missing account #' . (int) $assignment['user_id']))) ?><span class="user-admin-table-subtext"><?= e((string) ($assignment['user_status'] ?? 'missing')) ?></span></td>
+                    <td data-label="Number"><?= $assignment['ns_number'] !== null ? e($formatSender((string) $assignment['ns_number'])) : e('Missing number #' . (int) $assignment['sms_number_id']) ?><span class="user-admin-table-subtext"><?= $assignment['active'] === null ? 'missing' : ((int) $assignment['active'] === 1 ? 'active' : 'inactive') ?></span></td>
+                    <td data-label="Provider identity"><?= $assignment['owner_ns_user'] !== null && $assignment['ns_domain'] !== null ? e((string) $assignment['owner_ns_user'] . '@' . (string) $assignment['ns_domain']) : 'Unavailable' ?></td>
+                    <td data-label="Membership record"><?= (int) $assignment['membership_found'] === 1 ? 'Present' : 'Missing' ?></td></tr>
+            <?php endforeach; ?></tbody>
+        </table></div><?php endif; ?>
+    </section>
     <?php endif; ?>
 
     <?php if ($activeTab === 'users'): ?>

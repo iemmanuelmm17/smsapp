@@ -6,6 +6,7 @@ namespace SmsApp\Http\Controllers;
 use DateTimeZone;
 use SmsApp\Administration\SenderNumberCsv;
 use SmsApp\Administration\SharedNumberAssignments;
+use SmsApp\Administration\SharedAccessDirectory;
 use PDO;
 use PDOException;
 use SmsApp\Database\AuditLog;
@@ -35,7 +36,7 @@ final class UserAdminController
     {
         $actor = $this->auth->requireRole('super_admin');
         $tab = $request->query['tab'] ?? 'users';
-        $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create', 'register'], true) ? $tab : 'users';
+        $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create', 'register', 'shared-review'], true) ? $tab : 'users';
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
         return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request));
     }
@@ -485,6 +486,7 @@ final class UserAdminController
             'users' => $users,
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,
+            'sharedAccessReview' => $tab === 'shared-review' ? (new SharedAccessDirectory($this->pdo))->inspect() : null,
             'userFormValues' => $formValues,
             'timezones' => DateTimeZone::listIdentifiers(),
         ]);
