@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use SmsApp\Administration\SenderNumberCsv;
+use SmsApp\Administration\SharedNumberRevocation;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -6276,6 +6277,75 @@ $suite->run('shared archive unread counts fail closed above the aggregate limit'
     $suite->same(false, $pdo->inTransaction());
     $pdo->exec("UPDATE shared_conversations SET local_read_status='read' WHERE provider_session_id='count-limit-0'");
     $suite->same(['inbox'=>1000,'spam'=>0,'deleted'=>0], $counts->counts(1));
+});
+
+$suite->run('dormant shared number revocation requires an active super administrator and audits the pair', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('revoke-super','revoke-super@example.invalid','hash','super_admin','active','now','now'),
+        ('revoke-user','revoke-user@example.invalid','hash','user','active','now','now'),
+        ('revoke-admin','revoke-admin@example.invalid','hash','admin','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now'),(4,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,1,'now'),(4,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'revoke-fixture','example.invalid','15557654321','now','now')");
+    $service = new SharedNumberRevocation($pdo);
+    $reader = new SharedArchiveReader($pdo);
+    $suite->true($reader->resolveAccess(3,1) !== null);
+    $suite->throws(static fn () => $service->revoke(1,3,1));
+    $suite->throws(static fn () => $service->revoke(4,3,1));
+    $suite->throws(static fn () => $service->revoke(999,3,1));
+    $suite->throws(static fn () => $service->revoke(2,0,1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $service->revoke(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2");
+    $suite->same(true, $service->revoke(2,3,1,'192.0.2.1','fixture agent'));
+    $suite->same(null, $reader->resolveAccess(3,1));
+    $suite->true($reader->resolveAccess(4,1) !== null);
+    $suite->true($reader->resolveAccess(1,1) !== null);
+    $suite->same(false, $service->revoke(2,3,1));
+    $suite->same(false, $service->revoke(2,999,999));
+    $audit = $pdo->query('SELECT actor_user_id,action,entity_type,entity_id,field_name,ip_hash,user_agent_hash FROM audit_log')->fetchAll(PDO::FETCH_ASSOC);
+    $suite->same(1, count($audit));
+    $suite->same(['actor_user_id'=>2,'action'=>'sms_number.assignment_revoked','entity_type'=>'user_number',
+        'entity_id'=>'3:1','field_name'=>'assignment','ip_hash'=>hash('sha256','192.0.2.1'),'user_agent_hash'=>hash('sha256','fixture agent')], $audit[0]);
+    $suite->same(1, (int) $pdo->query('SELECT active FROM sms_numbers WHERE id=1')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
+    // Inconsistent memberships do not prevent removal of a stale assignment.
+    $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id=4 AND identity_id=1');
+    $suite->same(true, $service->revoke(2,4,1));
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('dormant shared number revocation rolls back if audit fails', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('audit-super','audit-super@example.invalid','hash','super_admin','active','now','now'),
+        ('audit-target','audit-target@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,1,'now');
+        CREATE TRIGGER revoke_audit_failure BEFORE INSERT ON audit_log
+        WHEN NEW.action='sms_number.assignment_revoked' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $service = new SharedNumberRevocation($pdo);
+    $suite->throws(static fn () => $service->revoke(2,3,1));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=1')->fetchColumn());
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET username='caller-change' WHERE id=3");
+    $suite->throws(static fn () => $service->revoke(2,3,1));
+    $suite->true($pdo->inTransaction());
+    $suite->same('caller-change', $pdo->query('SELECT username FROM users WHERE id=3')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=1')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER revoke_audit_failure');
+    $pdo->beginTransaction();
+    $suite->same(true, $service->revoke(2,3,1));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=1')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
