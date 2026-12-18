@@ -5545,6 +5545,55 @@ $suite->run('shared fixture withdrawal and archive access expose snapshot limits
     }
 });
 
+$suite->run('shared queued work inventory counts scoped prepared assignments without changing work', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('queue-disabled','disabled@example.invalid','hash','user','disabled','now','now'),
+        ('queue-other','other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15550003333','example.invalid','alice','inactive',0,'now','now'),
+        ('15550004444','example.invalid','alice','active',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now'),(3,3,'now');
+        INSERT INTO scheduled_messages (owner_user_id,sms_number,recipient_number,body,scheduled_at,timezone,status,created_at,updated_at) VALUES
+        (1,'15557654321','private','private body','now','UTC','queued','now','now'),
+        (1,'15550003333','private','private body','now','UTC','queued','now','now'),
+        (1,'15550004444','private','private body','now','UTC','queued','now','now'),
+        (2,'15557654321','private','private body','now','UTC','queued','now','now'),
+        (3,'15550004444','private','private body','now','UTC','queued','now','now'),
+        (1,'15557654321','private','private body','now','UTC','claimed','now','now'),
+        (1,'15557654321','private','private body','now','UTC','sent','now','now');
+        INSERT INTO campaigns (owner_user_id,name,sms_number,body,status,created_at,updated_at) VALUES
+        (1,'private','15557654321','private body','running','now','now'),
+        (3,'private','15550004444','private body','paused','now','now'),
+        (1,'private','15557654321','private body','draft','now','now');
+        INSERT INTO campaign_recipients (campaign_id,recipient_number,status,created_at,updated_at) VALUES
+        (1,'private-1','queued','now','now'),(1,'private-2','sending','now','now'),
+        (2,'private-3','queued','now','now'),(3,'private-4','queued','now','now')");
+    $before = (int) $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $inventory = new \SmsApp\Messaging\SharedQueuedWorkInventory($pdo);
+    $result = $inventory->inspect();
+    $suite->true($pdo->inTransaction()); $pdo->commit();
+    $suite->same(5, $result['scheduled_queued_total']);
+    $suite->same(4, $result['scheduled_queued_exact_assignment']);
+    $suite->same(1, $result['scheduled_queued_no_exact_assignment']);
+    $suite->same(1, $result['scheduled_queued_prepared_active_match']);
+    $suite->same(4, $result['scheduled_queued_no_prepared_active_match']);
+    $suite->same(1, $result['scheduled_claimed_prepared_active_match']);
+    $suite->same(2, $result['campaign_queued_recipients_total']);
+    $suite->same(2, $result['campaign_queued_recipients_exact_assignment']);
+    $suite->same(1, $result['campaign_queued_recipients_prepared_active_match']);
+    $suite->same(1, $result['campaign_sending_recipients_prepared_active_match']);
+    $suite->same(1, $result['other_campaign_queued_recipients_total']);
+    $suite->same(1, $result['other_campaign_queued_recipients_prepared_active_match']);
+    $suite->same(0, $result['other_campaign_sending_recipients_total']);
+    $suite->same($before, (int) $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->true(!str_contains((string) json_encode($result), 'private'));
+    $suite->true(!str_contains((string) json_encode($result), '15557654321'));
+    $suite->same(7, (int) $pdo->query('SELECT COUNT(*) FROM scheduled_messages')->fetchColumn());
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;

@@ -249,3 +249,25 @@ outcome without contacting SMTP. This is sequential in-memory coverage, not a
 production route, cross-process revocation guarantee, provider sync, actual
 email delivery, or staging acceptance. In particular, revocation after a real
 transport starts still needs an explicit policy and cannot recall a sent email.
+
+### Queued work and assignment inventory
+
+`php cli/shared-queued-work-inventory.php` reports aggregate stored queued and
+claimed scheduled-message rows and queued/sending campaign recipient rows,
+split by parent campaign status, from one read-only database snapshot. Each
+work row is counted once. For each category it counts rows with an exact-string
+sender assignment and those with a currently active user, active number and
+matching prepared identity membership; the two sets overlap. It does not print
+identifiers or contents. It intentionally does not normalize sender strings,
+and reports current state, not historical assignment or a prospective removal.
+Campaign recipients without a parent campaign are excluded; run the separate
+integrity checks and investigate any orphaned references. Draft/terminal parent
+statuses are counted separately, not assumed safe.
+
+This is not the legacy worker's authorization decision (legacy link, domain,
+compliance and many other checks are not modeled), a prediction of delivery, a
+revocation plan, or an operational queue drain. Claimed/sending status does not
+prove a transport request is or is not already in flight, and counts can change
+immediately after the snapshot. No jobs are cancelled or requeued. Live shared
+access still requires coordinated revocation, in-flight handling, notification,
+consent and rollback policies, plus staging acceptance.
