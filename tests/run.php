@@ -5851,6 +5851,65 @@ $suite->run('shared archive fixture notification queue deduplicates and rechecks
     $suite->same(false, $pdo->inTransaction());
 });
 
+$suite->run('shared fixture notification claims are token-bound and recheck eligibility', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','cancelled')),
+        claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id),
+        CHECK((status='claimed' AND claim_token IS NOT NULL) OR (status<>'claimed' AND claim_token IS NULL)));
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('claim-shared','claim-shared@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (1,1,'now','now'),(2,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'claim-fixture','example.invalid','15557654321','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at)
+        VALUES (1,'claim-message','inbound','private content','now','now','now')");
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->same(2, $queue->enqueue(1));
+    $claim = $queue->claim(2);
+    $suite->true(is_array($claim));
+    $suite->same(1, preg_match('/^[a-f0-9]{32}$/D', $claim['token']));
+    $suite->same(['user_id'=>2,'email'=>'claim-shared@example.invalid'], $claim['recipient']);
+    $suite->same(null, $queue->claim(2));
+    $suite->same(null, $queue->pendingRecipient(2));
+    $suite->same(false, $queue->cancelIfIneligible(2)); // claimed items are not silently changed
+    $suite->same($claim['recipient'], $queue->claimedRecipient(2, $claim['token']));
+    $wrongToken = $claim['token'] === str_repeat('0',32) ? str_repeat('1',32) : str_repeat('0',32);
+    $suite->same(null, $queue->claimedRecipient(2, $wrongToken));
+    $suite->same(false, $queue->release(2, $wrongToken));
+    $suite->same(false, $queue->release(2, 'bad-token'));
+    $pdo->beginTransaction();
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $queue->claimedRecipient(2, $claim['token']));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same($claim['recipient'], $queue->claimedRecipient(2, $claim['token']));
+    $pdo->exec("UPDATE users SET email='new-claim@example.invalid' WHERE id=2");
+    $suite->same(['user_id'=>2,'email'=>'new-claim@example.invalid'], $queue->claimedRecipient(2, $claim['token']));
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2');
+    $suite->same(null, $queue->claimedRecipient(2, $claim['token']));
+    $suite->same(true, $queue->release(2, $claim['token']));
+    $suite->same(false, $queue->release(2, $claim['token']));
+    $suite->same(null, $queue->claim(2));
+    $suite->same(true, $queue->cancelIfIneligible(2));
+    $pdo->exec('UPDATE notification_preferences SET email_enabled=1 WHERE owner_user_id=2');
+    $suite->same(null, $queue->claim(2));
+    $pdo->beginTransaction();
+    $claimOne = $queue->claim(1);
+    $suite->true(is_array($claimOne));
+    $pdo->rollBack();
+    $suite->same(null, $queue->claimedRecipient(1, $claimOne['token']));
+    $suite->same(['user_id'=>1,'email'=>'outbound-owner@example.invalid'], $queue->pendingRecipient(1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)

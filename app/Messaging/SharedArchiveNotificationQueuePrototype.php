@@ -10,8 +10,8 @@ use Throwable;
 /**
  * Test-fixture-only experiment. The fixture queue table is deliberately NOT
  * created by any migration. No route, webhook, worker, or SMTP path uses it.
- * Not a production queue: no claim, delivery, retry, production cancellation,
- * consent, history migration, cross-process recovery, or exactly-once guarantee exists.
+ * Not a production queue: no real delivery, retry, production cancellation,
+ * consent, history migration, claim expiry, crash recovery, or exactly-once guarantee exists.
  */
 final class SharedArchiveNotificationQueuePrototype
 {
@@ -65,6 +65,63 @@ final class SharedArchiveNotificationQueuePrototype
             $query->execute([':id'=>$fixtureId]);
             $row = $query->fetch(PDO::FETCH_ASSOC);
             return is_array($row) ? $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) : null;
+        });
+    }
+
+    /**
+     * Claim one explicit pending fixture row if currently eligible. The token
+     * is only a fixture ownership marker, not permission to send email. A
+     * caller-owned transaction must be rolled back on exceptions.
+     * @return array{token:string,recipient:array{user_id:int,email:string}}|null
+     */
+    public function claim(int $fixtureId): ?array
+    {
+        return $this->inTransaction(function () use ($fixtureId): ?array {
+            $this->assertFixture();
+            $recipient = $this->pendingRecipient($fixtureId);
+            if ($recipient === null) return null;
+            $token = bin2hex(random_bytes(16));
+            $query = $this->pdo->prepare(
+                "UPDATE fixture_shared_notification_queue SET status='claimed',claim_token=:token
+                 WHERE id=:id AND status='pending' AND claim_token IS NULL"
+            );
+            $query->execute([':token'=>$token, ':id'=>$fixtureId]);
+            return $query->rowCount() === 1 ? ['token'=>$token, 'recipient'=>$recipient] : null;
+        });
+    }
+
+    /**
+     * Recheck a token-bound claim at this transaction's snapshot. A successful
+     * result cannot prevent revocation immediately after this method returns.
+     * @return array{user_id:int,email:string}|null
+     */
+    public function claimedRecipient(int $fixtureId, string $token): ?array
+    {
+        return $this->inTransaction(function () use ($fixtureId, $token): ?array {
+            $this->assertFixture();
+            if ($fixtureId < 1 || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) return null;
+            $query = $this->pdo->prepare(
+                "SELECT shared_message_id,recipient_user_id FROM fixture_shared_notification_queue
+                 WHERE id=:id AND status='claimed' AND claim_token=:token LIMIT 1"
+            );
+            $query->execute([':id'=>$fixtureId, ':token'=>$token]);
+            $row = $query->fetch(PDO::FETCH_ASSOC);
+            return is_array($row) ? $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) : null;
+        });
+    }
+
+    /** Release only the matching fixture claim; this does not deliver or retry. */
+    public function release(int $fixtureId, string $token): bool
+    {
+        return $this->inTransaction(function () use ($fixtureId, $token): bool {
+            $this->assertFixture();
+            if ($fixtureId < 1 || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) return false;
+            $query = $this->pdo->prepare(
+                "UPDATE fixture_shared_notification_queue SET status='pending',claim_token=NULL
+                 WHERE id=:id AND status='claimed' AND claim_token=:token"
+            );
+            $query->execute([':id'=>$fixtureId, ':token'=>$token]);
+            return $query->rowCount() === 1;
         });
     }
 
