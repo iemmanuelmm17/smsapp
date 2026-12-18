@@ -27,6 +27,7 @@ use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
+use SmsApp\Messaging\SharedArchiveReader;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedSyncReadiness;
@@ -4891,6 +4892,111 @@ $suite->run('legacy reconciliation preserves provider fields and does not prove 
     $suite->same('', $updated['to_num']); $suite->same('delivered', $updated['status']);
     $suite->same('2026-01-02T05:00:00Z', $updated['status_updated_at']);
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive reader enforces number access, paginates tied timestamps, and verifies staged media', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('shared','shared@example.invalid','hash','user','active','now','now'),
+        ('other','other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','example.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550003333','example.invalid','alice','private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,last_status,created_at,updated_at) VALUES
+        (1,'example.invalid','archive-shared','15550002222','+1 (555) 765-4321','unread','now','now'),
+        (1,'example.invalid','archive-private','15550002222','15550003333','unread','now','now')");
+    $insertMessage = $pdo->prepare("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,type,status,text,from_num,to_num,occurred_at,created_at,updated_at)
+        VALUES (1,:session,:id,:direction,:type,'sent',:text,'15550002222','15557654321',:time,'now','now')");
+    $insertMessage->execute([':session'=>'archive-shared',':id'=>'tie-1',':direction'=>'inbound',':type'=>'sms',':text'=>'first at second',':time'=>'2026-01-02 03:04:05']);
+    $insertMessage->execute([':session'=>'archive-shared',':id'=>'tie-2',':direction'=>'outbound',':type'=>'sms',':text'=>'second at second',':time'=>'2026-01-02T03:04:05']);
+    $insertMessage->execute([':session'=>'archive-shared',':id'=>'tie-3',':direction'=>'inbound',':type'=>'mms',':text'=>'third at second',':time'=>'2026-01-02 03:04:05']);
+    $mediaLegacyMessageId = (int) $pdo->lastInsertId();
+    $insertMessage->execute([':session'=>'archive-shared',':id'=>'newer-4',':direction'=>'outbound',':type'=>'sms',':text'=>'newest message',':time'=>'2026-01-02 03:04:06']);
+    $insertMessage->execute([':session'=>'archive-private',':id'=>'private-1',':direction'=>'inbound',':type'=>'sms',':text'=>'private body',':time'=>'2026-01-02 03:04:05']);
+    $privateLegacyMessageId = (int) $pdo->lastInsertId();
+
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-archive-reader-' . bin2hex(random_bytes(8));
+    $source = $root . DIRECTORY_SEPARATOR . 'source';
+    $stage = $root . DIRECTORY_SEPARATOR . 'stage';
+    $sourceDir = $source . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'media' . DIRECTORY_SEPARATOR . '1';
+    if (!mkdir($sourceDir, 0700, true) || !mkdir($stage, 0700, true)) {
+        throw new RuntimeException('Could not create reader fixture.');
+    }
+    $remove = static function (string $path) use (&$remove): void {
+        if (is_dir($path) && !is_link($path)) {
+            foreach (scandir($path) ?: [] as $entry) {
+                if ($entry !== '.' && $entry !== '..') {
+                    $remove($path . DIRECTORY_SEPARATOR . $entry);
+                }
+            }
+            @rmdir($path);
+        } else {
+            @unlink($path);
+        }
+    };
+
+    try {
+        $mediaInsert = $pdo->prepare("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at)
+            VALUES (1,:message,:name,'image/jpeg','jpg',:original,:compressed,:thumb,8,10,:hash,'now')");
+        foreach ([[1, $mediaLegacyMessageId, 'shared photo.jpg'], [2, $privateLegacyMessageId, 'private.jpg']] as [$i, $msgId, $name]) {
+            $token = str_repeat((string) $i, 32);
+            $prefix = 'storage/media/1/' . $token;
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-original.jpg', 'original');
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-compressed.jpg', 'compress0' . $i);
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-thumb.jpg', 'thumb' . $i);
+            $mediaInsert->execute([
+                ':message' => $msgId,
+                ':name' => $name,
+                ':original' => $prefix . '-original.jpg',
+                ':compressed' => $prefix . '-compressed.jpg',
+                ':thumb' => $prefix . '-thumb.jpg',
+                ':hash' => hash('sha256', 'compress0' . $i),
+            ]);
+        }
+        $pdo->exec("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,$mediaLegacyMessageId,1,'now')");
+
+        $backfill = new SharedHistoryBackfill($pdo, new SharedMediaStager($source, $stage));
+        $sharedCopy = $backfill->copy(1, 'archive-shared');
+        $privateCopy = $backfill->copy(1, 'archive-private');
+
+        $reader = new SharedArchiveReader($pdo, $stage);
+        $pageOne = $reader->thread(2, $sharedCopy['conversation_id'], [], null, 2);
+        $suite->same(1, $pageOne['conversation']['sms_number_id']);
+        $suite->same(['tie-3', 'newer-4'], array_column($pageOne['messages'], 'ns_message_id'));
+        $suite->same(1, count($pageOne['messages'][0]['media_files']));
+        $suite->true($pageOne['has_older']);
+        $pageTwo = $reader->thread(2, $sharedCopy['conversation_id'], [], $pageOne['older_cursor'], 2);
+        $suite->same(['tie-1', 'tie-2'], array_column($pageTwo['messages'], 'ns_message_id'));
+        $suite->same(false, $pageTwo['has_older']);
+        $suite->same($pageOne['messages'], $reader->thread(1, $sharedCopy['conversation_id'], [], null, 2)['messages']);
+
+        $sharedMediaId = $pageOne['messages'][0]['media_files'][0]['id'];
+        $privateMediaId = (int) $pdo->query('SELECT id FROM shared_media_archive WHERE legacy_media_id=2')->fetchColumn();
+        $suite->same('thumb1', $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId)['bytes'] ?? null);
+        $download = $reader->mediaDownload(2, $sharedCopy['conversation_id'], $sharedMediaId);
+        $suite->same('compress01', $download['bytes'] ?? null);
+        $suite->same('shared photo.jpg', $download['filename'] ?? null);
+        $suite->throws(static fn () => $reader->mediaDownload(2, $sharedCopy['conversation_id'], $privateMediaId));
+        $suite->throws(static fn () => $reader->thread(2, $privateCopy['conversation_id']));
+        $suite->throws(static fn () => $reader->thread(3, $sharedCopy['conversation_id']));
+        $suite->throws(static fn () => $reader->thread(2, $sharedCopy['conversation_id'], [], 'bad!'));
+
+        // Corrupting the staged asset fails closed instead of serving unverified bytes.
+        file_put_contents($stage . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'compressed.jpg', 'tampered!!');
+        $suite->same(null, $reader->mediaDownload(2, $sharedCopy['conversation_id'], $sharedMediaId));
+        $suite->same([], $reader->thread(2, $sharedCopy['conversation_id'], [], null, 2)['messages'][0]['media_files']);
+        file_put_contents($stage . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'compressed.jpg', 'compress01');
+
+        $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+        $suite->throws(static fn () => $reader->thread(2, $sharedCopy['conversation_id']));
+        $suite->throws(static fn () => $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId));
+        $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+        $suite->throws(static fn () => $reader->thread(2, $sharedCopy['conversation_id']));
+        $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+    } finally {
+        $remove($root);
+    }
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
