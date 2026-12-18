@@ -289,3 +289,18 @@ zero queued/claimed scheduled rows and zero queued/sending campaign recipients
 in all reported parent-status categories. That describes only that instant and
 the inventory's stated scope; it does not establish a durable drain or cutover
 readiness.
+
+`FixtureSharedWithdrawalReconciliation` composes fixture withdrawal and explicit
+notification reconciliation in one transaction (or a caller savepoint). It
+checks each selected fixture row belongs to the target account and identity,
+and, for number-only withdrawals, to a selected number. A failure rolls back
+assignment removal, its audit entry and fixture changes together. Removing the
+whole membership permits selected rows for that identity; sending/uncertain work
+still remains untouched. Tests cover scope rejection, injected failures,
+caller rollback and isolation of another user and number.
+
+This remains an isolated test experiment, **not** a production revocation path:
+no route calls it, no migration creates its fixture queue, explicit IDs do not
+establish complete discovery, and it cannot cancel SMTP or other real queued
+work. It does not authenticate a caller, establish provider authority or solve
+revocation versus in-flight transport. Do not use it on production data.

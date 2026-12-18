@@ -6590,6 +6590,74 @@ $suite->run('shared archive readiness treats empty archives as vacuous and check
     $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
 });
 
+$suite->run('fixture withdrawal and scoped notification reconciliation are atomic', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('withdraw-fixture','withdraw@example.invalid','hash','user','active','now','now'),
+        ('withdraw-other','other@example.invalid','hash','user','active','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','second',1,'now','now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY, shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id),
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','sending','uncertain','sent','cancelled')),
+        claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id));
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at) VALUES
+        (1,1,'atomic-first','example.invalid','15557654321','now','now'),
+        (1,2,'atomic-second','example.invalid','15550003333','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
+        (1,'atomic-a','inbound','private','now','now','now'),(2,'atomic-b','inbound','private','now','now','now'),
+        (1,'atomic-c','inbound','private','now','now','now');
+        INSERT INTO fixture_shared_notification_queue (id,shared_message_id,recipient_user_id,status,claim_token,created_at) VALUES
+        (1,1,2,'pending',NULL,'now'),(2,2,2,'pending',NULL,'now'),
+        (3,1,3,'pending',NULL,'now'),(4,3,2,'sending','0123456789abcdef0123456789abcdef','now')");
+    $provision = new SharedAccessProvisioning($pdo);
+    $provision->grant(1,2,1,[1,2]); $provision->grant(1,3,1,[1]);
+    $operation = new \SmsApp\Administration\FixtureSharedWithdrawalReconciliation($pdo);
+    $audit = (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn();
+    $suite->throws(static fn () => $operation->run(3,2,1,[1],false,[1]));
+    foreach ([[2],[3],[999]] as $wrongScope) {
+        $suite->throws(static fn () => $operation->run(1,2,1,[1],false,$wrongScope));
+    }
+    $suite->throws(static fn () => $operation->run(1,2,1,[1],false,array_fill(0,101,1)));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2 AND sms_number_id=1')->fetchColumn());
+    $suite->same($audit, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->exec("CREATE TRIGGER fail_fixture_reconcile BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'injected fixture failure'); END");
+    $suite->throws(static fn () => $operation->run(1,2,1,[1],false,[1,4]));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2 AND sms_number_id=1')->fetchColumn());
+    $suite->same($audit, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->beginTransaction();
+    $suite->throws(static fn () => $operation->run(1,2,1,[1],false,[1]));
+    $suite->true($pdo->inTransaction());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2 AND sms_number_id=1')->fetchColumn());
+    $suite->same($audit, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->rollBack();
+    $pdo->exec('DROP TRIGGER fail_fixture_reconcile');
+    $expected = ['withdrawal'=>['assignments_removed'=>1,'membership_removed'=>false],
+        'notifications'=>['examined'=>2,'cancelled'=>1,'eligible'=>0,'skipped'=>1]];
+    $pdo->beginTransaction();
+    $suite->same($expected, $operation->run(1,2,1,[1],false,[1,4,1]));
+    $suite->same('cancelled', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $suite->same($audit, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same($expected, $operation->run(1,2,1,[1],false,[1,4]));
+    $suite->same('sending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=4')->fetchColumn());
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=2')->fetchColumn());
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=3')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2 AND sms_number_id=2')->fetchColumn());
+    $suite->same(['withdrawal'=>['assignments_removed'=>1,'membership_removed'=>true],
+        'notifications'=>['examined'=>2,'cancelled'=>1,'eligible'=>0,'skipped'=>1]],
+        $operation->run(1,2,1,[2],true,[1,2]));
+    $suite->same('cancelled', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=2')->fetchColumn());
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=3')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('fixture notification batch reconciles ineligible pending and claims without touching started work', function () use ($suite): void {
     $pdo = phase4Database();
     $queue = new SharedArchiveNotificationQueuePrototype($pdo);
