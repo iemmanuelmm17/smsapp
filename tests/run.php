@@ -23,6 +23,7 @@ use SmsApp\Http\Controllers\WebhookController;
 use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\ContactsService;
 use SmsApp\Messaging\CanonicalHistoryResolver;
+use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
 use SmsApp\Messaging\NotificationService;
@@ -4703,6 +4704,34 @@ $suite->run('canonical history resolver anchors existing history without authori
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM messages WHERE ns_message_id = 'canonical-test'")->fetchColumn());
 });
 
+$suite->run('canonical history inventory counts legacy state and unresolved rows without changes', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo, 1, 'inventory-good', 'private', '15550002222', '15557654321');
+    insertPhase5InboundMessage($pdo, 1, 'inventory-missing', 'private', '15550002222', '');
+    insertPhase5InboundMessage($pdo, 1, 'inventory-domain', 'private', '15550002222', '15557654321', 'wrong.invalid');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread', local_deleted_at='now' WHERE session_id='phase5-session-inventory-good'");
+    $pdo->exec('PRAGMA query_only = ON');
+    $pdo->beginTransaction();
+    $inventory = new CanonicalHistoryInventory($pdo);
+    $result = $inventory->inspect();
+    $suite->same(3, $result['session_rows']);
+    $suite->same(1, $result['resolved']);
+    $suite->same(1, $result['invalid_number']);
+    $suite->same(1, $result['domain_mismatch']);
+    $suite->same(3, $result['message_rows']);
+    $suite->same(1, $result['locally_deleted_sessions']);
+    $suite->same(1, $result['local_read_overrides']);
+    $suite->same($result, $inventory->inspect());
+    $suite->throws(static fn () => $pdo->exec('DELETE FROM sessions_cache'));
+    $pdo->commit();
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM sessions_cache')->fetchColumn());
+    $pdo->exec('PRAGMA query_only = OFF');
+    $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id=1');
+    $suite->same(2, $inventory->inspect()['missing_membership']);
+    $pdo->exec('DELETE FROM user_ns_links WHERE user_id=1');
+    $suite->same(3, $inventory->inspect()['missing_owner_link']);
+});
+
 $suite->run('shared identity test fixtures accept Windows and Unix migration line endings', function () use ($suite): void {
     $sql = (string) file_get_contents(dirname(__DIR__) . '/database/migrations/001_core.sql');
     $unix = str_replace("\r\n", "\n", $sql);
@@ -4752,6 +4781,9 @@ $suite->run('unified inbox directory paginates authorized conversations across i
     $aliceIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
     $bobIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='bob'")->fetchColumn();
     $suite->same(['status' => 'duplicate_owners'], $canonical->resolve($aliceIdentity, 'duplicate'));
+    $inventory = (new CanonicalHistoryInventory($pdo))->inspect();
+    $suite->same(2, $inventory['duplicate_owners']); // counts both conflicting session rows
+    $suite->same(1, $inventory['invalid_number']);
     $suite->same(['status' => 'resolved', 'owner_user_id' => 3, 'sms_number_id' => 1], $canonical->resolve($aliceIdentity, 'same'));
     $suite->same(['status' => 'resolved', 'owner_user_id' => 2, 'sms_number_id' => 2], $canonical->resolve($bobIdentity, 'same'));
     $pdo->exec("DELETE FROM provider_identity_memberships WHERE user_id=1 AND identity_id=$aliceIdentity");
