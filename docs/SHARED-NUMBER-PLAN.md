@@ -76,3 +76,28 @@ cancellation after regrant and that a repeat copy refuses changed archive
 state. This is an in-memory test only: the queue is test-created, no provider
 or SMTP call occurs, and point-in-time checks do not settle delivery races.
 It does not complete any phase or authorize a staging cutover.
+
+### Consent and opt-out migration investigation
+
+Existing consent and opt-out records are owner-scoped, and the live outbound,
+worker and automation paths still check the acting owner's exact sender/recipient
+strings. Before designing shared sending, `php cli/shared-consent-inventory.php`
+can report aggregate candidate overlaps. It reads all owners, including inactive
+ones and owners with no current membership; formatting and 10/11-digit NANP
+numbers are folded only to identify candidates. It compares legacy block state
+per exact spelling, using the same latest-consent ordering and SQLite opt-out
+comparison as the existing owner check. A nonblock includes unknown history and
+is **not** an opt-in or authorization. Variants for one owner are counted
+separately; cross-owner disagreement is diagnostic and cannot establish that
+numbers, identities, timezones, consent scope or historical ownership are the
+same. Invalid numbers are counted but excluded from candidate pairs. Owners
+with no records do not appear. The command outputs aggregate counts only, makes
+no writes and holds its candidate index in memory for the read transaction;
+run on a staging copy during a quiet period with appropriate resources.
+
+These observations must not be used to merge records, clear opt-outs, infer
+consent, send messages, or activate shared access. A future policy must address
+historical number transfer, provenance, conflicting records and timestamps,
+retention, legal consent scope, concurrent changes and worker rechecks before
+integrating with manual sends, campaigns and automation. No policy or production
+behavior is changed by this inventory.

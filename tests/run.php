@@ -4933,6 +4933,64 @@ $suite->run('legacy reconciliation preserves provider fields and does not prove 
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared consent inventory detects candidate cross-owner conflicts without inferring consent', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES ('consent-other','other@example.invalid','hash','user','disabled','now','now');
+        INSERT INTO consent_log (owner_user_id,sms_number,remote_number,consent_status,source,occurred_at,retained_until) VALUES
+        (1,'15557654321','15550002222','opted_in','manual','2026-01-01','later'),
+        (1,'15557654321','15550002222','revoked','manual','2026-01-02','later'),
+        (2,'+1 (555) 765-4321','5550002222','opted_in','manual','2026-01-03','later'),
+        (1,'15557654321','15550003333','opted_out','manual','2026-01-01','later'),
+        (1,'15557654321','15550003333','opted_in','manual','2026-01-01','later'),
+        (2,'15557654321','15550003333','opted_in','manual','2026-01-01','later'),
+        (2,'not-a-number','15550003333','opted_out','manual','2026-01-01','later');
+        INSERT INTO opt_outs (owner_user_id,sms_number,remote_number,source,opted_out_at,opted_in_at,created_at,updated_at) VALUES
+        (1,'15557654321','15550003333','manual','2026-01-01',NULL,'now','now'),
+        (1,'+1 555 765 4321','5550003333','manual','2026-01-01','2026-01-02','now','now'),
+        (2,'bad','15550002222','manual','2026-01-01',NULL,'now','now')");
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\SharedConsentInventory($pdo))->inspect();
+    $pdo->commit();
+    $suite->same(7, $result['consent_rows']);
+    $suite->same(3, $result['opt_out_rows']);
+    $suite->same(1, $result['consent_rows_invalid_number']);
+    $suite->same(1, $result['opt_out_rows_invalid_number']);
+    $suite->same(2, $result['valid_normalized_pairs']);
+    $suite->same(5, $result['valid_owner_exact_pairs']);
+    $suite->same(2, $result['pairs_with_multiple_owners']);
+    $suite->same(2, $result['multi_owner_pairs_with_block']);
+    $suite->same(2, $result['multi_owner_pairs_with_block_and_nonblock']);
+    $suite->same(1, $result['pairs_with_multiple_exact_representations_for_one_owner']);
+    $suite->same(false, $pdo->inTransaction());
+});
+
+$suite->run('shared consent inventory does not treat one owner or absent history as another owner consent', function () use ($suite): void {
+    $pdo = phase4Database();
+    $inventory = new \SmsApp\Messaging\SharedConsentInventory($pdo);
+    $suite->same(0, $inventory->inspect()['valid_normalized_pairs']);
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES ('absent-consent','absent@example.invalid','hash','user','active','now','now');
+        INSERT INTO consent_log (owner_user_id,sms_number,remote_number,consent_status,source,occurred_at,retained_until) VALUES
+        (1,'15557654321','15550002222','revoked','manual','2026-01-01','later'),
+        (1,'+1 555 765 4321','5550002222','opted_in','manual','2026-01-02','later')");
+    $counts = $inventory->inspect();
+    $suite->same(1, $counts['valid_normalized_pairs']);
+    $suite->same(1, $counts['pairs_with_multiple_exact_representations_for_one_owner']);
+    $suite->same(0, $counts['pairs_with_multiple_owners']);
+    $suite->same(0, $counts['multi_owner_pairs_with_block_and_nonblock']);
+    $pdo->exec("INSERT INTO consent_log (owner_user_id,sms_number,remote_number,consent_status,source,occurred_at,retained_until)
+        VALUES (2,'15557654321','15550002222','revoked','manual','2026-01-03','later')");
+    $counts = $inventory->inspect();
+    $suite->same(1, $counts['pairs_with_multiple_owners']);
+    $suite->same(1, $counts['multi_owner_pairs_with_block_and_nonblock']); // different owner vs alternate exact spelling
+    $pdo->exec("UPDATE consent_log SET consent_status='revoked' WHERE consent_status='opted_in'");
+    $counts = $inventory->inspect();
+    $suite->same(1, $counts['multi_owner_pairs_with_block']);
+    $suite->same(0, $counts['multi_owner_pairs_with_block_and_nonblock']);
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
