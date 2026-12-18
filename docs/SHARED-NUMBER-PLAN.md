@@ -212,8 +212,10 @@ tab. It displays stored identity membership and number-assignment records in a
 read-only snapshot, including disabled accounts, inactive numbers, and missing
 references. A legacy-linked membership is identified separately from additional
 membership records; assignment rows show whether an exact matching membership
-record exists. Each list is limited to its first 200 rows and visibly warns when
-truncated. No grants, revocations, exports or shared access are enabled by this
+record exists. Each list is independently paginated in batches of up to 200
+records, with next/first navigation. Each page uses a consistent read snapshot,
+but changes between requests can alter the results; cursors are positions, not
+authorization tokens. No grants, revocations, exports or shared access are enabled by this
 tab. A membership match is not proof of provider authority, actual access,
 number equivalence or cutover readiness. Existing owner-scoped routes and legacy
 constraints remain unchanged.

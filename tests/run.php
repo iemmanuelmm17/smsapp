@@ -8706,16 +8706,32 @@ $suite->run('shared access review displays stored records without granting share
         $suite->true(str_contains($response->body, 'Missing number #999'));
         $suite->true(!str_contains($response->body, 'id="managed-users"'));
         $suite->true(!str_contains($response->body, 'id="sender-numbers"'));
+        $paged = new Request('GET','/admin/users', ['tab'=>'shared-review','membership_after'=>'1:1','assignment_after'=>'1:1'], [], [], '127.0.0.1','test');
+        $pagedResponse = $controller->index($paged);
+        $suite->same(200, $pagedResponse->status);
+        $suite->true(str_contains($pagedResponse->body, 'First memberships'));
+        $suite->true(str_contains($pagedResponse->body, 'First assignments'));
+        $suite->true(str_contains($pagedResponse->body, '&lt;review-user&gt;'));
+        foreach (['not-a-cursor', ['1:1']] as $invalid) {
+            $bad = new Request('GET','/admin/users', ['tab'=>'shared-review','membership_after'=>$invalid], [], [], '127.0.0.1','test');
+            try {
+                $controller->index($bad);
+                throw new RuntimeException('Expected invalid cursor');
+            } catch (HttpException $exception) {
+                $suite->same('invalid_shared_review_cursor', $exception->publicCode);
+            }
+        }
         $suite->same(4, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers')->fetchColumn());
         $pdo->exec('PRAGMA query_only=OFF');
         $pdo->exec("UPDATE users SET status='active' WHERE id=2");
         $_SESSION = ['user_id'=>2,'auth_version'=>1,'last_activity'=>time()];
         $nonAdmin = new UserAdminController($pdo,new Auth($pdo,new Csrf()),new PasswordHasher(),$view,'Test');
         $suite->throws(static fn () => $nonAdmin->index($request));
+        $suite->throws(static fn () => $nonAdmin->index($paged));
     } finally { $_SESSION = $saved; }
 });
 
-$suite->run('shared access review caps rows and marks truncated lists', function () use ($suite): void {
+$suite->run('shared access review independently pages stable keys and rejects malformed cursors', function () use ($suite): void {
     $pdo = phase4Database();
     $user = $pdo->prepare("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
         VALUES (:name,:email,'hash','user','active','now','now')");
@@ -8726,17 +8742,48 @@ $suite->run('shared access review caps rows and marks truncated lists', function
         $id = (int) $pdo->lastInsertId();
         $membership->execute([':id'=>$id]); $assignment->execute([':id'=>$id]);
     }
-    $result = (new \SmsApp\Administration\SharedAccessDirectory($pdo))->inspect();
+    $pdo->exec("INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','example.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (200,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+            VALUES ('15550003333','example.invalid','bob','Other',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (200,2,'now')");
+    $directory = new \SmsApp\Administration\SharedAccessDirectory($pdo);
+    $result = $directory->inspect();
     $suite->same(200, count($result['memberships']));
     $suite->same(200, count($result['assignments']));
-    $suite->same(true, $result['memberships_truncated']);
-    $suite->same(true, $result['assignments_truncated']);
+    $suite->same('200:1', $result['memberships_next']);
+    $suite->same('200:1', $result['assignments_next']);
     $suite->same(1, (int) $result['memberships'][0]['user_id']);
     $suite->same(200, (int) $result['memberships'][199]['user_id']);
+    $nextMembers = $directory->inspect($result['memberships_next'],null);
+    $suite->same(2, count($nextMembers['memberships']));
+    $suite->same(200, (int) $nextMembers['memberships'][0]['user_id']);
+    $suite->same(2, (int) $nextMembers['memberships'][0]['identity_id']);
+    $suite->same(null, $nextMembers['memberships_next']);
+    $suite->same(200, count($nextMembers['assignments']));
+    $nextAssignments = $directory->inspect(null,$result['assignments_next']);
+    $suite->same(2, count($nextAssignments['assignments']));
+    $suite->same(200, (int) $nextAssignments['assignments'][0]['user_id']);
+    $suite->same(2, (int) $nextAssignments['assignments'][0]['sms_number_id']);
+    $suite->same(null, $nextAssignments['assignments_next']);
+    $suite->same(200, count($nextAssignments['memberships']));
+    $suite->same(200, count($directory->inspect('-1:-1', null)['memberships']));
+    foreach (['abc','1:2 OR 1=1','1:','01:1','999999999999999999999:1', str_repeat('1',50)] as $invalid) {
+        $suite->throws(static fn () => $directory->inspect($invalid,null));
+    }
+    $suite->same(false, $pdo->inTransaction());
     $activeTab = 'shared-review'; $sharedAccessReview = $result; $csrfToken = 'test';
+    $reviewCursors = ['memberships'=>null,'assignments'=>null];
     ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
-    $suite->true(str_contains($html, 'Only the first 200 membership records are shown.'));
-    $suite->true(str_contains($html, 'Only the first 200 assignment records are shown.'));
+    $suite->true(str_contains($html, 'membership_after=200%3A1'));
+    $suite->true(str_contains($html, 'assignment_after=200%3A1'));
+    $sharedAccessReview = $directory->inspect('200:1','200:1');
+    $reviewCursors = ['memberships'=>'200:1','assignments'=>'200:1'];
+    ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
+    $suite->true(str_contains($html, 'First memberships'));
+    $suite->true(str_contains($html, 'First assignments'));
+    $suite->true(str_contains($html, 'assignment_after=200%3A1#review-memberships'));
+    $suite->true(str_contains($html, 'membership_after=200%3A1#review-assignments'));
 });
 
 $suite->run('user management views separate accounts, creation, and sender actions', function () use ($suite): void {

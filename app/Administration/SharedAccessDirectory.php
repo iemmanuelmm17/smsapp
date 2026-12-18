@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace SmsApp\Administration;
 
 use PDO;
+use SmsApp\Support\HttpException;
 use Throwable;
 
 /** Read-only view of stored preparation data; never an authorization decision. */
@@ -14,25 +15,36 @@ final class SharedAccessDirectory
     public function __construct(private readonly PDO $pdo) {}
 
     /**
-     * The first 200 rows of each list, ordered by stable numeric IDs. Explicitly
-     * indicate truncation; neither list is a complete integrity or access audit.
-     * @return array{memberships:list<array<string,mixed>>,memberships_truncated:bool,assignments:list<array<string,mixed>>,assignments_truncated:bool}
+     * Independently page by stable (user ID, identity/number ID) keys. Each call
+     * reads one snapshot, but later pages may reflect concurrent changes.
+     * Cursors are positions, not authorization tokens or integrity proofs.
+     * @return array{memberships:list<array<string,mixed>>,memberships_next:?string,assignments:list<array<string,mixed>>,assignments_next:?string}
      */
-    public function inspect(): array
+    public function inspect(?string $membershipCursor = null, ?string $assignmentCursor = null): array
     {
+        $membershipAfter = self::parseCursor($membershipCursor);
+        $assignmentAfter = self::parseCursor($assignmentCursor);
         $owns = !$this->pdo->inTransaction();
         if ($owns) $this->pdo->beginTransaction();
         try {
-            $memberships = $this->pdo->query(
+            $membershipsQuery = $this->pdo->prepare(
                 "SELECT m.user_id,m.identity_id,u.username,u.status AS user_status,i.ns_user,i.ns_domain,
                     CASE WHEN l.user_id IS NOT NULL THEN 1 ELSE 0 END AS legacy_linked
                  FROM provider_identity_memberships m
                  LEFT JOIN users u ON u.id=m.user_id
                  LEFT JOIN provider_identities i ON i.id=m.identity_id
-                 LEFT JOIN user_ns_links l ON l.user_id=m.user_id AND l.ns_user=i.ns_user AND l.ns_domain=i.ns_domain
-                 ORDER BY m.user_id,m.identity_id LIMIT " . (self::LIMIT + 1)
-            )->fetchAll(PDO::FETCH_ASSOC);
-            $assignments = $this->pdo->query(
+                 LEFT JOIN user_ns_links l ON l.user_id=m.user_id AND l.ns_user=i.ns_user AND l.ns_domain=i.ns_domain"
+                 . ($membershipAfter === null ? '' : ' WHERE (m.user_id > :user_after OR (m.user_id = :user_equal AND m.identity_id > :identity_after))') .
+                 ' ORDER BY m.user_id,m.identity_id LIMIT ' . (self::LIMIT + 1)
+            );
+            if ($membershipAfter !== null) {
+                $membershipsQuery->bindValue(':user_after', $membershipAfter[0], PDO::PARAM_INT);
+                $membershipsQuery->bindValue(':user_equal', $membershipAfter[0], PDO::PARAM_INT);
+                $membershipsQuery->bindValue(':identity_after', $membershipAfter[1], PDO::PARAM_INT);
+            }
+            $membershipsQuery->execute();
+            $memberships = $membershipsQuery->fetchAll(PDO::FETCH_ASSOC);
+            $assignmentsQuery = $this->pdo->prepare(
                 "SELECT un.user_id,un.sms_number_id,u.username,u.status AS user_status,
                     n.ns_number,n.label,n.active,n.owner_ns_user,n.ns_domain,
                     CASE WHEN m.user_id IS NOT NULL THEN 1 ELSE 0 END AS membership_found
@@ -40,19 +52,49 @@ final class SharedAccessDirectory
                  LEFT JOIN users u ON u.id=un.user_id
                  LEFT JOIN sms_numbers n ON n.id=un.sms_number_id
                  LEFT JOIN provider_identities i ON i.ns_user=n.owner_ns_user AND i.ns_domain=n.ns_domain
-                 LEFT JOIN provider_identity_memberships m ON m.identity_id=i.id AND m.user_id=un.user_id
-                 ORDER BY un.user_id,un.sms_number_id LIMIT " . (self::LIMIT + 1)
-            )->fetchAll(PDO::FETCH_ASSOC);
-            $membershipsTruncated = count($memberships) > self::LIMIT;
-            $assignmentsTruncated = count($assignments) > self::LIMIT;
-            if ($membershipsTruncated) array_pop($memberships);
-            if ($assignmentsTruncated) array_pop($assignments);
+                 LEFT JOIN provider_identity_memberships m ON m.identity_id=i.id AND m.user_id=un.user_id"
+                 . ($assignmentAfter === null ? '' : ' WHERE (un.user_id > :user_after OR (un.user_id = :user_equal AND un.sms_number_id > :number_after))') .
+                 ' ORDER BY un.user_id,un.sms_number_id LIMIT ' . (self::LIMIT + 1)
+            );
+            if ($assignmentAfter !== null) {
+                $assignmentsQuery->bindValue(':user_after', $assignmentAfter[0], PDO::PARAM_INT);
+                $assignmentsQuery->bindValue(':user_equal', $assignmentAfter[0], PDO::PARAM_INT);
+                $assignmentsQuery->bindValue(':number_after', $assignmentAfter[1], PDO::PARAM_INT);
+            }
+            $assignmentsQuery->execute();
+            $assignments = $assignmentsQuery->fetchAll(PDO::FETCH_ASSOC);
+            $membershipsNext = self::nextCursor($memberships, 'identity_id');
+            $assignmentsNext = self::nextCursor($assignments, 'sms_number_id');
             if ($owns) $this->pdo->commit();
-            return ['memberships'=>$memberships, 'memberships_truncated'=>$membershipsTruncated,
-                'assignments'=>$assignments, 'assignments_truncated'=>$assignmentsTruncated];
+            return ['memberships'=>$memberships, 'memberships_next'=>$membershipsNext,
+                'assignments'=>$assignments, 'assignments_next'=>$assignmentsNext];
         } catch (Throwable $exception) {
             if ($owns && $this->pdo->inTransaction()) $this->pdo->rollBack();
             throw $exception;
         }
+    }
+
+    /** @return array{int,int}|null */
+    private static function parseCursor(?string $cursor): ?array
+    {
+        if ($cursor === null || $cursor === '') return null;
+        if (strlen($cursor) > 41 || preg_match('/^(-?(?:0|[1-9][0-9]*)):(-?(?:0|[1-9][0-9]*))$/D', $cursor, $parts) !== 1) {
+            throw new HttpException(400, 'invalid_shared_review_cursor', 'The shared access review page is invalid.');
+        }
+        $first = filter_var($parts[1], FILTER_VALIDATE_INT);
+        $second = filter_var($parts[2], FILTER_VALIDATE_INT);
+        if ($first === false || $second === false) {
+            throw new HttpException(400, 'invalid_shared_review_cursor', 'The shared access review page is invalid.');
+        }
+        return [$first, $second];
+    }
+
+    /** @param list<array<string,mixed>> $rows */
+    private static function nextCursor(array &$rows, string $field): ?string
+    {
+        if (count($rows) <= self::LIMIT) return null;
+        array_pop($rows);
+        $last = $rows[count($rows) - 1];
+        return (string) $last['user_id'] . ':' . (string) $last[$field];
     }
 }

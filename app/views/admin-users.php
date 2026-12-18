@@ -15,6 +15,13 @@ $activeTab = in_array($activeTab ?? '', ['users', 'senders', 'create', 'register
 $sharedAccessReview = is_array($sharedAccessReview ?? null) ? $sharedAccessReview : [];
 $reviewMemberships = is_array($sharedAccessReview['memberships'] ?? null) ? $sharedAccessReview['memberships'] : [];
 $reviewAssignments = is_array($sharedAccessReview['assignments'] ?? null) ? $sharedAccessReview['assignments'] : [];
+$reviewCursors = is_array($reviewCursors ?? null) ? $reviewCursors : [];
+$reviewUrl = static function (?string $membership, ?string $assignment, string $fragment): string {
+    $params = ['tab' => 'shared-review'];
+    if ($membership !== null && $membership !== '') $params['membership_after'] = $membership;
+    if ($assignment !== null && $assignment !== '') $params['assignment_after'] = $assignment;
+    return app_url('/admin/users?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986) . '#' . $fragment);
+};
 $reactivateNumber = null;
 foreach ($registeredNumbers as $number) {
     if ((int) ($number['id'] ?? 0) === (int) ($reactivateNumberId ?? 0)) {
@@ -64,10 +71,9 @@ $formatSender = static function (string $number): string {
     <section class="panel user-admin-section" aria-labelledby="shared-review-heading">
         <div class="panel-heading user-admin-panel-heading"><div><div class="eyebrow">Read-only preparation</div><h2 id="shared-review-heading">Shared access review</h2></div></div>
         <div class="notice notice-info">Shared inbox access is not enabled. These are stored membership and assignment records, not proof of provider authorization or current inbox access. No changes can be made here.</div>
-        <h3>Identity memberships</h3>
+        <h3 id="review-memberships">Identity memberships</h3>
         <p class="user-admin-section-intro">Legacy-linked memberships mirror the current one-to-one link. Other memberships are preparation data and are not active shared inbox permissions.</p>
-        <?php if (($sharedAccessReview['memberships_truncated'] ?? false) === true): ?><p class="notice notice-warning" role="status">Only the first 200 membership records are shown. This list is incomplete.</p><?php endif; ?>
-        <?php if ($reviewMemberships === []): ?><p>No membership records found.</p><?php else: ?>
+        <?php if ($reviewMemberships === []): ?><p>No membership records on this page.</p><?php else: ?>
         <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
             <thead><tr><th scope="col">Account</th><th scope="col">Identity</th><th scope="col">Record</th></tr></thead><tbody>
             <?php foreach ($reviewMemberships as $membership): ?>
@@ -76,10 +82,13 @@ $formatSender = static function (string $number): string {
                     <td data-label="Record"><?= (int) $membership['legacy_linked'] === 1 ? 'Legacy-linked' : 'Additional membership' ?></td></tr>
             <?php endforeach; ?></tbody>
         </table></div><?php endif; ?>
-        <h3>Number assignments</h3>
+        <div class="button-row" aria-label="Membership pages">
+            <?php if (($reviewCursors['memberships'] ?? null) !== null): ?><a class="button button-quiet button-small" href="<?= e($reviewUrl(null, $reviewCursors['assignments'] ?? null, 'review-memberships')) ?>">First memberships</a><?php endif; ?>
+            <?php if (($sharedAccessReview['memberships_next'] ?? null) !== null): ?><a class="button button-secondary button-small" href="<?= e($reviewUrl($sharedAccessReview['memberships_next'], $reviewCursors['assignments'] ?? null, 'review-memberships')) ?>">Next memberships</a><?php endif; ?>
+        </div>
+        <h3 id="review-assignments">Number assignments</h3>
         <p class="user-admin-section-intro">A matching membership does not establish effective access. Inactive numbers and accounts are included.</p>
-        <?php if (($sharedAccessReview['assignments_truncated'] ?? false) === true): ?><p class="notice notice-warning" role="status">Only the first 200 assignment records are shown. This list is incomplete.</p><?php endif; ?>
-        <?php if ($reviewAssignments === []): ?><p>No assignment records found.</p><?php else: ?>
+        <?php if ($reviewAssignments === []): ?><p>No assignment records on this page.</p><?php else: ?>
         <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
             <thead><tr><th scope="col">Account</th><th scope="col">Number</th><th scope="col">Provider identity</th><th scope="col">Membership record</th></tr></thead><tbody>
             <?php foreach ($reviewAssignments as $assignment): ?>
@@ -89,6 +98,11 @@ $formatSender = static function (string $number): string {
                     <td data-label="Membership record"><?= (int) $assignment['membership_found'] === 1 ? 'Present' : 'Missing' ?></td></tr>
             <?php endforeach; ?></tbody>
         </table></div><?php endif; ?>
+        <div class="button-row" aria-label="Assignment pages">
+            <?php if (($reviewCursors['assignments'] ?? null) !== null): ?><a class="button button-quiet button-small" href="<?= e($reviewUrl($reviewCursors['memberships'] ?? null, null, 'review-assignments')) ?>">First assignments</a><?php endif; ?>
+            <?php if (($sharedAccessReview['assignments_next'] ?? null) !== null): ?><a class="button button-secondary button-small" href="<?= e($reviewUrl($reviewCursors['memberships'] ?? null, $sharedAccessReview['assignments_next'], 'review-assignments')) ?>">Next assignments</a><?php endif; ?>
+        </div>
+        <p class="user-admin-section-intro">Each list shows up to 200 records per page. Changes between pages may affect results; this is not an access audit.</p>
     </section>
     <?php endif; ?>
 

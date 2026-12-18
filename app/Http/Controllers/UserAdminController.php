@@ -19,6 +19,7 @@ use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Security\PasswordHasher;
 use SmsApp\Support\Flash;
+use SmsApp\Support\HttpException;
 use Throwable;
 
 final class UserAdminController
@@ -38,7 +39,18 @@ final class UserAdminController
         $tab = $request->query['tab'] ?? 'users';
         $tab = is_string($tab) && in_array($tab, ['users', 'senders', 'create', 'register', 'shared-review'], true) ? $tab : 'users';
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
-        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request));
+        $reviewCursors = ['memberships' => null, 'assignments' => null];
+        if ($tab === 'shared-review') {
+            foreach (['memberships' => 'membership_after', 'assignments' => 'assignment_after'] as $kind => $parameter) {
+                if (array_key_exists($parameter, $request->query)) {
+                    if (!is_string($request->query[$parameter])) {
+                        throw new HttpException(400, 'invalid_shared_review_cursor', 'The shared access review page is invalid.');
+                    }
+                    $reviewCursors[$kind] = $request->query[$parameter] === '' ? null : $request->query[$parameter];
+                }
+            }
+        }
+        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request), $reviewCursors);
     }
 
     public function create(Request $request): Response
@@ -457,7 +469,7 @@ final class UserAdminController
         return Response::redirect('/admin/users?tab=senders');
     }
 
-    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = []): Response
+    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = [], array $reviewCursors = []): Response
     {
         $statement = $this->pdo->query(
             'SELECT u.id, u.username, u.email, u.role, u.status, u.timezone, u.created_at,
@@ -486,7 +498,10 @@ final class UserAdminController
             'users' => $users,
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,
-            'sharedAccessReview' => $tab === 'shared-review' ? (new SharedAccessDirectory($this->pdo))->inspect() : null,
+            'sharedAccessReview' => $tab === 'shared-review'
+                ? (new SharedAccessDirectory($this->pdo))->inspect($reviewCursors['memberships'] ?? null, $reviewCursors['assignments'] ?? null)
+                : null,
+            'reviewCursors' => $reviewCursors,
             'userFormValues' => $formValues,
             'timezones' => DateTimeZone::listIdentifiers(),
         ]);
