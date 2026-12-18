@@ -31,8 +31,11 @@ final class SharedArchiveDirectory
             || ($search !== null && (strlen($search) > 200 || preg_match('//u', $search) !== 1 || preg_match('/[\x00-\x1F\x7F]/', $search) === 1))) {
             throw new HttpException(400, 'invalid_shared_inbox_filter', 'Choose a valid conversation filter.');
         }
-        $search = $search === null ? '' : trim($search);
-        $position = $cursor === null ? null : $this->decodeCursor($cursor);
+        $search = $search === null ? '' : strtolower(trim($search));
+        // Scope prevents accidental cursor reuse; the token is unsigned and is
+        // never an authorization grant. Access is checked for every result.
+        $scope = hash('sha256', json_encode([$actorId, $folder, $status, $numberId, $search], JSON_THROW_ON_ERROR));
+        $position = $cursor === null ? null : $this->decodeCursor($cursor, $scope);
         $limit = max(1, min(50, $limit));
         $rows = [];
         $hasMore = false;
@@ -66,7 +69,7 @@ final class SharedArchiveDirectory
                     break;
                 }
             }
-            $next = $hasMore ? $this->encodeCursor($this->position($rows[array_key_last($rows)])) : null;
+            $next = $hasMore ? $this->encodeCursor($this->position($rows[array_key_last($rows)]), $scope) : null;
             if ($ownsTransaction) {
                 $this->pdo->commit();
             }
@@ -153,19 +156,20 @@ final class SharedArchiveDirectory
     private function position(array $row): array
     {
         $timestamp = (string) ($row['last_timestamp'] ?? '');
-        if (strlen($timestamp) > 256 || preg_match('//u', $timestamp) !== 1) {
+        if (strlen($timestamp) > 256) {
             throw new HttpException(503, 'shared_inbox_invalid_timestamp', 'The conversation list cannot be safely loaded yet.');
         }
         return ['timestamp' => $timestamp, 'id' => (int) $row['conversation_id']];
     }
 
-    private function encodeCursor(array $position): string
+    private function encodeCursor(array $position, string $scope): string
     {
-        return rtrim(strtr(base64_encode(json_encode($position, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+        $data = ['v' => 2, 'timestamp_b64' => base64_encode($position['timestamp']), 'id' => $position['id'], 'scope' => $scope];
+        return rtrim(strtr(base64_encode(json_encode($data, JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
     }
 
     /** @return array{timestamp:string,id:int} */
-    private function decodeCursor(string $cursor): array
+    private function decodeCursor(string $cursor, string $scope): array
     {
         if ($cursor === '' || strlen($cursor) > 1024 || preg_match('/^[A-Za-z0-9_-]+$/D', $cursor) !== 1) {
             throw new HttpException(400, 'invalid_cursor', 'Choose a valid conversation page.');
@@ -173,10 +177,15 @@ final class SharedArchiveDirectory
         $encoded = strtr($cursor, '-_', '+/');
         $raw = base64_decode($encoded . str_repeat('=', (4 - strlen($encoded) % 4) % 4), true);
         $value = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($value) || !is_string($value['timestamp'] ?? null) || strlen($value['timestamp']) > 256
-            || !is_int($value['id'] ?? null) || $value['id'] < 1) {
+        if (!is_array($value) || ($value['v'] ?? null) !== 2 || !is_string($value['scope'] ?? null)
+            || !hash_equals($scope, $value['scope']) || !is_string($value['timestamp_b64'] ?? null)
+            || strlen($value['timestamp_b64']) > 344 || !is_int($value['id'] ?? null) || $value['id'] < 1) {
             throw new HttpException(400, 'invalid_cursor', 'Choose a valid conversation page.');
         }
-        return ['timestamp' => $value['timestamp'], 'id' => $value['id']];
+        $timestamp = base64_decode($value['timestamp_b64'], true);
+        if (!is_string($timestamp) || strlen($timestamp) > 256 || base64_encode($timestamp) !== $value['timestamp_b64']) {
+            throw new HttpException(400, 'invalid_cursor', 'Choose a valid conversation page.');
+        }
+        return ['timestamp' => $timestamp, 'id' => $value['id']];
     }
 }

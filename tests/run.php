@@ -5629,6 +5629,44 @@ $suite->run('shared archive directory previews exclude deleted message content',
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared archive directory cursors preserve timestamp bytes and bind the filter context', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('cursor-dir-shared','cursor-dir@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now')");
+    $insert = $pdo->prepare("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_status,session_name,created_at,updated_at)
+        VALUES (1,1,:session,'example.invalid','15557654321',:time,'unread','matching','now','now')");
+    $insert->execute([':session'=>'older-invalid',':time'=>"\xffbad"]);
+    $insert->execute([':session'=>'newer-control',':time'=>str_repeat("\x01",256)]);
+    $directory = new SharedArchiveDirectory($pdo);
+    $first = $directory->page(2, limit: 1, search: ' Matching ');
+    $suite->same(['newer-control'], array_column($first['sessions'], 'provider_session_id'));
+    $suite->true($first['has_more']);
+    $next = $directory->page(2, cursor: $first['next_cursor'], limit: 1, search: 'matching');
+    $suite->same(['older-invalid'], array_column($next['sessions'], 'provider_session_id'));
+    $suite->same(false, $next['has_more']);
+    $suite->throws(static fn () => $directory->page(1, cursor: $first['next_cursor'], search: 'matching'));
+    $suite->throws(static fn () => $directory->page(2, folder: 'spam', cursor: $first['next_cursor'], search: 'matching'));
+    $suite->throws(static fn () => $directory->page(2, status: 'unread', cursor: $first['next_cursor'], search: 'matching'));
+    $suite->throws(static fn () => $directory->page(2, numberId: 1, cursor: $first['next_cursor'], search: 'matching'));
+    $suite->throws(static fn () => $directory->page(2, cursor: $first['next_cursor'], search: 'different'));
+    $old = rtrim(strtr(base64_encode(json_encode(['timestamp'=>'bad','id'=>1], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    $suite->throws(static fn () => $directory->page(2, cursor: $old, search: 'matching'));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same([], $directory->page(2, cursor: $first['next_cursor'], search: 'matching')['sessions']);
+    $pdo->exec("UPDATE shared_conversations SET last_timestamp='normal' WHERE provider_session_id='older-invalid'");
+    $update = $pdo->prepare("UPDATE shared_conversations SET last_timestamp=:time WHERE provider_session_id='newer-control'");
+    $update->execute([':time'=>str_repeat('z',257)]);
+    try {
+        $directory->page(1, limit: 1);
+        throw new RuntimeException('Expected timestamp size error');
+    } catch (HttpException $exception) {
+        $suite->same('shared_inbox_invalid_timestamp', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
