@@ -1,0 +1,34 @@
+# Shared sync: evidence before reconciliation
+
+Shared sync and the shared writer remain disconnected from live traffic. This is an investigation checklist, **not** a migration or normalization procedure. Preserve legacy rows and the original provider evidence; do not swap addresses, infer missing values, convert timestamps, or populate the shared archive based on aggregate counts. A few examples cannot establish how all historical records were produced.
+
+## What the current application actually does
+
+`WebhookEventProcessor::applyMessageSnapshot()` is used by both webhook processing and bounded reconciliation. It does not establish the provider meaning of the supplied fields:
+
+- It maps recognized `direction` aliases (`term`/`received` to inbound; `orig`/`sent` to outbound). Otherwise it infers direction by comparing `from-user-id` to the linked identity; with neither, it defaults a new message to inbound. An update with no inferable direction preserves the old direction.
+- `from_num` comes from `from-number` / `from_number`, falling back to `from-user-id` if missing. `to_num` comes from the first nonempty `terminating-number`, `terminating_number`, `dialed`, `to-number`, or `to_number`. For inbound only, a missing destination falls back to the message's `messagesession-sms-number` or `sms-number`. No general outbound destination fallback exists. Values can therefore be non-phone identities or empty; a field name or match is not proof of its role.
+- A supplied message timestamp is stored as text without establishing its timezone; a missing timestamp falls back to the locally supplied processing/receipt time. On updates the lexically smaller timestamp is retained. A value in the cache does not identify which path supplied it or establish an instant.
+- Status ordering uses the webhook receipt time or reconciliation's local `syncedAt`, not a proven provider event version. Updates retain existing nonempty addresses when the new values are empty. `source` is overwritten on updates, so the current value alone does not establish the original source or every transformation applied.
+- Session numbers and remote values are taken from session fields and can be updated independently. A match against a current session row is not proof that it described the original event, particularly after updates, transfers, or partial payloads.
+
+Synthetic fixture tests document these code paths; they are not tests of NetSapiens behavior. The current experimental shared writer deliberately requires normalized endpoints, strict UTC timestamps, and a reliable provider ordering value. Its rejection of legacy updates with unknown provenance must remain in place.
+
+## Evidence needed
+
+Obtain authoritative, version-specific provider documentation or written provider confirmation for each source separately (message-list snapshots, session-list snapshots, webhook creation and webhook status updates). Record the documentation version/date, exact field names and source, and whether each claim is documented, observed only, contradicted, or unknown. In particular establish:
+
+1. Whether `from-number`, `terminating-number`, `dialed`, session remote and session SMS number mean origin, destination, local number, or another routing value for **each** direction and source; when fields are absent, identities rather than telephone numbers, or contain multiple participants. Clarify `term` and `orig` relative to the application identity and whether status-only payloads omit fields.
+2. The timezone and precision of each message and session timestamp, whether naive values are UTC, account-, server-, or domain-local, whether this changed historically, and fallback behavior. Determine handling of daylight-saving gaps and overlaps for any local timezone; configuration today is not proof of historical timezone.
+3. Whether a stable provider message ID and a monotonic per-message event revision or timestamp exist across creation, status changes, retries, list snapshots and delayed/out-of-order delivery, including equal-second updates. Receipt order and message occurrence time are not substitutes. Establish how provider session IDs and numbers behave on reassignment.
+4. Type and status semantics for SMS, MMS and other types, deleted or edited messages, missing fields, and any pagination or replay guarantees. The current writer has no MMS support.
+
+Compare documentation against a **small authorized staging-only** set of independently known inbound and outbound SMS events and, separately, status changes, repeated delivery, reconciliation snapshots, same-second messages and MMS. Use dedicated test numbers and non-sensitive synthetic text. If test messages or provider calls are needed, an operator must explicitly approve them; sending messages may cost money and alter staging data. Tests of delayed or duplicate events must not be injected into production. Check controlled facts against provider payloads and resulting legacy rows locally, accounting for the transformations above. Distinguish a missing field from an empty field, record timestamp shape and offset, and avoid assuming that independent events or sources share a rule.
+
+Never paste raw payloads, phone numbers, message text, domains, identities, provider IDs, authentication headers, tokens, secrets, private media, database copies, or logs into chat, tickets, or source control. Share only an operator-reviewed summary of source, direction, field presence and relationships (local/remote/other/unknown), timestamp format and documented timezone/ordering guarantees. Do not retain or export payloads beyond approved security and retention policy. Do not expose identifiers even if hashed; correlation across observations should stay local and ephemeral.
+
+## Decision gates
+
+- Documented guarantees must cover the actual source and historical period; controlled observations are corroboration, not proof of global behavior. Conflicts and unknowns remain blockers, not reasons to pick the most common pattern.
+- An eventual design must preserve originals and provenance, define deterministic handling for missing/contradictory values, timezone gaps/overlaps, same-second ties and unreliable event ordering, and quarantine unresolved records without inventing facts. It needs tests for duplicates, status regressions, partial updates, MMS and transfer/revocation.
+- Separately complete dependency and media migration, private access, authorization, queue/notification cutover, concurrent sync, recovery/rollback and staging acceptance before live sharing. A successful preflight or this checklist does not authorize backfill or cutover.

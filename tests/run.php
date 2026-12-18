@@ -4862,6 +4862,37 @@ $suite->run('shared sync readiness reports timestamp shapes without assuming val
     $suite->same(0, $counts['tied_timestamp_groups']);
 });
 
+$suite->run('legacy reconciliation preserves provider fields and does not prove their semantics', function () use ($suite): void {
+    $pdo = phase4Database();
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $link = ['ns_user'=>'alice', 'ns_domain'=>'example.invalid'];
+    $base = ['messagesession-id'=>'evidence-session', 'messagesession-sms-number'=>'15557654321',
+        'timestamp'=>'2026-01-02 03:04:05', 'type'=>'sms', 'status'=>'sent'];
+    $apply = static fn (array $payload, string $received): bool => $processor->applyReconciledMessage(1, $link, $payload, $received);
+    $suite->true($apply($base + ['id'=>'evidence-in', 'direction'=>'term', 'from-number'=>'15557654321', 'terminating-number'=>'15550002222'], '2026-01-02T04:00:00Z'));
+    $suite->true($apply($base + ['id'=>'evidence-out', 'direction'=>'orig', 'from-number'=>'15550002222'], '2026-01-02T04:00:00Z'));
+    $suite->true($apply($base + ['id'=>'evidence-fallback', 'from-user-id'=>'alice'], '2026-01-02T04:00:00Z'));
+    $suite->true($apply($base + ['id'=>'evidence-unspecified'], '2026-01-02T04:00:00Z'));
+    $get = $pdo->prepare('SELECT direction,from_num,to_num,occurred_at,status,status_updated_at,source FROM messages WHERE ns_message_id=:id');
+    $row = static function (string $id) use ($get): array { $get->execute([':id'=>$id]); return $get->fetch(); };
+    $suite->same(['direction'=>'inbound','from_num'=>'15557654321','to_num'=>'15550002222','occurred_at'=>'2026-01-02 03:04:05','status'=>'sent','status_updated_at'=>'2026-01-02T04:00:00Z','source'=>'reconcile'], $row('evidence-in'));
+    $suite->same('outbound', $row('evidence-out')['direction']);
+    $suite->same('15550002222', $row('evidence-out')['from_num']);
+    $suite->same('', $row('evidence-out')['to_num']);
+    $suite->same('outbound', $row('evidence-fallback')['direction']);
+    $suite->same('alice', $row('evidence-fallback')['from_num']);
+    $suite->same('inbound', $row('evidence-unspecified')['direction']);
+    $suite->same('15557654321', $row('evidence-unspecified')['to_num']);
+    // A partial status update retains addresses and direction but uses local
+    // receipt time for status ordering; the timestamp is not provider evidence.
+    $suite->true($apply(['id'=>'evidence-out','messagesession-id'=>'evidence-session','status'=>'delivered'], '2026-01-02T05:00:00Z'));
+    $updated = $row('evidence-out');
+    $suite->same('outbound', $updated['direction']); $suite->same('15550002222', $updated['from_num']);
+    $suite->same('', $updated['to_num']); $suite->same('delivered', $updated['status']);
+    $suite->same('2026-01-02T05:00:00Z', $updated['status_updated_at']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
