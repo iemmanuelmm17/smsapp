@@ -27,6 +27,7 @@ use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedMediaReadiness;
+use SmsApp\Messaging\SharedMediaStager;
 use SmsApp\Messaging\CanonicalHistoryCandidateBackfill;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
@@ -4775,6 +4776,45 @@ $suite->run('dormant shared history backfill copies one clean conversation atomi
     $suite->same('retain body', $pdo->query('SELECT text FROM shared_messages')->fetchColumn());
     $suite->same(false, $pdo->inTransaction());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('private media staging verifies copies and safely resumes an interrupted fixture', function () use ($suite): void {
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-stage-test-' . bin2hex(random_bytes(8));
+    $source = $root . DIRECTORY_SEPARATOR . 'source'; $stage = $root . DIRECTORY_SEPARATOR . 'stage';
+    $sourceDir = $source . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'media' . DIRECTORY_SEPARATOR . '1';
+    if (!mkdir($sourceDir, 0700, true) || !mkdir($stage, 0700, true)) throw new RuntimeException('Could not create staging fixture.');
+    $remove = static function (string $path) use (&$remove): void {
+        if (is_dir($path) && !is_link($path)) { foreach (scandir($path) ?: [] as $entry) if ($entry !== '.' && $entry !== '..') $remove($path . DIRECTORY_SEPARATOR . $entry); @rmdir($path); } else @unlink($path);
+    };
+    $token = str_repeat('b',32); $prefix = 'storage/media/1/' . $token;
+    try {
+        file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-original.jpg', 'original');
+        file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-compressed.jpg', 'compressed');
+        file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-thumb.jpg', 'thumb');
+        $media = ['id'=>7,'owner_user_id'=>1,'original_path'=>$prefix . '-original.jpg', 'compressed_path'=>$prefix . '-compressed.jpg',
+            'thumbnail_path'=>$prefix . '-thumb.jpg','original_size'=>8,'compressed_size'=>10,'sha256'=>hash('sha256','compressed')];
+        $stager = new SharedMediaStager($source, $stage);
+        $suite->same(['media_id'=>7,'files'=>3], $stager->stage($media));
+        $dir = $stage . DIRECTORY_SEPARATOR . '7';
+        $suite->same('compressed', file_get_contents($dir . DIRECTORY_SEPARATOR . 'compressed.jpg'));
+        $manifest = json_decode((string) file_get_contents($dir . DIRECTORY_SEPARATOR . 'manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        $suite->same(hash('sha256','compressed'), $manifest['files']['compressed']['sha256']);
+        $suite->same(['media_id'=>7,'files'=>3], $stager->stage($media));
+        // Simulate a crash after publishing only part of the bundle.
+        unlink($dir . DIRECTORY_SEPARATOR . 'thumb.jpg'); unlink($dir . DIRECTORY_SEPARATOR . 'manifest.json');
+        file_put_contents($dir . DIRECTORY_SEPARATOR . '.part-' . str_repeat('c',32), 'interrupted');
+        $suite->same(['media_id'=>7,'files'=>3], $stager->stage($media));
+        $suite->same('thumb', file_get_contents($dir . DIRECTORY_SEPARATOR . 'thumb.jpg'));
+        $suite->same('interrupted', file_get_contents($dir . DIRECTORY_SEPARATOR . '.part-' . str_repeat('c',32))); // not deleted blindly
+        file_put_contents($dir . DIRECTORY_SEPARATOR . 'compressed.jpg', 'mismatched');
+        $suite->throws(static fn () => $stager->stage($media));
+        $suite->same('mismatched', file_get_contents($dir . DIRECTORY_SEPARATOR . 'compressed.jpg'));
+        $bad = $media; $bad['id']=8; $bad['original_path']='storage/media/2/../../secret';
+        $suite->throws(static fn () => $stager->stage($bad));
+        $bad = $media; $bad['id']=9; $bad['sha256']=str_repeat('0',64);
+        $suite->throws(static fn () => $stager->stage($bad));
+        $suite->same('compressed', file_get_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-compressed.jpg'));
+    } finally { $remove($root); }
 });
 
 $suite->run('shared media preflight checks referenced files without exposing or modifying them', function () use ($suite): void {
