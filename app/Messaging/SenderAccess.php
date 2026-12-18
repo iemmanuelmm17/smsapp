@@ -18,6 +18,7 @@ final class SenderAccess
         $query = $this->pdo->prepare(
             'SELECT ' . ($activeOnly ? 'sn.ns_number, sn.ns_domain, sn.owner_ns_user, sn.label' : 'sn.ns_number, sn.label, sn.active') . '
              FROM user_numbers un
+             JOIN users u ON u.id = un.user_id AND u.status = \'active\'
              JOIN sms_numbers sn ON sn.id = un.sms_number_id
              JOIN user_ns_links l ON l.user_id = un.user_id
              WHERE un.user_id = :user_id ' . ($activeOnly ? 'AND sn.active = 1 ' : '') . '

@@ -4543,6 +4543,54 @@ $suite->run('future shared number assignments enforce identity and isolate revoc
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared conversation access requires matching identity and explicit assigned local number', function () use ($suite): void {
+    // This fixture permits duplicate links; production does not enable them yet.
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
+    $pdo->exec("CREATE TABLE users (id INTEGER PRIMARY KEY, status TEXT);
+        CREATE TABLE user_ns_links (user_id INTEGER PRIMARY KEY, ns_user TEXT, ns_domain TEXT);
+        CREATE TABLE provider_identities (id INTEGER PRIMARY KEY, ns_user TEXT, ns_domain TEXT);
+        CREATE TABLE provider_identity_memberships (user_id INTEGER PRIMARY KEY, identity_id INTEGER);
+        CREATE TABLE sms_numbers (id INTEGER PRIMARY KEY, ns_number TEXT, owner_ns_user TEXT, ns_domain TEXT);
+        CREATE TABLE user_numbers (user_id INTEGER, sms_number_id INTEGER, PRIMARY KEY(user_id,sms_number_id));
+        CREATE TABLE sessions_cache (owner_user_id INTEGER, session_id TEXT, ns_domain TEXT, smsani TEXT, PRIMARY KEY(owner_user_id,session_id));
+        INSERT INTO users VALUES (1,'active'), (2,'active'), (3,'active'), (4,'disabled');
+        INSERT INTO user_ns_links VALUES (1,'alice','example.invalid'),(2,'alice','example.invalid'),(3,'bob','example.invalid'),(4,'alice','example.invalid');
+        INSERT INTO provider_identities VALUES (1,'alice','example.invalid'),(2,'bob','example.invalid');
+        INSERT INTO provider_identity_memberships VALUES (1,1),(2,1),(3,2),(4,1);
+        INSERT INTO sms_numbers VALUES (1,'15557654321','alice','example.invalid'),(2,'15550003333','alice','example.invalid');
+        INSERT INTO user_numbers VALUES (1,1),(1,2),(2,1),(3,1),(4,1);
+        INSERT INTO sessions_cache VALUES (1,'shared','example.invalid','+1 (555) 765-4321'),(1,'private','example.invalid','15550003333'),(1,'unknown','example.invalid',''),(1,'wrong-domain','other.invalid','15557654321');");
+    $access = new \SmsApp\Messaging\SharedConversationAccess($pdo);
+    $suite->same(['owner_user_id'=>1, 'sms_number_id'=>1], $access->resolve(1,1,'shared'));
+    $suite->same(['owner_user_id'=>1, 'sms_number_id'=>1], $access->resolve(2,1,'shared'));
+    $suite->same(null, $access->resolve(2,1,'private'));
+    $suite->same(null, $access->resolve(3,1,'shared'));
+    $suite->same(null, $access->resolve(4,1,'shared'));
+    $suite->same(null, $access->resolve(2,1,'unknown'));
+    $suite->same(null, $access->resolve(2,1,'wrong-domain'));
+    $suite->same(null, $access->resolve(2,1,"shared' OR 1=1 --"));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $suite->same(['owner_user_id'=>1, 'sms_number_id'=>1], $access->resolve(2,1,'shared')); // owner deactivation must not orphan shared data
+    $pdo->exec("INSERT INTO sms_numbers VALUES (3,'5557654321','alice','example.invalid')");
+    $suite->same(null, $access->resolve(2,1,'shared')); // ambiguous even when only one equivalent is assigned
+    $pdo->exec('DELETE FROM sms_numbers WHERE id=3');
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $access->resolve(2,1,'shared'));
+});
+
+$suite->run('disabled users cannot send previously queued messages', function () use ($suite): void {
+    $pdo = phase4Database();
+    $media = new MediaStorage($pdo);
+    $service = new OutboundService($pdo, $media);
+    $queued = $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'Stop when disabled', null, null, '', $service->preferences(1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $suite->same([], $service->senderNumbers(1));
+    $provider = new FakeMessagingProvider();
+    $result = (new OutboundWorker($pdo, $provider, $media))->sendScheduledMessageImmediately(1, (int) $queued['id']);
+    $suite->same('failed', $result['status']);
+    $suite->same([], $provider->calls);
+});
+
 $suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');

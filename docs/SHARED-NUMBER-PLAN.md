@@ -16,11 +16,15 @@ Before enabling shared access, run `C:\xampp\php\php.exe cli\shared-identity-che
 
 Test with two app users on one provider identity, two numbers (only one shared), and an unrelated identity. Verify assignment, unassignment, mismatch rejection, disabled users, inactive senders, cross-identity transfer confirmation and migration integrity. Verify no access to the second number for an unassigned user.
 
-## Phase 3 — Shared conversations, shared state and attribution
+## Phase 3 — Shared conversations and shared state
 
-Interactive composer submissions now snapshot the initiating app user and username on scheduled-message jobs; existing jobs, automation and other paths remain unattributed. Inbox shows the snapshot only when exactly one sent scheduled job matches the same owner and provider message ID, with a matching session when one was recorded. This currently depends on retaining that queued job; durable message attribution, shared-owner correlation, campaigns and uncertain/provider-external cases still need work. Use one authoritative conversation/message history for an identity and number, avoiding provider-event duplication. Authorize all inbox, history, export, attachment, search, action, sync and reply paths by current assignment. Read/unread, spam and delete are shared local inbox state. Capture the app user initiating each outgoing message, retain attribution across rename/disable, and show an honest unknown when no reliable attribution exists. Preserve and migrate existing data without silently exposing unrelated numbers. Review consent, automation, reporting and outgoing job behavior for shared use.
+Use one authoritative conversation/message history for an identity and number, avoiding provider-event duplication. Authorize all inbox, history, export, attachment, search, action, sync and reply paths by current assignment. Read/unread, spam and delete are shared local inbox state. Preserve and migrate existing data without silently exposing unrelated numbers. Review consent, automation, reporting and outgoing job behavior for shared use.
 
-Test both users see the same history and state changes, can send and identify the actual sender, and cannot access unassigned conversations or media through direct URLs. Test existing history, pagination, retries, event deduplication, conflicting syncs, cross-owner IDs, account removal, transfer, and unknown/external message attribution. Spam/delete remain local; they must not delete provider data.
+Test both users see the same history and state changes, can send, and cannot access unassigned conversations or media through direct URLs. Test existing history, pagination, retries, event deduplication, conflicting syncs, cross-owner IDs, account removal, and transfer. Spam/delete remain local; they must not delete provider data.
+
+### Pending project — sender attribution
+
+Deferred at the user's request. The provider send POST returns 202 Accepted without a message ID, so timestamp/text matching would risk a false attribution. Existing queue snapshots and the limited exact-ID label remain in place but are not a complete feature. A later project must establish reliable provider correlation, persist the result on cached messages, and handle older, external, automated and ambiguous messages without guessing.
 
 ## Phase 4 — Per-user notification delivery
 
@@ -30,4 +34,4 @@ Test two enabled users, one disabled preference, duplicate events, failure/retry
 
 ## Phase 5 — End-to-end staging acceptance
 
-With a non-production NetSapiens identity, two numbers, two assigned app users, a third isolated user, webhook and SMTP test addresses, verify real inbound/outbound messages, shared actions, correct sender attribution, per-user notifications, revoked access, retry and duplicate event behavior. Test upgrade from a backup and rollback, desktop/mobile UI, and native PHP/XAMPP in addition to compatibility tests. Provider access and SMTP credentials remain in the app's secure configuration, never in chat.
+With a non-production NetSapiens identity, two numbers, two assigned app users, a third isolated user, webhook and SMTP test addresses, verify real inbound/outbound messages, shared actions, per-user notifications, revoked access, retry and duplicate event behavior. Test upgrade from a backup and rollback, desktop/mobile UI, and native PHP/XAMPP in addition to compatibility tests. Provider access and SMTP credentials remain in the app's secure configuration, never in chat.
