@@ -5905,6 +5905,33 @@ $suite->run('shared fixture notification claims are token-bound and recheck elig
     $pdo->rollBack();
     $suite->same(null, $queue->claimedRecipient(1, $claimOne['token']));
     $suite->same(['user_id'=>1,'email'=>'outbound-owner@example.invalid'], $queue->pendingRecipient(1));
+    $claimOne = $queue->claim(1);
+    $suite->true(is_array($claimOne));
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, $claimOne['token']));
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, 'bad'));
+    $wrongOne = $claimOne['token'] === str_repeat('0',32) ? str_repeat('1',32) : str_repeat('0',32);
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, $wrongOne));
+    $suite->same(false, $queue->cancelClaimIfIneligible(2, $claimOne['token']));
+    $pdo->beginTransaction();
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+    $suite->same(true, $queue->cancelClaimIfIneligible(1, $claimOne['token']));
+    $suite->same(null, $queue->claimedRecipient(1, $claimOne['token']));
+    $pdo->rollBack();
+    $suite->same($claimOne['recipient'], $queue->claimedRecipient(1, $claimOne['token']));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1;
+        CREATE TRIGGER claim_cancel_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN OLD.id=1 BEGIN SELECT RAISE(ABORT,'claim_cancel_failure'); END");
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, $wrongOne));
+    $suite->throws(static fn () => $queue->cancelClaimIfIneligible(1, $claimOne['token']));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same('claimed', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec('DROP TRIGGER claim_cancel_failure');
+    $suite->same(true, $queue->cancelClaimIfIneligible(1, $claimOne['token']));
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, $claimOne['token']));
+    $suite->same(false, $queue->release(1, $claimOne['token']));
+    $suite->same(null, $pdo->query('SELECT claim_token FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec("UPDATE users SET status='active' WHERE id=1");
+    $suite->same(null, $queue->claim(1)); // cancelled rows stay terminal in the fixture
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
@@ -5969,6 +5996,13 @@ $suite->run('shared fixture claims handle competing sqlite snapshots without dup
         $suite->true(is_array($newClaim));
         $suite->same(false, $queueB->release(1, $claim['token']));
         $suite->same($newClaim['recipient'], $queueB->claimedRecipient(1, $newClaim['token']));
+        $a->beginTransaction();
+        $suite->same($newClaim['recipient'], $queueA->claimedRecipient(1, $newClaim['token']));
+        $b->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+        $suite->same(false, $queueA->cancelClaimIfIneligible(1, $newClaim['token'])); // stale snapshot
+        $a->rollBack();
+        $suite->same(true, $queueA->cancelClaimIfIneligible(1, $newClaim['token']));
+        $suite->same(false, $queueB->release(1, $newClaim['token']));
         $suite->same(0, (int) $a->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
     } finally {
         if ($a instanceof PDO && $a->inTransaction()) $a->rollBack();

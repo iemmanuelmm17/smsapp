@@ -110,6 +110,35 @@ final class SharedArchiveNotificationQueuePrototype
         });
     }
 
+    /**
+     * Cancel a matching claimed fixture row only when its recipient is currently
+     * ineligible. This is a terminal fixture decision, not production policy;
+     * it does not cancel an SMTP operation or prevent races after a recheck.
+     * A caller-owned transaction must be rolled back on exceptions.
+     */
+    public function cancelClaimIfIneligible(int $fixtureId, string $token): bool
+    {
+        return $this->inTransaction(function () use ($fixtureId, $token): bool {
+            $this->assertFixture();
+            if ($fixtureId < 1 || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1) return false;
+            $query = $this->pdo->prepare(
+                "SELECT shared_message_id,recipient_user_id FROM fixture_shared_notification_queue
+                 WHERE id=:id AND status='claimed' AND claim_token=:token LIMIT 1"
+            );
+            $query->execute([':id'=>$fixtureId, ':token'=>$token]);
+            $row = $query->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($row) || $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) !== null) {
+                return false;
+            }
+            $update = $this->pdo->prepare(
+                "UPDATE fixture_shared_notification_queue SET status='cancelled',claim_token=NULL
+                 WHERE id=:id AND status='claimed' AND claim_token=:token"
+            );
+            $update->execute([':id'=>$fixtureId, ':token'=>$token]);
+            return $update->rowCount() === 1;
+        });
+    }
+
     /** Release only the matching fixture claim; this does not deliver or retry. */
     public function release(int $fixtureId, string $token): bool
     {
