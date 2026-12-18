@@ -57,6 +57,7 @@ use SmsApp\Support\Flash;
 use SmsApp\Support\HttpException;
 use SmsApp\Support\Logger;
 use SmsApp\Support\Paths;
+use SmsApp\Tests\Fakes\CanonicalHistoryPrototype;
 use SmsApp\Tests\Fakes\FakeHttpTransport;
 use SmsApp\Tests\Fakes\FakeMessagingProvider;
 use SmsApp\Tests\Fakes\FakeSmtpTransport;
@@ -69,6 +70,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require dirname(__DIR__) . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'CanonicalHistoryPrototype.php';
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'FakeHttpTransport.php';
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'MemoryTokenCache.php';
 require __DIR__ . DIRECTORY_SEPARATOR . 'Fakes' . DIRECTORY_SEPARATOR . 'NoopRateLimiter.php';
@@ -4705,6 +4707,52 @@ $suite->run('canonical history resolver anchors existing history without authori
     $pdo->exec('DELETE FROM provider_identity_memberships WHERE user_id = 1');
     $suite->same(['status' => 'missing_membership'], $service->resolve($identity, 'phase5-session-canonical-test'));
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM messages WHERE ns_message_id = 'canonical-test'")->fetchColumn());
+});
+
+$suite->run('owner-independent history copy prototype preserves fixture state and rejects drift', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
+    (new Seeder())->seedFirstUser($pdo, 1);
+    insertPhase5InboundMessage($pdo, 1, 'prototype-message', 'preserve private text', '15550002222', '15557654321');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread', local_deleted_at='then', remote_deleted_at='earlier' WHERE session_id='phase5-session-prototype-message';
+        UPDATE messages SET deleted_at='then' WHERE ns_message_id='prototype-message';
+        INSERT INTO session_folder (owner_user_id,session_id,folder_id,updated_at) SELECT 1,'phase5-session-prototype-message',id,'now' FROM folders WHERE owner_user_id=1 AND folder_key='spam'");
+    $copy = new CanonicalHistoryPrototype($pdo);
+    $copy->copy();
+    $copy->copy();
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM prototype_messages')->fetchColumn());
+    $conversation = $pdo->query('SELECT * FROM prototype_conversations')->fetch(PDO::FETCH_ASSOC);
+    $session = json_decode((string) $conversation['session_snapshot'], true, 512, JSON_THROW_ON_ERROR);
+    $folder = json_decode((string) $conversation['folder_snapshot'], true, 512, JSON_THROW_ON_ERROR);
+    $message = json_decode((string) $pdo->query('SELECT message_snapshot FROM prototype_messages')->fetchColumn(), true, 512, JSON_THROW_ON_ERROR);
+    $suite->same('unread', $session['local_read_status']);
+    $suite->same('then', $session['local_deleted_at']);
+    $suite->same('earlier', $session['remote_deleted_at']);
+    $suite->same('spam', $folder['folder_key']);
+    $suite->same('preserve private text', $message['text']);
+    $suite->same('then', $message['deleted_at']);
+    $suite->true(!array_key_exists('owner_user_id', $session) && !array_key_exists('owner_user_id', $message));
+    $pdo->exec("UPDATE messages SET text='changed' WHERE ns_message_id='prototype-message'");
+    $suite->throws(static fn () => $copy->copy());
+    $suite->same('preserve private text', json_decode((string) $pdo->query('SELECT message_snapshot FROM prototype_messages')->fetchColumn(), true)['text']);
+    $pdo->exec('DELETE FROM users WHERE id=1');
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM prototype_conversations')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM prototype_messages')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('owner-independent copy prototype rejects media and rolls back earlier fixture copies', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
+    insertPhase5InboundMessage($pdo, 1, 'prototype-clean', 'clean', '15550002222', '15557654321');
+    $message = insertPhase5InboundMessage($pdo, 1, 'prototype-attachment', 'attachment', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,$message,'file.jpg','image/jpeg','jpg','private',1,'hash','now')");
+    $copy = new CanonicalHistoryPrototype($pdo);
+    $suite->throws(static fn () => $copy->copy());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM prototype_conversations')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM prototype_messages')->fetchColumn());
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+    $suite->same(false, $pdo->inTransaction());
 });
 
 $suite->run('canonical candidate staging is atomic idempotent and leaves legacy history untouched', function () use ($suite): void {
