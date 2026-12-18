@@ -1,0 +1,78 @@
+<?php
+declare(strict_types=1);
+
+namespace SmsApp\Messaging;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use PDO;
+use SmsApp\Support\HttpException;
+
+/** Aggregate, read-only inspection of legacy rows against fixture-writer constraints.
+ * It cannot establish timestamp provenance, provider ordering, or cutover safety.
+ */
+final class SharedSyncReadiness
+{
+    public function __construct(private readonly PDO $pdo) {}
+
+    /** @return array<string,int> Counts may overlap; no identifiers or message content. */
+    public function inspect(): array
+    {
+        $result = array_fill_keys([
+            'source_sessions','source_messages','invalid_session_timestamps','missing_sessions',
+            'unsupported_message_types','invalid_message_ids','invalid_message_timestamps',
+            'missing_status_timestamps','invalid_status_timestamps','invalid_statuses',
+            'invalid_addresses','local_number_mismatches','oversized_message_texts',
+            'tied_timestamp_groups','messages_in_tied_timestamp_groups',
+        ], 0);
+        $sessions = $this->pdo->query('SELECT last_timestamp FROM sessions_cache');
+        while ($row = $sessions->fetch(PDO::FETCH_ASSOC)) {
+            $result['source_sessions']++;
+            if ($row['last_timestamp'] !== null && !self::timestamp((string) $row['last_timestamp'])) $result['invalid_session_timestamps']++;
+        }
+        // Ordering allows bounded-memory tie counting without exposing keys or bodies.
+        $messages = $this->pdo->query('SELECT m.owner_user_id,m.session_id,m.ns_message_id,m.direction,m.type,m.status,m.status_raw,
+            m.from_num,m.to_num,m.occurred_at,m.status_updated_at,length(CAST(m.text AS BLOB)) AS text_bytes,
+            s.id AS session_row_id,s.smsani FROM messages m LEFT JOIN sessions_cache s
+            ON s.owner_user_id=m.owner_user_id AND s.session_id=m.session_id
+            ORDER BY m.owner_user_id,m.session_id,m.occurred_at,m.id');
+        $lastKey = null; $run = 0;
+        $finishRun = static function () use (&$result, &$run): void {
+            if ($run > 1) { $result['tied_timestamp_groups']++; $result['messages_in_tied_timestamp_groups'] += $run; }
+        };
+        while ($row = $messages->fetch(PDO::FETCH_ASSOC)) {
+            $result['source_messages']++;
+            if ($row['session_row_id'] === null) $result['missing_sessions']++;
+            if ($row['type'] !== 'sms') $result['unsupported_message_types']++;
+            if ($row['ns_message_id'] === '' || strlen((string) $row['ns_message_id']) > 255) $result['invalid_message_ids']++;
+            $validTime = self::timestamp((string) $row['occurred_at']);
+            if (!$validTime) $result['invalid_message_timestamps']++;
+            if ($row['status_updated_at'] === null) $result['missing_status_timestamps']++;
+            elseif (!self::timestamp((string) $row['status_updated_at'])) $result['invalid_status_timestamps']++;
+            if (preg_match('/^[a-z][a-z0-9_-]{0,63}$/D', (string) $row['status']) !== 1 || strlen((string) $row['status_raw']) > 128) $result['invalid_statuses']++;
+            $from = self::number((string) $row['from_num']); $to = self::number((string) $row['to_num']);
+            if ($from === null || $to === null || strlen((string) $row['from_num']) > 255 || strlen((string) $row['to_num']) > 255) $result['invalid_addresses']++;
+            $local = self::number((string) ($row['smsani'] ?? ''));
+            $messageLocal = $row['direction'] === 'inbound' ? $to : ($row['direction'] === 'outbound' ? $from : null);
+            if ($local === null || $messageLocal === null || $local !== $messageLocal) $result['local_number_mismatches']++;
+            if ((int) $row['text_bytes'] > 20000) $result['oversized_message_texts']++;
+            $key = $validTime ? [(int) $row['owner_user_id'], (string) $row['session_id'], (string) $row['occurred_at']] : null;
+            if ($key !== null && $key === $lastKey) $run++;
+            else { $finishRun(); $run = $key === null ? 0 : 1; $lastKey = $key; }
+        }
+        $finishRun();
+        return $result;
+    }
+
+    private static function number(string $value): ?string
+    {
+        try { $number = PhoneNumber::normalize($value); } catch (HttpException) { return null; }
+        return strlen($number) === 11 && str_starts_with($number, '1') ? substr($number, 1) : $number;
+    }
+
+    private static function timestamp(string $value): bool
+    {
+        $date = DateTimeImmutable::createFromFormat('!Y-m-d\\TH:i:s\\Z', $value, new DateTimeZone('UTC'));
+        return $date !== false && $date->format('Y-m-d\\TH:i:s\\Z') === $value;
+    }
+}

@@ -29,6 +29,7 @@ use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
+use SmsApp\Messaging\SharedSyncReadiness;
 use SmsApp\Messaging\SharedMediaReadiness;
 use SmsApp\Messaging\SharedMediaStager;
 use SmsApp\Messaging\SharedMediaArchive;
@@ -4803,6 +4804,33 @@ $suite->run('dormant shared history storage is owner-independent and rejects ide
     $suite->same('unread', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('deleted', $pdo->query("SELECT deleted_at FROM shared_messages WHERE ns_message_id='fixture-message'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared sync readiness counts legacy writer incompatibilities without writes', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo, 1, 'check-one', 'private one', '15550002222', '15557654321', 'example.invalid', '2026-01-02T00:00:00Z');
+    $pdo->exec("UPDATE sessions_cache SET last_timestamp='2026-01-02T00:00:00Z' WHERE session_id='phase5-session-check-one';
+        UPDATE messages SET status_updated_at='2026-01-03T00:00:00Z' WHERE ns_message_id='check-one';
+        INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,type,status,status_raw,text,from_num,to_num,occurred_at,status_updated_at,created_at,updated_at)
+        VALUES (1,'phase5-session-check-one','check-two','inbound','mms','INVALID','x','private two','bad','15550009999','2026-01-02T00:00:00Z',NULL,'now','now');
+        INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,type,status,status_raw,text,from_num,to_num,occurred_at,status_updated_at,created_at,updated_at)
+        VALUES (1,'phase5-session-check-one','check-three','outbound','sms','sent','','private three','+1 (555) 765-4321','15550002222','2026-01-04 00:00:00','invalid','now','now');");
+    insertPhase5InboundMessage($pdo, 1, 'check-other', 'private four', '15550002222', '15557654321', 'example.invalid', '2026-01-02T00:00:00Z');
+    $pdo->exec("UPDATE sessions_cache SET last_timestamp='bad' WHERE session_id='phase5-session-check-other'; UPDATE messages SET text=replace(hex(zeroblob(20001)),'00','a') WHERE ns_message_id='check-three'");
+    $before = $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $counts = (new SharedSyncReadiness($pdo))->inspect(); $pdo->commit();
+    $suite->same(2, $counts['source_sessions']); $suite->same(4, $counts['source_messages']);
+    $suite->same(1, $counts['invalid_session_timestamps']); $suite->same(0, $counts['missing_sessions']);
+    $suite->same(1, $counts['unsupported_message_types']); $suite->same(0, $counts['invalid_message_ids']);
+    $suite->same(1, $counts['invalid_message_timestamps']); $suite->same(2, $counts['missing_status_timestamps']);
+    $suite->same(1, $counts['invalid_status_timestamps']); $suite->same(1, $counts['invalid_statuses']);
+    $suite->same(1, $counts['invalid_addresses']); $suite->same(1, $counts['local_number_mismatches']);
+    $suite->same(1, $counts['oversized_message_texts']); $suite->same(1, $counts['tied_timestamp_groups']);
+    $suite->same(2, $counts['messages_in_tied_timestamp_groups']);
+    $suite->same($before, $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->true(!str_contains(json_encode($counts, JSON_THROW_ON_ERROR), 'private'));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
