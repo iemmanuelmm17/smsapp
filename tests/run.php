@@ -5089,6 +5089,89 @@ $suite->run('legacy reconciliation preserves provider fields and does not prove 
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('webhook evidence inventory counts only fixed metadata without disclosing payloads', function () use ($suite): void {
+    $pdo = phase4Database();
+    $insert = $pdo->prepare("INSERT INTO webhook_events (model,dedupe_key,payload_ciphertext,received_at) VALUES (:model,:key,:payload,'now')");
+    $payloads = [
+        'one'=>json_encode(['from-number'=>'private-from','terminating-number'=>'private-to','timestamp'=>'time-value','status'=>'delivered','revision'=>null,'updated_at'=>'anything','text'=>'PRIVATE BODY']),
+        'two'=>json_encode(['from_number'=>'','to_number'=>null,'timestamp'=>[],'status'=>false]),
+        'three'=>json_encode(['from-number'=>null,'from_number'=>'number','dialed'=>'dest','message-timestamp'=>'date','message_status'=>'sent','version'=>'v']),
+        'four'=>'{}',
+        'five'=>'not json',
+        'six'=>'[]',
+        'broken'=>'failure',
+    ];
+    foreach ($payloads as $key=>$payload) $insert->execute([':model'=>'message',':key'=>$key,':payload'=>$payload]);
+    $insert->execute([':model'=>'message',':key'=>'oversized',':payload'=>str_repeat('X',1500001)]);
+    $insert->execute([':model'=>'messagesession',':key'=>'ignored',':payload'=>'PRIVATE SESSION']);
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $inventory = new \SmsApp\Messaging\SharedWebhookEvidenceInventory($pdo, static function (string $value): string {
+        if ($value === 'failure') throw new RuntimeException('PRIVATE ERROR');
+        return $value;
+    });
+    $counts = $inventory->inspect();
+    $suite->true($pdo->inTransaction());
+    $pdo->commit();
+    $suite->same(8, $counts['scanned_message_events']);
+    $suite->same(0, $counts['older_events_not_scanned']);
+    $suite->same(1, $counts['ciphertext_oversized']);
+    $suite->same(1, $counts['decrypt_failed']);
+    $suite->same(2, $counts['invalid_payload']);
+    $suite->same(4, $counts['valid_message_payloads']);
+    $suite->same(1, $counts['from_field_absent']);
+    $suite->same(2, $counts['from_field_nonempty']);
+    $suite->same(1, $counts['from_field_empty_or_nontext']);
+    $suite->same(1, $counts['to_field_absent']);
+    $suite->same(2, $counts['to_field_nonempty']);
+    $suite->same(1, $counts['to_field_empty_or_nontext']);
+    $suite->same(1, $counts['timestamp_field_absent']);
+    $suite->same(2, $counts['timestamp_field_nonempty']);
+    $suite->same(1, $counts['timestamp_field_empty_or_nontext']);
+    $suite->same(1, $counts['status_field_absent']);
+    $suite->same(2, $counts['status_field_nonempty']);
+    $suite->same(1, $counts['status_field_empty_or_nontext']);
+    $suite->same(2, $counts['candidate_revision_key_present']);
+    $suite->same(1, $counts['candidate_update_time_key_present']);
+    $suite->true(!str_contains((string) json_encode($counts), 'PRIVATE'));
+    $suite->same(9, (int) $pdo->query('SELECT COUNT(*) FROM webhook_events')->fetchColumn());
+});
+
+$suite->run('webhook evidence inventory bounds recent events and fails closed on oversized decrypted content', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->beginTransaction();
+    $insert = $pdo->prepare("INSERT INTO webhook_events (model,dedupe_key,payload_ciphertext,received_at) VALUES ('message',:key,'{}','now')");
+    for ($i=0; $i<10001; $i++) $insert->execute([':key'=>'bulk-'.$i]);
+    $pdo->commit();
+    $inventory = new \SmsApp\Messaging\SharedWebhookEvidenceInventory($pdo, static fn (string $value): string => str_repeat('z',1048577));
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $result = $inventory->inspect(); $pdo->commit();
+    $suite->same(10000, $result['scanned_message_events']);
+    $suite->same(1, $result['older_events_not_scanned']);
+    $suite->same(10000, $result['plaintext_oversized']);
+    $suite->same(0, $result['valid_message_payloads']);
+    $suite->same(10001, (int) $pdo->query('SELECT COUNT(*) FROM webhook_events')->fetchColumn());
+});
+
+$suite->run('webhook evidence inventory opens native encrypted events without exposing them', function () use ($suite): void {
+    $pdo = phase4Database();
+    $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $other = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
+    $insert = $pdo->prepare("INSERT INTO webhook_events (model,dedupe_key,payload_ciphertext,received_at) VALUES ('message',:key,:payload,'now')");
+    $insert->execute([':key'=>'encrypted-valid',':payload'=>$crypto->encrypt(json_encode(['from-number'=>'SECRET','terminating-number'=>'OTHER','text'=>'PRIVATE'], JSON_THROW_ON_ERROR))]);
+    $insert->execute([':key'=>'encrypted-wrong-key',':payload'=>$other->encrypt('{}')]);
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\SharedWebhookEvidenceInventory($pdo, [$crypto,'decrypt']))->inspect();
+    $pdo->commit();
+    $suite->same(2, $result['scanned_message_events']);
+    $suite->same(1, $result['valid_message_payloads']);
+    $suite->same(1, $result['decrypt_failed']);
+    $suite->same(1, $result['from_field_nonempty']);
+    $suite->same(1, $result['to_field_nonempty']);
+    $suite->true(!str_contains((string) json_encode($result), 'SECRET'));
+    $suite->true(!str_contains((string) json_encode($result), 'PRIVATE'));
+});
+
 $suite->run('shared consent inventory detects candidate cross-owner conflicts without inferring consent', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)

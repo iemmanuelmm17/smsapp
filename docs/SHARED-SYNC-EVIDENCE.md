@@ -52,3 +52,27 @@ worker sends the selected number with the original session ID; a fake-provider
 test records that request but cannot prove provider routing. Reply UI warnings
 are informational; they do not alter routing or authorize sending. Do not infer
 provider message chronology from the cached timestamp or these observations.
+
+## Retained webhook metadata inventory
+
+An operator may run `php cli/shared-webhook-evidence.php` locally on an approved
+staging copy with its existing application key. It opens the database read-only,
+decrypts up to the 10,000 most recent retained `message` events into memory, and
+reports only aggregate counts for fixed field aliases and a small fixed list of
+candidate revision/update-time key names (`revision`, `version`,
+`message-revision`, `message_revision`, `updated-at`, `updated_at`,
+`update-timestamp`, `update_timestamp`, `event-timestamp`, `event_timestamp`).
+It does not contact NetSapiens, print
+values or IDs, export payloads, log secrets, modify records, or process events.
+Oversized and undecipherable records are excluded and separately counted; an
+older-events flag indicates the bounded scan was incomplete. Message-session
+webhooks, unretained events, message-list snapshots and actual field values are
+not examined. Retention, deduplication and processing status may bias results.
+
+A nonempty field is not necessarily a valid number or a reliable provider value.
+Candidate-key presence (even if empty) does not establish meaning, ordering,
+timezone, uniqueness or event completeness; absence of these particular keys does
+not rule out other ordering fields. Counts are evidence for investigation only,
+not provider guarantees, migration instructions or permission to enable sharing.
+Run only in an authorized private environment: plaintext exists in process memory
+while scanning. Do not paste raw payloads or credentials into chat.

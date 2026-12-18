@@ -227,3 +227,9 @@ references. Filtered pagination cursors are tied to the search text, not to
 permissions, and cannot establish a stable snapshot across requests. Searches
 appear in the page URL/browser history and may scan the underlying tables. This
 remains a super-admin read-only tool, not a grant/revoke or readiness check.
+
+The optional local `cli/shared-webhook-evidence.php` inventories aggregate field
+presence in retained encrypted message events without writing or printing their
+contents. It does not validate field semantics or event ordering. See the
+[webhook evidence limits](SHARED-SYNC-EVIDENCE.md#retained-webhook-metadata-inventory)
+before running it; this is not a cutover or sync-readiness test.
