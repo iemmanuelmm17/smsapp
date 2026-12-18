@@ -21,10 +21,11 @@ try {
     foreach ($result as $name=>$count) echo $name . ': ' . $count . PHP_EOL;
     $issueNames = ['invalid_session_timestamps','missing_sessions','unsupported_message_types','invalid_message_ids',
         'invalid_message_timestamps','missing_status_timestamps','invalid_status_timestamps','invalid_statuses',
-        'invalid_addresses','local_number_mismatches','oversized_message_texts','tied_timestamp_groups'];
+        'invalid_addresses','local_number_mismatches','oversized_message_texts','tied_timestamp_groups','naive_wall_time_tied_groups'];
     $issues = array_sum(array_intersect_key($result, array_flip($issueNames)));
     echo "Counts can overlap. Ties include all valid same-second messages in a session, not only latest messages.\n";
-    echo "Shape counts do not validate dates or establish a timezone. Address counts do not establish identity.\n";
+    echo "Strict UTC ties and validated naive wall-clock ties are counted separately; neither resolves timezone or ordering.\n";
+    echo "Shape counts do not validate dates or establish a timezone. Direction/address matches are comparisons only, not proof of identity.\n";
     echo "No rows or files changed. Legacy status timestamps may be local receipt times, not provider ordering. No result proves readiness for live sync.\n";
     exit($issues === 0 ? 0 : 1);
 } catch (Throwable $e) {

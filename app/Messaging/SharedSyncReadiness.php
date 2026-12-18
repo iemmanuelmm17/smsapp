@@ -33,7 +33,14 @@ final class SharedSyncReadiness
         foreach (['type_sms_case_insensitive','type_mms_case_insensitive','type_other',
             'from_empty','from_non_phone','from_phone','to_empty','to_non_phone','to_phone',
             'session_local_unusable','message_local_unusable','local_both_valid_equal','local_both_valid_different',
-            'opposite_address_matches_local'] as $name) $result[$name] = 0;
+            'opposite_address_matches_local','naive_wall_time_valid_messages','naive_wall_time_invalid_messages',
+            'naive_wall_time_tied_groups','naive_wall_time_messages_in_ties'] as $name) $result[$name] = 0;
+        foreach (['inbound','outbound'] as $direction) {
+            foreach (['messages','from_empty','to_empty','from_matches_local','to_matches_local',
+                'from_matches_remote','to_matches_remote','session_remote_unusable'] as $metric) {
+                $result[$direction . '_' . $metric] = 0;
+            }
+        }
         $sessions = $this->pdo->query('SELECT last_timestamp FROM sessions_cache');
         while ($row = $sessions->fetch(PDO::FETCH_ASSOC)) {
             $result['source_sessions']++;
@@ -43,7 +50,7 @@ final class SharedSyncReadiness
         // Ordering allows bounded-memory tie counting without exposing keys or bodies.
         $messages = $this->pdo->query('SELECT m.owner_user_id,m.session_id,m.ns_message_id,m.direction,m.type,m.status,m.status_raw,
             m.from_num,m.to_num,m.occurred_at,m.status_updated_at,length(CAST(m.text AS BLOB)) AS text_bytes,
-            s.id AS session_row_id,s.smsani FROM messages m LEFT JOIN sessions_cache s
+            s.id AS session_row_id,s.smsani,s.remote FROM messages m LEFT JOIN sessions_cache s
             ON s.owner_user_id=m.owner_user_id AND s.session_id=m.session_id
             ORDER BY m.owner_user_id,m.session_id,m.occurred_at,m.id');
         $lastKey = null; $run = 0;
@@ -77,12 +84,45 @@ final class SharedSyncReadiness
             if ($local !== null && $messageLocal !== null) $result[$local === $messageLocal ? 'local_both_valid_equal' : 'local_both_valid_different']++;
             $opposite = $row['direction'] === 'inbound' ? $from : ($row['direction'] === 'outbound' ? $to : null);
             if ($local !== null && $opposite === $local) $result['opposite_address_matches_local']++;
+            $direction = (string) $row['direction'];
+            if (in_array($direction, ['inbound','outbound'], true)) {
+                $result[$direction . '_messages']++;
+                if (trim((string) $row['from_num']) === '') $result[$direction . '_from_empty']++;
+                if (trim((string) $row['to_num']) === '') $result[$direction . '_to_empty']++;
+                if ($local !== null && $from === $local) $result[$direction . '_from_matches_local']++;
+                if ($local !== null && $to === $local) $result[$direction . '_to_matches_local']++;
+                $remote = self::number((string) ($row['remote'] ?? ''));
+                if ($remote === null) $result[$direction . '_session_remote_unusable']++;
+                if ($remote !== null && $from === $remote) $result[$direction . '_from_matches_remote']++;
+                if ($remote !== null && $to === $remote) $result[$direction . '_to_matches_remote']++;
+            }
             if ((int) $row['text_bytes'] > 20000) $result['oversized_message_texts']++;
             $key = $validTime ? [(int) $row['owner_user_id'], (string) $row['session_id'], (string) $row['occurred_at']] : null;
             if ($key !== null && $key === $lastKey) $run++;
             else { $finishRun(); $run = $key === null ? 0 : 1; $lastKey = $key; }
         }
         $finishRun();
+        // Separately group valid, timezone-naive wall-clock values. A space and T
+        // are equivalent separators here; this never claims the same instant.
+        $naive = $this->pdo->query("SELECT owner_user_id,session_id,occurred_at FROM messages
+            WHERE length(occurred_at)=19 ORDER BY owner_user_id,session_id,replace(occurred_at,'T',' '),id");
+        $lastKey = null; $run = 0;
+        $finishNaive = static function () use (&$result, &$run): void {
+            if ($run > 1) { $result['naive_wall_time_tied_groups']++; $result['naive_wall_time_messages_in_ties'] += $run; }
+        };
+        while ($row = $naive->fetch(PDO::FETCH_ASSOC)) {
+            $value = (string) $row['occurred_at'];
+            if (self::timestampShape($value) !== 'naive_seconds') continue;
+            $wall = substr_replace($value, ' ', 10, 1);
+            $date = DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $wall, new DateTimeZone('UTC'));
+            $valid = $date !== false && $date->format('Y-m-d H:i:s') === $wall;
+            if (!$valid) { $result['naive_wall_time_invalid_messages']++; continue; }
+            $result['naive_wall_time_valid_messages']++;
+            $key = [(int) $row['owner_user_id'], (string) $row['session_id'], $wall];
+            if ($key === $lastKey) $run++;
+            else { $finishNaive(); $run = 1; $lastKey = $key; }
+        }
+        $finishNaive();
         return $result;
     }
 

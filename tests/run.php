@@ -4862,6 +4862,38 @@ $suite->run('shared sync readiness reports timestamp shapes without assuming val
     $suite->same(0, $counts['tied_timestamp_groups']);
 });
 
+$suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
+        VALUES (1,'example.invalid','wall-a','15557654321','15550002222','now','now'),
+               (1,'example.invalid','wall-b','15557654321','','now','now')");
+    $insert = $pdo->prepare("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,from_num,to_num,occurred_at,created_at,updated_at) VALUES (1,:session,:id,:direction,:from,:to,:time,'now','now')");
+    $rows = [
+        ['wall-a','wall-1','inbound','15550002222','15557654321','2026-01-02 03:04:05'],
+        ['wall-a','wall-2','outbound','15557654321','15550002222','2026-01-02T03:04:05'],
+        ['wall-a','wall-3','inbound','15557654321','','2026-01-02 03:04:05'],
+        ['wall-a','wall-4','outbound','bad','','2026-99-02 03:04:05'],
+        ['wall-b','wall-5','inbound','','15557654321','2026-01-02 03:04:05'],
+        ['wall-b','wall-6','outbound','15557654321','15550002222','2026-01-02T03:04:05Z'],
+    ];
+    foreach ($rows as [$session,$id,$direction,$from,$to,$time]) $insert->execute([':session'=>$session,':id'=>$id,':direction'=>$direction,':from'=>$from,':to'=>$to,':time'=>$time]);
+    $before = $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $counts = (new SharedSyncReadiness($pdo))->inspect(); $pdo->commit();
+    $suite->same(4, $counts['naive_wall_time_valid_messages']); $suite->same(1, $counts['naive_wall_time_invalid_messages']);
+    $suite->same(1, $counts['naive_wall_time_tied_groups']); $suite->same(3, $counts['naive_wall_time_messages_in_ties']);
+    $suite->same(0, $counts['tied_timestamp_groups']);
+    $suite->same(3, $counts['inbound_messages']); $suite->same(3, $counts['outbound_messages']);
+    $suite->same(1, $counts['inbound_from_empty']); $suite->same(1, $counts['inbound_to_empty']);
+    $suite->same(0, $counts['outbound_from_empty']); $suite->same(1, $counts['outbound_to_empty']);
+    $suite->same(1, $counts['inbound_from_matches_local']); $suite->same(2, $counts['inbound_to_matches_local']);
+    $suite->same(2, $counts['outbound_from_matches_local']); $suite->same(0, $counts['outbound_to_matches_local']);
+    $suite->same(1, $counts['inbound_from_matches_remote']); $suite->same(1, $counts['outbound_to_matches_remote']);
+    $suite->same(1, $counts['inbound_session_remote_unusable']); $suite->same(1, $counts['outbound_session_remote_unusable']);
+    $suite->same($before, $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync writer refuses backfilled legacy timestamps with unknown ordering provenance', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5InboundMessage($pdo, 1, 'legacy-sync-order', 'kept', '15550002222', '15557654321', 'example.invalid', '2026-01-02T00:00:00Z');
