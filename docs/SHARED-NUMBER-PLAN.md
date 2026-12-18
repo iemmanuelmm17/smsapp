@@ -155,3 +155,25 @@ an attempted stale write receives SQLite busy and requires rollback; a fresh
 snapshot denies access. This is one interleaving, not a delivery or concurrency
 proof. No current live route uses the shared archive reader, and no production
 notification queue, email delivery, or provider call is covered by this test.
+
+### Reply sender investigation
+
+The live queue creation path checks that a session belongs to the owner, shares
+its sender's domain and has the same recipients, but it does not compare the
+sender with the cached session's `smsani`. The worker rechecks sender assignment
+and compliance but does not revalidate the session number. This could matter
+for a multi-number identity. Do not infer the provider's behavior or impose a
+new rule solely from these field names: session numbers can be missing or
+changed, and queued compliance/automation replies and existing jobs must be
+considered together before changing production sending.
+
+`php cli/reply-sender-impact.php` reads a consistent snapshot and compares
+scheduled jobs with the **current** owner-scoped session number. Counts include
+all job statuses; queued and claimed jobs are separately reported. Matching
+folds formatting and NANP 10/11-digit equivalents. Rows with no session are
+excluded from session comparisons; missing sessions and invalid numbers have
+separate counts. No recipients, message bodies, identifiers or numbers are
+printed. Current session state is not evidence of the original provider event,
+and the results do not prove whether a reply will be accepted, which number
+will be used, or whether a future enforcement policy is correct. The command
+makes no changes and sends nothing.

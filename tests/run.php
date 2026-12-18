@@ -1472,6 +1472,43 @@ $suite->run('interactive queue snapshots sender without guessing old or automate
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('reply sender impact compares current owner sessions without changing queued work', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES ('reply-other','reply-other@example.invalid','hash','user','active','now','now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,created_at,updated_at) VALUES
+        (1,'example.invalid','impact-match','+1 (555) 765-4321','now','now'),
+        (1,'example.invalid','impact-other','15550003333','now','now'),
+        (1,'example.invalid','impact-invalid','','now','now'),
+        (2,'example.invalid','other-owner','15557654321','now','now');
+        INSERT INTO scheduled_messages (owner_user_id,sms_number,recipient_number,body,scheduled_at,timezone,status,session_id,compliance_kind,created_at,updated_at) VALUES
+        (1,'15557654321','15550002222','private','now','UTC','queued','impact-match',NULL,'now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','claimed','impact-other','help','now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','queued','impact-invalid',NULL,'now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','queued','other-owner',NULL,'now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','sent','impact-other',NULL,'now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','failed',NULL,NULL,'now','now'),
+        (1,'15557654321','15550002222','private','now','UTC','queued','',NULL,'now','now')");
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\ReplySenderImpact($pdo))->inspect();
+    $pdo->commit();
+    $suite->same(7, $result['jobs_total']);
+    $suite->same(2, $result['jobs_without_session']);
+    $suite->same(5, $result['jobs_with_session']);
+    $suite->same(1, $result['session_jobs_missing_session']);
+    $suite->same(1, $result['session_jobs_invalid_number']);
+    $suite->same(1, $result['session_jobs_matching_number']);
+    $suite->same(2, $result['session_jobs_different_number']);
+    $suite->same(4, $result['active_session_jobs']);
+    $suite->same(1, $result['active_missing_session']);
+    $suite->same(1, $result['active_invalid_number']);
+    $suite->same(1, $result['active_matching_number']);
+    $suite->same(1, $result['active_different_number']);
+    $suite->same(1, $result['active_automatic_or_compliance_jobs']);
+    $suite->same(false, $pdo->inTransaction());
+});
+
 $suite->run('outbound sender assignments and conversation replies remain owner-scoped', function () use ($suite): void {
     $pdo = phase4Database();
     $media = new MediaStorage($pdo);
