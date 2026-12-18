@@ -26,6 +26,7 @@ use SmsApp\Messaging\CanonicalHistoryResolver;
 use SmsApp\Messaging\CanonicalHistoryInventory;
 use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
+use SmsApp\Messaging\SharedMediaReadiness;
 use SmsApp\Messaging\CanonicalHistoryCandidateBackfill;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
@@ -4774,6 +4775,51 @@ $suite->run('dormant shared history backfill copies one clean conversation atomi
     $suite->same('retain body', $pdo->query('SELECT text FROM shared_messages')->fetchColumn());
     $suite->same(false, $pdo->inTransaction());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared media preflight checks referenced files without exposing or modifying them', function () use ($suite): void {
+    $pdo = phase4Database();
+    $message = insertPhase5InboundMessage($pdo, 1, 'media-audit', 'private', '15550002222', '15557654321');
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-media-audit-' . bin2hex(random_bytes(8));
+    $dir = $root . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'media' . DIRECTORY_SEPARATOR . '1';
+    if (!mkdir($dir, 0700, true)) throw new RuntimeException('Could not create test directory.');
+    $token = str_repeat('a', 32);
+    $orig = $dir . DIRECTORY_SEPARATOR . $token . '-original.jpg';
+    $compressed = $dir . DIRECTORY_SEPARATOR . $token . '-compressed.jpg';
+    $thumb = $dir . DIRECTORY_SEPARATOR . $token . '-thumb.jpg';
+    try {
+        file_put_contents($orig, 'original'); file_put_contents($compressed, 'compressed'); file_put_contents($thumb, 'thumb');
+        $insert = $pdo->prepare("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at) VALUES (1,:message,'private.jpg','image/jpeg','jpg',:original,:compressed,:thumb,8,10,:hash,'now')");
+        $insert->execute([':message'=>$message, ':original'=>'storage/media/1/' . $token . '-original.jpg', ':compressed'=>'storage/media/1/' . $token . '-compressed.jpg', ':thumb'=>'storage/media/1/' . $token . '-thumb.jpg', ':hash'=>hash('sha256', 'compressed')]);
+        $check = new SharedMediaReadiness($pdo, $root);
+        $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+        $result = $check->inspect();
+        $suite->same(1, $result['referenced_media']);
+        $suite->same(0, $result['missing_or_unreadable_files']);
+        $suite->same(0, $result['compressed_hash_mismatches']);
+        $suite->same($result, $check->inspect());
+        $pdo->commit(); $pdo->exec('PRAGMA query_only=OFF');
+        file_put_contents($compressed, 'mismatched'); // same size, different digest
+        $suite->same(1, $check->inspect()['compressed_hash_mismatches']);
+        unlink($thumb);
+        $suite->same(1, $check->inspect()['missing_or_unreadable_files']);
+        $pdo->exec("UPDATE media SET original_path='storage/media/2/../../secret',sha256='bad' WHERE id=1");
+        $result = $check->inspect();
+        $suite->same(1, $result['invalid_paths']);
+        $suite->same(1, $result['invalid_hash_metadata']);
+        $suite->true(!str_contains((string) json_encode($result), 'private'));
+        $suite->same('mismatched', file_get_contents($compressed));
+        $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES ('media-audit-other','media-audit-other@example.invalid','hash','user','active','now','now');
+            INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (2,$message,'other.jpg','image/jpeg','jpg','bad',1,'bad','now');
+            INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,NULL,'unlinked.jpg','image/jpeg','jpg','bad',1,'bad','now')");
+        $suite->same(1, $check->inspect()['direct_owner_mismatches']);
+        $suite->same(2, $check->inspect()['referenced_media']);
+        $suite->same(1, $check->inspect()['unlinked_media']);
+        $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM media')->fetchColumn());
+    } finally {
+        @unlink($orig); @unlink($compressed); @unlink($thumb);
+        @rmdir($dir); @rmdir(dirname($dir)); @rmdir(dirname(dirname($dir))); @rmdir($root);
+    }
 });
 
 $suite->run('notification archive migration upgrades without changing live queue', function () use ($suite): void {
