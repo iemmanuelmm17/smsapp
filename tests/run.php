@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use SmsApp\Administration\SenderNumberCsv;
 use SmsApp\Administration\SharedNumberRevocation;
+use SmsApp\Administration\SharedNumberGrant;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -6344,6 +6345,83 @@ $suite->run('dormant shared number revocation rolls back if audit fails', functi
     $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
     $pdo->rollBack();
     $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND sms_number_id=1')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture shared number grants require current admin membership and unambiguous active numbers', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('grant-super','grant-super@example.invalid','hash','super_admin','active','now','now'),
+        ('grant-user','grant-user@example.invalid','hash','user','active','now','now'),
+        ('grant-other','grant-other@example.invalid','hash','admin','active','now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','second.invalid','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES
+        (3,1,'now','now'),(3,2,'now','now'),(4,2,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15550004444','second.invalid','bob','second',1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at) VALUES
+        (1,1,'grant-first','example.invalid','15557654321','now','now'),
+        (2,2,'grant-second','second.invalid','15550004444','now','now')");
+    $grant = new SharedNumberGrant($pdo);
+    $reader = new SharedArchiveReader($pdo);
+    $suite->same(null, $reader->resolveAccess(3,1));
+    $suite->throws(static fn () => $grant->grant(1,3,1));
+    $suite->throws(static fn () => $grant->grant(4,3,1));
+    $suite->throws(static fn () => $grant->grant(2,4,1));
+    $suite->throws(static fn () => $grant->grant(2,0,1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $grant->grant(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; UPDATE users SET status='disabled' WHERE id=3");
+    $suite->throws(static fn () => $grant->grant(2,3,1));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=3; UPDATE sms_numbers SET active=0 WHERE id=2");
+    $suite->throws(static fn () => $grant->grant(2,3,2));
+    $pdo->exec("UPDATE sms_numbers SET active=1 WHERE id=2; INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('not-a-number','second.invalid','bob','invalid number',1,'now','now'),
+        ('+1 (555) 765-4321','example.invalid','alice','collision',0,'now','now')");
+    $suite->throws(static fn () => $grant->grant(2,3,3));
+    $suite->throws(static fn () => $grant->grant(2,3,1));
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='collision'");
+    $suite->same(true, $grant->grant(2,3,1,'192.0.2.2','fixture grant'));
+    $suite->same(false, $grant->grant(2,3,1));
+    $suite->same(true, $grant->grant(2,3,2)); // second membership, without a second legacy link
+    $suite->true($reader->resolveAccess(3,1) !== null);
+    $suite->true($reader->resolveAccess(3,2) !== null);
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_ns_links WHERE user_id=3')->fetchColumn());
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3 AND assigned_by=2')->fetchColumn());
+    $audit = $pdo->query('SELECT actor_user_id,action,entity_type,entity_id,field_name,ip_hash,user_agent_hash FROM audit_log ORDER BY id')->fetchAll(PDO::FETCH_ASSOC);
+    $suite->same(2, count($audit));
+    $suite->same(['actor_user_id'=>2,'action'=>'sms_number.assignment_granted','entity_type'=>'user_number','entity_id'=>'3:1',
+        'field_name'=>'assignment','ip_hash'=>hash('sha256','192.0.2.2'),'user_agent_hash'=>hash('sha256','fixture grant')], $audit[0]);
+    $suite->same('3:2', $audit[1]['entity_id']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture shared number grant and audit roll back together', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('grant-audit-super','grant-audit-super@example.invalid','hash','super_admin','active','now','now'),
+        ('grant-audit-user','grant-audit-user@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now');
+        CREATE TRIGGER grant_audit_failure BEFORE INSERT ON audit_log
+        WHEN NEW.action='sms_number.assignment_granted' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $grant = new SharedNumberGrant($pdo);
+    $suite->throws(static fn () => $grant->grant(2,3,1));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3')->fetchColumn());
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET username='grant-caller-change' WHERE id=3");
+    $suite->throws(static fn () => $grant->grant(2,3,1));
+    $suite->true($pdo->inTransaction());
+    $suite->same('grant-caller-change', $pdo->query('SELECT username FROM users WHERE id=3')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER grant_audit_failure');
+    $pdo->beginTransaction();
+    $suite->same(true, $grant->grant(2,3,1));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->rollBack();
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=3')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
