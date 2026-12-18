@@ -28,6 +28,7 @@ use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
+use SmsApp\Messaging\SharedArchiveBulkActions;
 use SmsApp\Messaging\SharedArchiveReadiness;
 use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
@@ -6154,6 +6155,66 @@ $suite->run('shared fixture attempt boundary prevents automatic release after st
     $suite->same(0, $queue->enqueue(2));
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive bulk actions are bounded authorized and atomic', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('bulk-shared','bulk-shared@example.invalid','hash','user','active','now','now'),
+        ('bulk-isolated','bulk-isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_status,created_at,updated_at) VALUES
+        (1,1,'bulk-a','example.invalid','15557654321','unread','now','now'),
+        (1,1,'bulk-b','example.invalid','15557654321','unread','now','now'),
+        (1,2,'bulk-private','example.invalid','15550003333','unread','now','now')");
+    $bulk = new SharedArchiveBulkActions($pdo);
+    $reader = new SharedArchiveReader($pdo);
+    $suite->same(2, $bulk->setReadStatus(2, [1,2,1], false));
+    $suite->same('read', $reader->thread(1,1)['conversation']['current_status']);
+    $suite->same('read', $reader->thread(1,2)['conversation']['current_status']);
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [1,3], true));
+    $suite->same('read', $reader->thread(1,1)['conversation']['current_status']); // first update rolled back
+    $suite->throws(static fn () => $bulk->moveToFolder(2, [1,999], 'spam'));
+    $suite->same('inbox', $reader->thread(1,1)['conversation']['current_folder_key']);
+    $suite->same(2, $bulk->moveToFolder(2, [1,2], 'deleted'));
+    $suite->same('deleted', $reader->thread(1,1,['folder'=>'deleted'])['conversation']['current_folder_key']);
+    $suite->same(null, $pdo->query('SELECT local_deleted_at FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same(2, $bulk->moveToFolder(2, [1,2], 'inbox'));
+    $suite->throws(static fn () => $bulk->moveToFolder(2, [1,2], 'custom'));
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [], true));
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [1,'2'], true));
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [0], true));
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [0=>1,2=>2], true));
+    $suite->same(1, $bulk->setReadStatus(2, array_fill(0,100,1), false));
+    $suite->throws(static fn () => $bulk->setReadStatus(2, array_fill(0,101,1), true));
+    $suite->throws(static fn () => $bulk->setReadStatus(3, [1], true));
+    $pdo->exec("CREATE TRIGGER bulk_fixture_failure BEFORE UPDATE OF local_read_status ON shared_conversations
+        WHEN OLD.id=2 BEGIN SELECT RAISE(ABORT,'bulk_fixture_failure'); END");
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE shared_conversations SET session_name='caller change' WHERE id=1");
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [1,2], true));
+    $suite->true($pdo->inTransaction());
+    $suite->same('caller change', $pdo->query('SELECT session_name FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('read', $reader->thread(1,1)['conversation']['current_status']); // inner changes rolled back
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER bulk_fixture_failure');
+    $suite->same('caller change', $pdo->query('SELECT session_name FROM shared_conversations WHERE id=1')->fetchColumn());
+    $pdo->beginTransaction();
+    $suite->same(2, $bulk->setReadStatus(2, [1,2], true));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same('read', $reader->thread(1,2)['conversation']['current_status']);
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [1,2], true));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->throws(static fn () => $bulk->moveToFolder(2, [1,2], 'spam'));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','bulk collision',1,'now','now')");
+    $suite->throws(static fn () => $bulk->setReadStatus(2, [1,2], true));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
