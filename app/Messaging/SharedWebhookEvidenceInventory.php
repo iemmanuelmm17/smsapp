@@ -5,6 +5,7 @@ namespace SmsApp\Messaging;
 
 use Closure;
 use PDO;
+use SmsApp\Support\HttpException;
 use Throwable;
 
 /**
@@ -36,6 +37,12 @@ final class SharedWebhookEvidenceInventory
             'timestamp_field_absent','timestamp_field_nonempty','timestamp_field_empty_or_nontext',
             'status_field_absent','status_field_nonempty','status_field_empty_or_nontext',
             'candidate_revision_key_present','candidate_update_time_key_present',
+            'from_user_field_absent','from_user_field_nonempty','from_user_field_empty_or_nontext',
+            'effective_from_number_nonempty','effective_from_number_empty',
+            'empty_from_fallback_phone_like','empty_from_fallback_non_phone','empty_from_fallback_empty',
+            'selected_to_terminating','selected_to_dialed','selected_to_number','selected_to_empty',
+            'from_alias_masked_nonempty','to_alias_masked_nonempty','timestamp_alias_masked_nonempty','status_alias_masked_nonempty',
+            'explicit_inbound_direction','explicit_outbound_direction','direction_missing_or_other',
         ], 0);
         $query = $this->pdo->query(
             "SELECT CASE WHEN length(CAST(payload_ciphertext AS BLOB)) <= " . self::MAX_CIPHER_BYTES . "
@@ -67,6 +74,42 @@ final class SharedWebhookEvidenceInventory
             ] as $field => $aliases) {
                 $counts[$field . '_' . self::fieldState($event, $aliases)]++;
             }
+            // Match the processor's *first scalar*, including an empty first
+            // value that prevents later aliases being selected. No values leave
+            // this process and a phone-like string may still be an identity.
+            $fromAliases = ['from-number','from_number'];
+            $toAliases = ['terminating-number','terminating_number','dialed','to-number','to_number'];
+            $from = self::selectedText($event, $fromAliases, 255);
+            $fromUserAliases = ['from-user-id','from_user_id'];
+            $fromUser = self::selectedText($event, $fromUserAliases, 512);
+            $counts['from_user_field_' . self::fieldState($event, $fromUserAliases)]++;
+            if ($from !== '') $counts['effective_from_number_nonempty']++;
+            else {
+                $counts['effective_from_number_empty']++;
+                if ($fromUser === '') $counts['empty_from_fallback_empty']++;
+                else {
+                    try { PhoneNumber::normalize($fromUser); $counts['empty_from_fallback_phone_like']++; }
+                    catch (HttpException) { $counts['empty_from_fallback_non_phone']++; }
+                }
+            }
+            $toKey = self::selectedKey($event, $toAliases);
+            $toValue = $toKey === null ? '' : trim((string) $event[$toKey]);
+            if ($toValue === '') $counts['selected_to_empty']++;
+            elseif (in_array($toKey, ['terminating-number','terminating_number'], true)) $counts['selected_to_terminating']++;
+            elseif ($toKey === 'dialed') $counts['selected_to_dialed']++;
+            else $counts['selected_to_number']++;
+            foreach ([
+                'from_alias_masked_nonempty' => $fromAliases,
+                'to_alias_masked_nonempty' => $toAliases,
+                'timestamp_alias_masked_nonempty' => ['timestamp','message-timestamp','occurred_at'],
+                'status_alias_masked_nonempty' => ['status','message-status','message_status','delivery-status','delivery_status'],
+            ] as $name => $aliases) {
+                if (self::masksLaterValue($event, $aliases)) $counts[$name]++;
+            }
+            $direction = strtolower(self::selectedText($event, ['direction'], 32));
+            if (in_array($direction, ['in','inbound','term','terminating','received'], true)) $counts['explicit_inbound_direction']++;
+            elseif (in_array($direction, ['out','outbound','orig','originating','sent'], true)) $counts['explicit_outbound_direction']++;
+            else $counts['direction_missing_or_other']++;
             // Only fixed candidate key names are counted. Presence does not
             // establish their semantics, validity, monotonicity or provenance.
             if (self::hasAnyKey($event, ['revision','version','message-revision','message_revision'])) $counts['candidate_revision_key_present']++;
@@ -87,6 +130,33 @@ final class SharedWebhookEvidenceInventory
             if ((is_string($value) || is_int($value) || is_float($value)) && trim((string) $value) !== '') return 'nonempty';
         }
         return $present ? 'empty_or_nontext' : 'absent';
+    }
+
+    /** @param array<string,mixed> $event @param list<string> $aliases */
+    private static function selectedKey(array $event, array $aliases): ?string
+    {
+        foreach ($aliases as $alias) if (array_key_exists($alias, $event) && is_scalar($event[$alias])) return $alias;
+        return null;
+    }
+
+    /** @param array<string,mixed> $event @param list<string> $aliases */
+    private static function selectedText(array $event, array $aliases, int $maximum): string
+    {
+        $key = self::selectedKey($event, $aliases);
+        return $key === null ? '' : substr(trim((string) $event[$key]), 0, $maximum);
+    }
+
+    /** @param array<string,mixed> $event @param list<string> $aliases */
+    private static function masksLaterValue(array $event, array $aliases): bool
+    {
+        $selected = self::selectedKey($event, $aliases);
+        if ($selected === null || trim((string) $event[$selected]) !== '') return false;
+        $after = false;
+        foreach ($aliases as $alias) {
+            if ($alias === $selected) { $after = true; continue; }
+            if ($after && array_key_exists($alias, $event) && is_scalar($event[$alias]) && trim((string) $event[$alias]) !== '') return true;
+        }
+        return false;
     }
 
     /** @param array<string,mixed> $event @param list<string> $keys */

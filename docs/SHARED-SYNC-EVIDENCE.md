@@ -7,7 +7,7 @@ Shared sync and the shared writer remain disconnected from live traffic. This is
 `WebhookEventProcessor::applyMessageSnapshot()` is used by both webhook processing and bounded reconciliation. It does not establish the provider meaning of the supplied fields:
 
 - It maps recognized `direction` aliases (`term`/`received` to inbound; `orig`/`sent` to outbound). Otherwise it infers direction by comparing `from-user-id` to the linked identity; with neither, it defaults a new message to inbound. An update with no inferable direction preserves the old direction.
-- `from_num` comes from `from-number` / `from_number`, falling back to `from-user-id` if missing. `to_num` comes from the first nonempty `terminating-number`, `terminating_number`, `dialed`, `to-number`, or `to_number`. For inbound only, a missing destination falls back to the message's `messagesession-sms-number` or `sms-number`. No general outbound destination fallback exists. Values can therefore be non-phone identities or empty; a field name or match is not proof of its role.
+- `from_num` comes from `from-number` / `from_number`, falling back to `from-user-id` if missing. `to_num` comes from the first **scalar** among `terminating-number`, `terminating_number`, `dialed`, `to-number`, or `to_number`; an empty first scalar prevents later aliases being used. For inbound only, a missing destination falls back to the message's `messagesession-sms-number` or `sms-number`. No general outbound destination fallback exists. Values can therefore be non-phone identities or empty; a field name or match is not proof of its role.
 - A supplied message timestamp is stored as text without establishing its timezone; a missing timestamp falls back to the locally supplied processing/receipt time. On updates the lexically smaller timestamp is retained. A value in the cache does not identify which path supplied it or establish an instant.
 - Status ordering uses the webhook receipt time or reconciliation's local `syncedAt`, not a proven provider event version. Updates retain existing nonempty addresses when the new values are empty. `source` is overwritten on updates, so the current value alone does not establish the original source or every transformation applied.
 - Session numbers and remote values are taken from session fields and can be updated independently. A match against a current session row is not proof that it described the original event, particularly after updates, transfers, or partial payloads.
@@ -76,3 +76,21 @@ not rule out other ordering fields. Counts are evidence for investigation only,
 not provider guarantees, migration instructions or permission to enable sharing.
 Run only in an authorized private environment: plaintext exists in process memory
 while scanning. Do not paste raw payloads or credentials into chat.
+
+### Sender fallback and alias precedence
+
+The same inventory also counts presence of `from-user-id`/`from_user_id`,
+whether the current parser's chosen `from-number` is empty, and whether its
+`from-user-id` fallback looks phone-like according to the application's 7–15
+digit normalizer. A phone-like value is not proof of a telephone number, origin
+or direction; extensions and identities can be numeric. These are aggregate
+counts only. Destination source counts report the first scalar destination
+alias, before the inbound session-number fallback. Direction counts use explicit
+recognized values only, not the app's inferred direction.
+
+The processor selects the first scalar alias even when its value is empty. The
+inventory separately counts events where an empty first scalar masks a later
+nonempty scalar for origin, destination, timestamp or status. Alias-presence
+counts in the first section use *any* nonempty alias and therefore can differ
+from the parser's effective choice. No diagnostic changes the parser, resolves
+historical data or proves provider field semantics.

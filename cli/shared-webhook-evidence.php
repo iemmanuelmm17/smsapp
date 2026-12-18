@@ -9,6 +9,8 @@ if (PHP_SAPI !== 'cli') { http_response_code(404); exit(1); }
 if ($argc !== 1) { fwrite(STDERR, "Usage: php cli/shared-webhook-evidence.php\n"); exit(2); }
 require dirname(__DIR__) . '/app/Support/Paths.php';
 require dirname(__DIR__) . '/app/Support/Crypto.php';
+require dirname(__DIR__) . '/app/Support/HttpException.php';
+require dirname(__DIR__) . '/app/Messaging/PhoneNumber.php';
 require dirname(__DIR__) . '/app/Messaging/SharedWebhookEvidenceInventory.php';
 $database = Paths::path('data', 'app.sqlite');
 $key = Paths::path('config', 'master.key');
@@ -26,6 +28,7 @@ try {
     echo "Reads and decrypts up to 10,000 most recent retained message events locally in memory; other events are not included.\n";
     echo "older_events_not_scanned is a yes/no flag. Failures and oversized payloads are excluded from field counts.\n";
     echo "Field groups include documented app aliases; nonempty does not mean a valid number, timestamp or status.\n";
+    echo "Fallback and selected alias counts reflect current parser precedence; phone-like does not establish a real phone or sender identity.\n";
     echo "Candidate key presence does not prove an update revision, monotonic ordering, timezone, historical coverage or readiness.\n";
     echo "No payloads, identifiers, secrets, or message content are printed. No files or rows were changed.\n";
 } catch (Throwable $e) {

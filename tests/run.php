@@ -5153,6 +5153,44 @@ $suite->run('webhook evidence inventory bounds recent events and fails closed on
     $suite->same(10001, (int) $pdo->query('SELECT COUNT(*) FROM webhook_events')->fetchColumn());
 });
 
+$suite->run('webhook evidence reports sender fallback and first-scalar alias masking', function () use ($suite): void {
+    $pdo = phase4Database();
+    $insert = $pdo->prepare("INSERT INTO webhook_events (model,dedupe_key,payload_ciphertext,received_at) VALUES ('message',:key,:payload,'now')");
+    $events = [
+        ['from-user-id'=>'15551234567','terminating-number'=>'15557654321','direction'=>'term'],
+        ['from_user_id'=>'extension@example.invalid','dialed'=>'15557654321','direction'=>'orig'],
+        ['from-number'=>'','from_number'=>'15551234567','from-user-id'=>'15551234567',
+            'terminating-number'=>'','dialed'=>'15557654321','timestamp'=>'','message-timestamp'=>'2026-01-01',
+            'status'=>'','delivery_status'=>'sent','direction'=>'unknown'],
+        ['from-number'=>'15551234567','to-number'=>'15557654321'],
+        ['from-number'=>false,'terminating-number'=>false],
+    ];
+    foreach ($events as $i=>$event) $insert->execute([':key'=>'alias-'.$i,':payload'=>json_encode($event, JSON_THROW_ON_ERROR)]);
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $counts = (new \SmsApp\Messaging\SharedWebhookEvidenceInventory($pdo, static fn (string $v): string => $v))->inspect();
+    $pdo->commit();
+    $suite->same(5, $counts['valid_message_payloads']);
+    $suite->same(3, $counts['from_user_field_nonempty']);
+    $suite->same(2, $counts['from_user_field_absent']);
+    $suite->same(1, $counts['effective_from_number_nonempty']);
+    $suite->same(4, $counts['effective_from_number_empty']);
+    $suite->same(2, $counts['empty_from_fallback_phone_like']);
+    $suite->same(1, $counts['empty_from_fallback_non_phone']);
+    $suite->same(1, $counts['empty_from_fallback_empty']);
+    $suite->same(1, $counts['selected_to_terminating']);
+    $suite->same(1, $counts['selected_to_dialed']);
+    $suite->same(1, $counts['selected_to_number']);
+    $suite->same(2, $counts['selected_to_empty']);
+    $suite->same(1, $counts['from_alias_masked_nonempty']);
+    $suite->same(1, $counts['to_alias_masked_nonempty']);
+    $suite->same(1, $counts['timestamp_alias_masked_nonempty']);
+    $suite->same(1, $counts['status_alias_masked_nonempty']);
+    $suite->same(1, $counts['explicit_inbound_direction']);
+    $suite->same(1, $counts['explicit_outbound_direction']);
+    $suite->same(3, $counts['direction_missing_or_other']);
+    $suite->true(!str_contains((string) json_encode($counts), '15551234567'));
+});
+
 $suite->run('webhook evidence inventory opens native encrypted events without exposing them', function () use ($suite): void {
     $pdo = phase4Database();
     $crypto = new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES));
