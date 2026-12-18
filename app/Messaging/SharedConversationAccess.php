@@ -31,12 +31,10 @@ final class SharedConversationAccess
              JOIN provider_identities i ON i.id = owner_membership.identity_id
              JOIN provider_identity_memberships actor_membership ON actor_membership.identity_id = i.id
              JOIN users actor ON actor.id = actor_membership.user_id AND actor.status = 'active'
-             JOIN user_ns_links actor_link ON actor_link.user_id = actor.id
              JOIN sms_numbers n ON n.owner_ns_user = i.ns_user AND n.ns_domain = i.ns_domain
              LEFT JOIN user_numbers un ON un.user_id = actor.id AND un.sms_number_id = n.id
              WHERE s.owner_user_id = :owner_id AND s.session_id = :session_id AND actor.id = :actor_id
                AND owner_link.ns_user = i.ns_user AND owner_link.ns_domain = i.ns_domain
-               AND actor_link.ns_user = i.ns_user AND actor_link.ns_domain = i.ns_domain
                AND s.ns_domain = i.ns_domain AND n.owner_ns_user = i.ns_user AND n.ns_domain = i.ns_domain"
         );
         $query->execute([':owner_id' => $ownerId, ':session_id' => $sessionId, ':actor_id' => $actorId]);

@@ -14,6 +14,8 @@ Migration 014 creates dormant provider-identity and membership tables and mirror
 
 Before enabling shared access, run `C:\xampp\php\php.exe cli\shared-identity-check.php` from the application directory. It reports aggregate counts only and does not modify the database. Nonzero inconsistency counts require investigation; mismatched or unlinked assignments may be stale and must not be automatically deleted. A zero result is not proof that shared access is safe.
 
+The non-routed multi-identity sender check now requires an active user, a membership in the number’s exact provider identity, and an explicit number assignment; inactive numbers remain view-only. The shared-conversation check accepts an actor’s second identity while the current legacy conversation owner link still anchors stored history. Neither is enabled for production traffic; legacy links and existing routes remain authoritative.
+
 Test with two app users on one provider identity, two numbers (only one shared), and an unrelated identity. Verify assignment, unassignment, mismatch rejection, disabled users, inactive senders, cross-identity transfer confirmation and migration integrity. Verify no access to the second number for an unassigned user.
 
 ## Phase 3 — Shared conversations and shared state
