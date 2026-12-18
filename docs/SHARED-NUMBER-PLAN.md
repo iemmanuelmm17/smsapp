@@ -18,6 +18,8 @@ Test with two app users on one provider identity, two numbers (only one shared),
 
 ## Phase 3 — Shared conversations and shared state
 
+A non-routed shared conversation service now checks number assignment and identity inside a transaction before reading a thread or changing its shared read/folder state. It is exercised only with a test-only duplicate-link schema; it does not enable shared access, and it currently rejects conversations without an explicit, unambiguous local number. Listing, uploads/media, exports, sync, sending, notifications and migration still need a coordinated integration.
+
 Use one authoritative conversation/message history for an identity and number, avoiding provider-event duplication. Authorize all inbox, history, export, attachment, search, action, sync and reply paths by current assignment. Read/unread, spam and delete are shared local inbox state. Preserve and migrate existing data without silently exposing unrelated numbers. Review consent, automation, reporting and outgoing job behavior for shared use.
 
 Test both users see the same history and state changes, can send, and cannot access unassigned conversations or media through direct URLs. Test existing history, pagination, retries, event deduplication, conflicting syncs, cross-owner IDs, account removal, and transfer. Spam/delete remain local; they must not delete provider data.
