@@ -5592,6 +5592,43 @@ $suite->run('shared archive search matches visible nondeleted content without wi
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared archive directory previews exclude deleted message content', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('preview-dir-shared','preview-dir@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_mesg,last_mesg_type,last_mesg_media_type,last_mesg_media_size,created_at,updated_at)
+        VALUES (1,1,'preview-dir','example.invalid','15557654321','2026-01-02 00:00:00','cached secret','mms','cached/type',99,'now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,text,media_type,media_size,occurred_at,deleted_at,created_at,updated_at) VALUES
+        (1,'preview-old','inbound','sms','older visible','',0,'2026-01-01 00:00:00',NULL,'now','now'),
+        (1,'preview-tie-a','inbound','sms','tie a','',0,'2026-01-02 00:00:00',NULL,'now','now'),
+        (1,'preview-tie-b','inbound','mms','tie b','image/jpeg',10,'2026-01-02T00:00:00',NULL,'now','now'),
+        (1,'preview-deleted','inbound','mms','deleted secret','image/jpeg',999,'2026-01-03 00:00:00','now','now','now')");
+    $directory = new SharedArchiveDirectory($pdo);
+    $page = $directory->page(2);
+    $suite->same(1, count($page['sessions']));
+    $row = $page['sessions'][0];
+    $suite->same('tie b', $row['last_mesg']);
+    $suite->same('mms', $row['last_mesg_type']);
+    $suite->same('image/jpeg', $row['last_mesg_media_type']);
+    $suite->same(10, (int) $row['last_mesg_media_size']);
+    $suite->same([], $directory->page(2, search: 'deleted secret')['sessions']);
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='preview-tie-b'");
+    $suite->same('tie a', $directory->page(2)['sessions'][0]['last_mesg']);
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='preview-tie-a'");
+    $suite->same('older visible', $directory->page(2)['sessions'][0]['last_mesg']);
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='preview-old'");
+    $row = $directory->page(2)['sessions'][0];
+    $suite->same('', $row['last_mesg']);
+    $suite->same('', $row['last_mesg_type']);
+    $suite->same('', $row['last_mesg_media_type']);
+    $suite->same(0, (int) $row['last_mesg_media_size']);
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same([], $directory->page(2)['sessions']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)

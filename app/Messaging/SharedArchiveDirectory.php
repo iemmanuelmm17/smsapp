@@ -119,7 +119,10 @@ final class SharedArchiveDirectory
         }
         $sql = "SELECT c.id AS conversation_id, c.identity_id, c.sms_number_id, c.provider_session_id,
                     c.ns_domain, c.remote, c.smsani, c.last_timestamp, c.session_name, c.participants,
-                    c.last_mesg, c.last_mesg_type, c.last_mesg_media_type, c.last_mesg_media_size,
+                    COALESCE(latest.text, '') AS last_mesg,
+                    COALESCE(latest.type, '') AS last_mesg_type,
+                    COALESCE(latest.media_type, '') AS last_mesg_media_type,
+                    COALESCE(latest.media_size, 0) AS last_mesg_media_size,
                     COALESCE(c.local_read_status,c.last_status) AS current_status,
                     COALESCE(c.folder_key,'inbox') AS current_folder_key,
                     n.ns_number, n.label AS sms_number_label, n.active AS sms_number_active
@@ -129,6 +132,13 @@ final class SharedArchiveDirectory
                 JOIN provider_identity_memberships m ON m.identity_id = i.id
                 JOIN users u ON u.id = m.user_id
                 JOIN user_numbers un ON un.user_id = u.id AND un.sms_number_id = n.id
+                LEFT JOIN shared_messages latest ON latest.id = (
+                    SELECT sm.id FROM shared_messages sm
+                    WHERE sm.conversation_id = c.id AND sm.deleted_at IS NULL
+                    ORDER BY COALESCE(julianday(sm.occurred_at), -1) DESC,
+                        CASE WHEN julianday(sm.occurred_at) IS NULL THEN sm.occurred_at ELSE '' END DESC,
+                        sm.id DESC LIMIT 1
+                )
                 WHERE " . implode(' AND ', $where) . '
                 ORDER BY COALESCE(julianday(c.last_timestamp),-1) DESC, c.id DESC LIMIT ' . self::BATCH_SIZE;
         $query = $this->pdo->prepare($sql);
