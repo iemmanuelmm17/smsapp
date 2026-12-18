@@ -4853,6 +4853,39 @@ $suite->run('dormant shared SMS writer handles duplicate stale and isolated even
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('dormant shared SMS writer refuses ambiguous ordering and conflicting addresses', function () use ($suite): void {
+    $pdo = phase4Database();
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_mesg,last_status,local_read_status,local_deleted_at,folder_key,created_at,updated_at)
+        VALUES ($identity,1,'sync-safety','example.invalid','15557654321','2026-01-01T00:00:00Z','original','read','read','deleted','spam','now','now')");
+    $writer = new SharedSyncWriter($pdo);
+    $event = ['message_id'=>'safety-one','direction'=>'inbound','type'=>'sms','text'=>'one','from_num'=>'15550002222','to_num'=>'15557654321',
+        'status'=>'received','status_raw'=>'received','occurred_at'=>'2026-01-02T00:00:00Z','observed_at'=>'2026-01-03T00:00:00Z'];
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-safety','15557654321',$event));
+    $pdo->exec("UPDATE shared_conversations SET local_read_status='read' WHERE id=1");
+    $tied = $event; $tied['message_id']='safety-tie'; $tied['text']='tie';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-safety','15557654321',$tied));
+    $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM shared_messages WHERE ns_message_id='safety-tie'")->fetchColumn());
+    $suite->same('one', $pdo->query('SELECT last_mesg FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('read', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('deleted', $pdo->query('SELECT local_deleted_at FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
+    $changed = $event; $changed['from_num']='15550003333'; $changed['observed_at']='2026-01-04T00:00:00Z';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-safety','15557654321',$changed));
+    $invalid = $event; $invalid['message_id']='bad-remote'; $invalid['from_num']='not-a-phone';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-safety','15557654321',$invalid));
+    $changed['from_num']='+1 (555) 000-2222'; $changed['text']='corrected';
+    $suite->same('updated', $writer->applyMessage($identity,'sync-safety','15557654321',$changed));
+    $suite->same('corrected', $pdo->query('SELECT last_mesg FROM shared_conversations WHERE id=1')->fetchColumn());
+    // A pre-existing tie (for example imported history) is not a safe preview target.
+    $pdo->exec("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,occurred_at,created_at,updated_at) VALUES (1,'imported-tie','inbound','sms','2026-01-02T00:00:00Z','now','now')");
+    $changed['text']='new correction'; $changed['observed_at']='2026-01-05T00:00:00Z';
+    $suite->same('updated', $writer->applyMessage($identity,'sync-safety','15557654321',$changed));
+    $suite->same('corrected', $pdo->query('SELECT last_mesg FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('new correction', $pdo->query("SELECT text FROM shared_messages WHERE ns_message_id='safety-one'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('dormant shared sync guard rejects cross-identity and provider message collisions', function () use ($suite): void {
     $pdo = phase4Database();
     $message = insertPhase5InboundMessage($pdo, 1, 'sync-existing', 'private', '15550002222', '15557654321');
