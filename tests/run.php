@@ -370,7 +370,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts'
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $webhookColumns = array_column($pdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_payload_retention'")->fetchColumn());
@@ -415,7 +415,7 @@ $suite->run('later migrations upgrade a database that already applied Phase 1', 
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(19, count($versions));
+    $suite->same(20, count($versions));
     $suite->true(in_array('010_phase8_operations.sql', $versions, true));
     $suite->true(in_array('011_message_media_links.sql', $versions, true));
     $suite->true(in_array('012_outbound_message_dependencies.sql', $versions, true));
@@ -426,6 +426,7 @@ $suite->run('later migrations upgrade a database that already applied Phase 1', 
     $suite->true(in_array('017_canonical_history_candidates.sql', $versions, true));
     $suite->true(in_array('018_shared_history_storage.sql', $versions, true));
     $suite->true(in_array('019_shared_notification_archive.sql', $versions, true));
+    $suite->true(in_array('020_shared_history_ownership_guards.sql', $versions, true));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
     $webhookColumns = array_column($upgradePdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
@@ -456,7 +457,7 @@ $suite->run('shared identity foundation upgrades and mirrors links without enabl
         INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','old','old');
         INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,created_at,updated_at) VALUES (1,'example.invalid','existing-session','now','now')");
     (new Migrator())->migrate($pdo, $directory);
-    $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing-session', $pdo->query('SELECT session_id FROM sessions_cache')->fetchColumn());
     $suite->same('alice', $pdo->query('SELECT i.ns_user FROM provider_identities i JOIN provider_identity_memberships m ON m.identity_id = i.id WHERE m.user_id = 1')->fetchColumn());
     $originalId = (int) $pdo->query('SELECT identity_id FROM provider_identity_memberships WHERE user_id = 1')->fetchColumn();
@@ -471,7 +472,7 @@ $suite->run('shared identity foundation upgrades and mirrors links without enabl
     $pdo->exec("INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','new','new')");
     $suite->same($originalId, (int) $pdo->query('SELECT identity_id FROM provider_identity_memberships WHERE user_id = 1')->fetchColumn());
     (new Migrator())->migrate($pdo, $directory);
-    $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
@@ -501,7 +502,7 @@ $suite->run('many identity membership migration preserves legacy links and isola
     $suite->same($before, $pdo->query('SELECT user_id,identity_id,created_at,updated_at FROM provider_identity_memberships ORDER BY user_id')->fetchAll());
     $suite->same('preserved', $pdo->query("SELECT text FROM messages WHERE ns_message_id='kept-message'")->fetchColumn());
     $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers')->fetchColumn());
-    $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->throws(static fn () => $pdo->exec("INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (2,'alice','example.invalid','UTC','now','now')"));
     // Insert additional memberships directly only in this fixture; application access stays disabled.
     $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at)
@@ -563,7 +564,7 @@ $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued
         VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
 
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
-    $suite->same(19, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $oldAttribution = $upgradePdo->query('SELECT initiated_by_user_id, initiated_by_username FROM scheduled_messages WHERE id = 1')->fetch();
     $suite->same(null, $oldAttribution['initiated_by_user_id']);
@@ -4410,7 +4411,7 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $suite->same('smsapp-backup-v1', $verified['format']);
         $suite->same('ok', $verified['database_integrity']);
         $suite->same(0, $verified['foreign_key_errors']);
-        $suite->same(19, $verified['migrations']);
+        $suite->same(20, $verified['migrations']);
         $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
         $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
         // restoreTo resolves the parent path; Windows may return different case,
@@ -4419,7 +4420,7 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $actualRestorePath = realpath($restored['path']);
         $suite->true(is_string($expectedRestorePath) && is_string($actualRestorePath));
         $suite->same($expectedRestorePath, $actualRestorePath);
-        $suite->same(19, $restored['migrations']);
+        $suite->same(20, $restored['migrations']);
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key'));
@@ -4717,7 +4718,55 @@ $suite->run('shared history storage upgrade leaves legacy history and folder sta
     $suite->same($folder, $pdo->query('SELECT * FROM session_folder')->fetch(PDO::FETCH_ASSOC));
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_messages')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared history ownership guards block unsafe number transfers and identity changes', function () use ($suite): void {
+    $pdo = phase4Database();
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550009999','example.invalid','alice','unused',1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,created_at,updated_at) VALUES ($identity,1,'guard-session','example.invalid','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at) VALUES (1,'guard-message','inbound','now','now','now')");
+    $suite->throws(static fn () => $pdo->exec("UPDATE sms_numbers SET owner_ns_user='bob' WHERE id=1"));
+    $suite->throws(static fn () => $pdo->exec("UPDATE sms_numbers SET ns_domain='other.invalid' WHERE id=1"));
+    $suite->throws(static fn () => $pdo->exec("UPDATE sms_numbers SET ns_number='15550000000' WHERE id=1"));
+    $suite->throws(static fn () => $pdo->exec('DELETE FROM sms_numbers WHERE id=1'));
+    $suite->throws(static fn () => $pdo->exec("UPDATE provider_identities SET ns_user='bob' WHERE id=$identity"));
+    $suite->throws(static fn () => $pdo->exec("UPDATE provider_identities SET ns_domain='other.invalid' WHERE id=$identity"));
+    $suite->throws(static fn () => $pdo->exec("DELETE FROM provider_identities WHERE id=$identity"));
+    $pdo->exec("UPDATE sms_numbers SET label='updated',active=0,ns_number=ns_number WHERE id=1;
+        UPDATE provider_identities SET ns_user=ns_user WHERE id=$identity;
+        UPDATE sms_numbers SET owner_ns_user='bob' WHERE id=2;
+        DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1");
+    $suite->same('updated', $pdo->query('SELECT label FROM sms_numbers WHERE id=1')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=1 AND sms_number_id=1')->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_messages')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('ownership guard migration refuses preexisting inconsistent shared rows atomically', function () use ($suite): void {
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    $pdo->exec('CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)');
+    $files = glob(dirname(__DIR__) . '/database/migrations/*.sql') ?: []; sort($files, SORT_STRING);
+    foreach (array_slice($files,0,19) as $file) {
+        $pdo->exec((string) file_get_contents($file));
+        $pdo->prepare("INSERT INTO schema_migrations (version,applied_at) VALUES (:version,'now')")->execute([':version'=>basename($file)]);
+    }
+    $pdo->exec("INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('alice','example.invalid','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15557654321','example.invalid','alice','',1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,created_at,updated_at) VALUES (1,1,'pre-guard','example.invalid','now','now');
+        UPDATE sms_numbers SET owner_ns_user='wrong' WHERE id=1");
+    $migrator = new Migrator();
+    $suite->throws(static fn () => $migrator->migrate($pdo, dirname(__DIR__) . '/database/migrations'));
     $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name='shared_history_number_ownership_update'")->fetchColumn());
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
+    $pdo->exec("UPDATE sms_numbers SET owner_ns_user='alice' WHERE id=1");
+    $migrator->migrate($pdo, dirname(__DIR__) . '/database/migrations');
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->throws(static fn () => $pdo->exec("UPDATE sms_numbers SET owner_ns_user='wrong' WHERE id=1"));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
@@ -4879,7 +4928,7 @@ $suite->run('notification archive migration upgrades without changing live queue
     (new Migrator())->migrate($pdo, dirname(__DIR__) . '/database/migrations');
     $suite->same($queue, $pdo->query('SELECT * FROM smtp_notifications')->fetch(PDO::FETCH_ASSOC));
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
-    $suite->same(19, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(20, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
@@ -4926,7 +4975,7 @@ $suite->run('dormant shared history backfill refuses dependencies and rolls back
     $suite->same('body', $pdo->query('SELECT text FROM messages')->fetchColumn());
     $pdo->beginTransaction(); $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message')); $suite->true($pdo->inTransaction()); $pdo->rollBack();
     $pdo->exec('PRAGMA foreign_keys=OFF'); $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message')); $pdo->exec('PRAGMA foreign_keys=ON');
-    $pdo->exec("INSERT INTO schema_migrations (version,applied_at) VALUES ('020_unknown.sql','now')");
+    $pdo->exec("INSERT INTO schema_migrations (version,applied_at) VALUES ('021_unknown.sql','now')");
     $suite->throws(static fn () => $backfill->copy($identity, 'phase5-session-blocked-message'));
     $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_conversations')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
