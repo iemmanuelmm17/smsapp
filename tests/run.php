@@ -28,6 +28,7 @@ use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
+use SmsApp\Messaging\SharedArchiveUnreadCounts;
 use SmsApp\Messaging\SharedArchiveBulkActions;
 use SmsApp\Messaging\SharedArchiveReadiness;
 use SmsApp\Messaging\SharedArchiveDirectory;
@@ -6216,6 +6217,65 @@ $suite->run('shared archive bulk actions are bounded authorized and atomic', fun
         VALUES ('+1 (555) 765-4321','example.invalid','alice','bulk collision',1,'now','now')");
     $suite->throws(static fn () => $bulk->setReadStatus(2, [1,2], true));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive unread counts follow current number access and shared state', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('count-shared','count-shared@example.invalid','hash','user','active','now','now'),
+        ('count-other','count-other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550003333','example.invalid','alice','private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_status,folder_key,local_deleted_at,created_at,updated_at) VALUES
+        (1,1,'count-inbox','example.invalid','15557654321','2026-01-01','unread',NULL,NULL,'now','now'),
+        (1,1,'count-spam','example.invalid','15557654321','2026-01-01','unread','spam',NULL,'now','now'),
+        (1,1,'count-deleted','example.invalid','15557654321','2026-01-01','unread','deleted',NULL,'now','now'),
+        (1,1,'count-read','example.invalid','15557654321','2026-01-01','read',NULL,NULL,'now','now'),
+        (1,2,'count-private','example.invalid','15550003333','2026-01-01','unread',NULL,NULL,'now','now'),
+        (1,1,'count-custom','example.invalid','15557654321','2026-01-01','unread','custom',NULL,'now','now'),
+        (1,1,'count-hidden','example.invalid','15557654321','2026-01-01','unread',NULL,'now','now','now')");
+    $counts = new SharedArchiveUnreadCounts($pdo);
+    $suite->same(['inbox'=>2,'spam'=>1,'deleted'=>1], $counts->counts(1));
+    $suite->same(['inbox'=>1,'spam'=>1,'deleted'=>1], $counts->counts(2));
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(3));
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(2,2));
+    $suite->same(['inbox'=>1,'spam'=>0,'deleted'=>0], $counts->counts(1,2));
+    $pdo->beginTransaction();
+    (new SharedArchiveReader($pdo))->setReadStatus(2,1,false);
+    $suite->same(['inbox'=>0,'spam'=>1,'deleted'=>1], $counts->counts(2));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same(['inbox'=>1,'spam'=>1,'deleted'=>1], $counts->counts(2));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(2));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(2));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2; INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','count collision',1,'now','now')");
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(2));
+    $suite->same(['inbox'=>1,'spam'=>0,'deleted'=>0], $counts->counts(1));
+    $suite->throws(static fn () => $counts->counts(0));
+    $suite->throws(static fn () => $counts->counts(1,0));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive unread counts fail closed above the aggregate limit', function () use ($suite): void {
+    $pdo = phase4Database();
+    $insert = $pdo->prepare("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_status,created_at,updated_at)
+        VALUES (1,1,:session,'example.invalid','15557654321','2026-01-01','unread','now','now')");
+    for ($i=0; $i<1001; $i++) $insert->execute([':session'=>'count-limit-'.$i]);
+    $counts = new SharedArchiveUnreadCounts($pdo);
+    try {
+        $counts->counts(1);
+        throw new RuntimeException('Expected count limit');
+    } catch (HttpException $exception) {
+        $suite->same('shared_unread_count_limit', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec("UPDATE shared_conversations SET local_read_status='read' WHERE provider_session_id='count-limit-0'");
+    $suite->same(['inbox'=>1000,'spam'=>0,'deleted'=>0], $counts->counts(1));
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {

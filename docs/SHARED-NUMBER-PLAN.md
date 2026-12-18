@@ -40,7 +40,7 @@ A non-routed eligibility check identifies active assigned users with enabled ema
 
 Queue one notification per eligible active assigned app user with email notifications enabled. Preserve uniqueness and recheck assignment, identity, preference and user status before delivery and on retry. Prevent duplicate emails from repeated webhooks and protect message previews and related links after access is revoked.
 
-Test two enabled users, one disabled preference, duplicate events, failure/retry and revocation while queued. Verify individual email addresses and links, and ensure no notification leaks to unassigned or disabled users. In-app notification counts should follow the same access model.
+Test two enabled users, one disabled preference, duplicate events, failure/retry and revocation while queued. Verify individual email addresses and links, and ensure no notification leaks to unassigned or disabled users. A non-routed `SharedArchiveUnreadCounts` fixture counts accessible unread conversations in each system folder, not individual messages or email notifications. It reuses the directory checks in one read transaction and fails closed above 1,000 accessible unread conversations or on directory scan errors; it may perform many queries and is not production-scalable. In-app notification counts still need coordinated integration and validation.
 
 ## Phase 5 — End-to-end staging acceptance
 
