@@ -28,6 +28,7 @@ use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedSyncGuard;
+use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedMediaReadiness;
 use SmsApp\Messaging\SharedMediaStager;
 use SmsApp\Messaging\SharedMediaArchive;
@@ -4802,6 +4803,53 @@ $suite->run('dormant shared history storage is owner-independent and rejects ide
     $suite->same('unread', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('spam', $pdo->query('SELECT folder_key FROM shared_conversations WHERE id=1')->fetchColumn());
     $suite->same('deleted', $pdo->query("SELECT deleted_at FROM shared_messages WHERE ns_message_id='fixture-message'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('dormant shared SMS writer handles duplicate stale and isolated events without modifying legacy data', function () use ($suite): void {
+    $pdo = phase4Database();
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_mesg,last_status,local_read_status,folder_key,created_at,updated_at)
+        VALUES ($identity,1,'sync-writer','example.invalid','15557654321','2026-01-01T00:00:00Z','old','read','read','spam','now','now')");
+    $writer = new SharedSyncWriter($pdo);
+    $event = ['message_id'=>'sync-new','direction'=>'inbound','type'=>'sms','text'=>'new preview','from_num'=>'15550002222','to_num'=>'15557654321',
+        'status'=>'received','status_raw'=>'received','occurred_at'=>'2026-01-02T00:00:00Z','observed_at'=>'2026-01-03T00:00:00Z'];
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-writer','+1 (555) 765-4321',$event));
+    $conversation = $pdo->query('SELECT * FROM shared_conversations WHERE id=1')->fetch(PDO::FETCH_ASSOC);
+    $suite->same('new preview', $conversation['last_mesg']); $suite->same('unread', $conversation['last_status']);
+    $suite->same(null, $conversation['local_read_status']); $suite->same('spam', $conversation['folder_key']);
+    $pdo->exec("UPDATE shared_conversations SET local_read_status='read' WHERE id=1");
+    $suite->same('duplicate', $writer->applyMessage($identity,'sync-writer','15557654321',$event));
+    $suite->same('read', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+    $old = $event; $old['message_id']='sync-old'; $old['text']='old backfill'; $old['occurred_at']='2025-12-01T00:00:00Z';
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-writer','15557654321',$old));
+    $suite->same('new preview', $pdo->query('SELECT last_mesg FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('read', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+    $update = $event; $update['text']='corrected preview'; $update['status']='read'; $update['status_raw']='read'; $update['observed_at']='2026-01-04T00:00:00Z';
+    $suite->same('updated', $writer->applyMessage($identity,'sync-writer','15557654321',$update));
+    $suite->same('corrected preview', $pdo->query('SELECT last_mesg FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('read', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same('stale', $writer->applyMessage($identity,'sync-writer','15557654321',$event));
+    $conflict = $update; $conflict['text']='conflict';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-writer','15557654321',$conflict));
+    $invalid = $event; $invalid['message_id']='wrong-number'; $invalid['to_num']='15550009999';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-writer','15557654321',$invalid));
+    $invalid = $event; $invalid['message_id']='mms'; $invalid['type']='mms';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-writer','15557654321',$invalid));
+    $sent = $event; $sent['message_id']='sync-sent'; $sent['direction']='outbound'; $sent['from_num']='15557654321'; $sent['to_num']='15550002222'; $sent['text']='outbound'; $sent['occurred_at']='2026-01-05T00:00:00Z'; $sent['observed_at']='2026-01-06T00:00:00Z';
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-writer','15557654321',$sent));
+    $suite->same('read', $pdo->query('SELECT local_read_status FROM shared_conversations WHERE id=1')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $pdo->exec("UPDATE shared_messages SET status_updated_at=NULL WHERE ns_message_id='sync-new'");
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-writer','15557654321',$update));
+    $suite->same('corrected preview', $pdo->query("SELECT text FROM shared_messages WHERE ns_message_id='sync-new'")->fetchColumn());
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,created_at,updated_at) VALUES ($identity,1,'other-sync','example.invalid','now','now')");
+    $suite->throws(static fn () => $writer->applyMessage($identity,'other-sync','15557654321',$event));
+    $pdo->exec("UPDATE shared_conversations SET last_timestamp='ambiguous' WHERE id=1");
+    $invalid = $event; $invalid['message_id']='rollback-on-bad-time';
+    $suite->throws(static fn () => $writer->applyMessage($identity,'sync-writer','15557654321',$invalid));
+    $suite->same(0, (int) $pdo->query("SELECT COUNT(*) FROM shared_messages WHERE ns_message_id='rollback-on-bad-time'")->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
