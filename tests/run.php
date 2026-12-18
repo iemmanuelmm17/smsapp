@@ -6012,6 +6012,78 @@ $suite->run('shared fixture claims handle competing sqlite snapshots without dup
     }
 });
 
+$suite->run('shared fixture uncertain notifications require confirmation and current eligibility', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','cancelled','uncertain')),
+        claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id),
+        CHECK((status='claimed' AND claim_token IS NOT NULL) OR (status<>'claimed' AND claim_token IS NULL)));
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (1,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'uncertain-fixture','example.invalid','15557654321','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at)
+        VALUES (1,'uncertain-message','inbound','private','now','now','now')");
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->same(1, $queue->enqueue(1));
+    $claim = $queue->claim(1);
+    $suite->true(is_array($claim));
+    $wrongToken = $claim['token'] === str_repeat('0',32) ? str_repeat('1',32) : str_repeat('0',32);
+    $suite->same(false, $queue->markUncertain(1, $wrongToken));
+    $suite->same(false, $queue->markUncertain(1, 'invalid'));
+    $pdo->beginTransaction();
+    $suite->same(true, $queue->markUncertain(1, $claim['token']));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same($claim['recipient'], $queue->claimedRecipient(1, $claim['token']));
+    $pdo->exec("CREATE TRIGGER uncertain_fixture_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN NEW.status='uncertain' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $suite->throws(static fn () => $queue->markUncertain(1, $claim['token']));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same($claim['recipient'], $queue->claimedRecipient(1, $claim['token']));
+    $pdo->exec('DROP TRIGGER uncertain_fixture_failure');
+    $suite->same(true, $queue->markUncertain(1, $claim['token']));
+    $suite->same(false, $queue->markUncertain(1, $claim['token']));
+    $suite->same(null, $queue->claim(1));
+    $suite->same(null, $queue->pendingRecipient(1));
+    $suite->same(false, $queue->release(1, $claim['token']));
+    $suite->same(0, $queue->enqueue(1)); // An event replay cannot silently retry uncertainty.
+    $suite->same(false, $queue->retryUncertain(1, false));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now'); UPDATE users SET status='disabled' WHERE id=1");
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=1; UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=1");
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $pdo->exec("UPDATE notification_preferences SET email_enabled=1 WHERE owner_user_id=1; UPDATE shared_messages SET deleted_at='now' WHERE id=1");
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $pdo->exec("UPDATE shared_messages SET deleted_at=NULL WHERE id=1; UPDATE users SET email='invalid' WHERE id=1");
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $pdo->exec("UPDATE users SET email='outbound-owner@example.invalid' WHERE id=1;
+        CREATE TRIGGER uncertain_retry_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN NEW.status='pending' BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $suite->throws(static fn () => $queue->retryUncertain(1, true));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec('DROP TRIGGER uncertain_retry_failure');
+    $pdo->beginTransaction();
+    $suite->same(true, $queue->retryUncertain(1, true));
+    $pdo->rollBack();
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $suite->same(true, $queue->retryUncertain(1, true));
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $newClaim = $queue->claim(1);
+    $suite->true(is_array($newClaim));
+    $suite->same(false, $queue->markUncertain(1, $claim['token']));
+    $suite->same($newClaim['recipient'], $queue->claimedRecipient(1, $newClaim['token']));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
