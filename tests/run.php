@@ -5541,6 +5541,57 @@ $suite->run('shared archive notification preview is bounded and rechecks the rec
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared archive search matches visible nondeleted content without wildcard expansion', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('search-shared','search-shared@example.invalid','hash','user','active','now','now'),
+        ('search-other','search-other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550003333','example.invalid','alice','private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,remote,session_name,participants,last_timestamp,last_status,folder_key,last_mesg,created_at,updated_at) VALUES
+        (1,1,'search-a','example.invalid','15557654321','15550001111','Alpha','Person One','2026-01-01','unread',NULL,'cached-only-needle','now','now'),
+        (1,1,'search-b','example.invalid','15557654321','15550002222','Beta','Person Two','2026-01-01','read',NULL,'','now','now'),
+        (1,1,'search-spam','example.invalid','15557654321','15550003333','Spam','Other','2026-01-02','unread','spam','','now','now'),
+        (1,2,'search-private','example.invalid','15550003333','15550004444','Private','Other','2026-01-03','unread',NULL,'','now','now'),
+        (1,1,'search-mismatch','example.invalid','15550009999','15550005555','Mismatch','Other','2026-01-04','unread',NULL,'','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,deleted_at,created_at,updated_at) VALUES
+        (1,'search-msg-a','inbound','Needle literal %_ marker','now',NULL,'now','now'),
+        (2,'search-msg-b','outbound','needle second','now',NULL,'now','now'),
+        (2,'search-msg-deleted','inbound','deleted-secret','now','now','now','now'),
+        (3,'search-msg-spam','inbound','needle spam','now',NULL,'now','now'),
+        (4,'search-msg-private','inbound','needle private','now',NULL,'now','now'),
+        (5,'search-msg-mismatch','inbound','needle mismatch','now',NULL,'now','now')");
+    $directory = new SharedArchiveDirectory($pdo);
+    $first = $directory->page(2, limit: 1, search: '  NEEDLE  ');
+    $suite->same(['search-b'], array_column($first['sessions'], 'provider_session_id'));
+    $suite->true($first['has_more']);
+    $second = $directory->page(2, cursor: $first['next_cursor'], limit: 1, search: 'needle');
+    $suite->same(['search-a'], array_column($second['sessions'], 'provider_session_id'));
+    $suite->same(false, $second['has_more']);
+    $suite->same(['search-a'], array_column($directory->page(2, search: '%_')['sessions'], 'provider_session_id'));
+    $suite->same([], $directory->page(2, search: 'deleted-secret')['sessions']);
+    $suite->same([], $directory->page(2, search: 'cached-only-needle')['sessions']);
+    $suite->same(['search-a'], array_column($directory->page(2, search: 'ALPHA')['sessions'], 'provider_session_id'));
+    $suite->same(['search-b'], array_column($directory->page(2, search: 'person two')['sessions'], 'provider_session_id'));
+    $suite->same(['search-a'], array_column($directory->page(2, search: '15550001111')['sessions'], 'provider_session_id'));
+    $suite->same(['search-a'], array_column($directory->page(2, status: 'unread', search: 'needle')['sessions'], 'provider_session_id'));
+    $suite->same(['search-spam'], array_column($directory->page(2, folder: 'spam', search: 'needle')['sessions'], 'provider_session_id'));
+    $suite->same([], $directory->page(2, numberId: 2, search: 'needle')['sessions']);
+    $suite->same([], $directory->page(3, search: 'needle')['sessions']);
+    $suite->throws(static fn () => $directory->page(2, search: str_repeat('x',201)));
+    $suite->throws(static fn () => $directory->page(2, search: "a\0b"));
+    $suite->throws(static fn () => $directory->page(2, search: "\xff"));
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','search collision',1,'now','now')");
+    $suite->same([], $directory->page(2, search: 'needle')['sessions']);
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='search collision'; DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1");
+    $suite->same([], $directory->page(2, search: 'needle')['sessions']);
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same([], $directory->page(2, search: 'needle')['sessions']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)

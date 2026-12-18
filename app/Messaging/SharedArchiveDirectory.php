@@ -24,12 +24,14 @@ final class SharedArchiveDirectory
      * As with any keyset pagination, changes between requests can change results.
      * @return array{sessions:list<array<string,mixed>>,has_more:bool,next_cursor:?string}
      */
-    public function page(int $actorId, string $folder = 'inbox', string $status = 'all', ?int $numberId = null, ?string $cursor = null, int $limit = 30): array
+    public function page(int $actorId, string $folder = 'inbox', string $status = 'all', ?int $numberId = null, ?string $cursor = null, int $limit = 30, ?string $search = null): array
     {
         if ($actorId < 1 || !in_array($folder, ['inbox', 'spam', 'deleted'], true)
-            || !in_array($status, ['all', 'read', 'unread'], true) || ($numberId !== null && $numberId < 1)) {
+            || !in_array($status, ['all', 'read', 'unread'], true) || ($numberId !== null && $numberId < 1)
+            || ($search !== null && (strlen($search) > 200 || preg_match('//u', $search) !== 1 || preg_match('/[\x00-\x1F\x7F]/', $search) === 1))) {
             throw new HttpException(400, 'invalid_shared_inbox_filter', 'Choose a valid conversation filter.');
         }
+        $search = $search === null ? '' : trim($search);
         $position = $cursor === null ? null : $this->decodeCursor($cursor);
         $limit = max(1, min(50, $limit));
         $rows = [];
@@ -41,7 +43,7 @@ final class SharedArchiveDirectory
         }
         try {
             while (true) {
-                $batch = $this->candidates($actorId, $folder, $status, $numberId, $position);
+                $batch = $this->candidates($actorId, $folder, $status, $numberId, $position, $search);
                 foreach ($batch as $row) {
                     if (++$scanned > self::MAX_SCAN) {
                         throw new HttpException(503, 'shared_inbox_scan_limit', 'The conversation list cannot be safely loaded yet.');
@@ -78,7 +80,7 @@ final class SharedArchiveDirectory
     }
 
     /** @return list<array<string,mixed>> */
-    private function candidates(int $actorId, string $folder, string $status, ?int $numberId, ?array $position): array
+    private function candidates(int $actorId, string $folder, string $status, ?int $numberId, ?array $position, string $search): array
     {
         $where = [
             'u.id = :actor', "u.status = 'active'", 'c.local_deleted_at IS NULL', 'c.remote_deleted_at IS NULL',
@@ -97,6 +99,18 @@ final class SharedArchiveDirectory
         if ($numberId !== null) {
             $where[] = 'c.sms_number_id = :number';
             $params[':number'] = $numberId;
+        }
+        if ($search !== '') {
+            // Literal substring matching; SQLite's built-in LOWER folds ASCII only.
+            // Exclude deleted message text, and do not search cached preview text.
+            $where[] = '(instr(lower(c.remote), lower(:search_remote)) > 0
+                OR instr(lower(c.session_name), lower(:search_name)) > 0
+                OR instr(lower(c.participants), lower(:search_participants)) > 0
+                OR EXISTS (SELECT 1 FROM shared_messages sm
+                    WHERE sm.conversation_id = c.id AND sm.deleted_at IS NULL
+                      AND instr(lower(sm.text), lower(:search_message)) > 0))';
+            $params += [':search_remote' => $search, ':search_name' => $search,
+                ':search_participants' => $search, ':search_message' => $search];
         }
         if ($position !== null) {
             $where[] = '(COALESCE(julianday(c.last_timestamp),-1) < COALESCE(julianday(:before),-1)
