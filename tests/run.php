@@ -6,6 +6,7 @@ use SmsApp\Administration\SharedNumberRevocation;
 use SmsApp\Administration\SharedNumberGrant;
 use SmsApp\Administration\SharedIdentityMembershipGrant;
 use SmsApp\Administration\SharedIdentityMembershipRevocation;
+use SmsApp\Administration\SharedMembershipReadiness;
 use SmsApp\Config\SettingsRepository;
 use SmsApp\Config\SettingsValidator;
 use SmsApp\Database\Connection;
@@ -6612,6 +6613,40 @@ $suite->run('fixture membership changes fail closed for disabled foreign keys an
     $suite->same(true, $grant->grant(2,4,1));
     $suite->same(true, $revoke->revoke(2,3,1));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('membership diagnostics count exact identities and assignment blockers without writes', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('diag-bob','diag-bob@example.invalid','hash','user','active','now','now'),
+        ('diag-multi','diag-multi@example.invalid','hash','user','active','now','now'),
+        ('diag-disabled','diag-disabled@example.invalid','hash','user','disabled','now','now'),
+        ('diag-unmember','diag-unmember@example.invalid','hash','user','active','now','now');
+        INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (2,'bob','second.invalid','UTC','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550004444','second.invalid','bob','second',0,'now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,1,'now','now'),(3,2,'now','now'),(4,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,1,'now'),(3,2,'now'),(5,1,'now');
+        DELETE FROM provider_identity_memberships WHERE user_id=1 AND identity_id=1;
+        PRAGMA foreign_keys=OFF;
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (3,999,'now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (3,999,'now','now');
+        PRAGMA foreign_keys=ON");
+    $before = (int) $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $result = (new SharedMembershipReadiness($pdo))->inspect();
+    $suite->true($pdo->inTransaction());
+    $pdo->commit();
+    $suite->same([
+        'legacy_links'=>2, 'memberships'=>5, 'legacy_links_missing_exact_membership'=>1,
+        'memberships_missing_user_or_identity'=>1, 'memberships_for_disabled_users'=>1,
+        'secondary_memberships'=>3, 'secondary_with_identity_assignments'=>2,
+        'secondary_with_orphan_assignments'=>2, 'secondary_without_assignment_blockers'=>1,
+        'assignments'=>5, 'assignments_missing_user_or_number'=>1, 'assignments_without_exact_membership'=>2,
+    ], $result);
+    $suite->same($before, (int) $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->true(!str_contains(json_encode($result, JSON_THROW_ON_ERROR), 'diag-multi'));
+    $suite->true(!str_contains(json_encode($result, JSON_THROW_ON_ERROR), '15550004444'));
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
