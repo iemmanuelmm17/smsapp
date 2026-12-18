@@ -513,12 +513,14 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' |
                     <input type="hidden" name="return_number" value="<?= e((string) ($filters['number'] ?? '')) ?>">
                     <?php if ($sessionCursor !== ''): ?><input type="hidden" name="return_cursor" value="<?= e($sessionCursor) ?>"><?php endif; ?>
                     <label class="sr-only" for="inbox-reply-sender">Send from</label>
-                    <select class="inbox-reply-sender" id="inbox-reply-sender" name="sms_number" required>
+                    <select class="inbox-reply-sender" id="inbox-reply-sender" name="sms_number" required aria-describedby="reply-sender-help">
+                        <?php if ($replySmsNumber === ''): ?><option value="" selected disabled>Choose a sender number</option><?php endif; ?>
                         <?php foreach ($replySenders as $sender): ?>
                             <?php $senderNumber = (string) $sender['ns_number']; $senderLabel = (string) ($sender['label'] !== '' ? $sender['label'] : $senderNumber); ?>
                             <option value="<?= e($senderNumber) ?>" <?= $senderNumber === $replySmsNumber ? 'selected' : '' ?>><?= e($senderLabel) ?> · <?= e($senderNumber) ?></option>
                         <?php endforeach; ?>
                     </select>
+                    <?php if ($replySmsNumber === ''): ?><span id="reply-sender-help" class="field-help">The cached conversation number has no unique assigned match. Choose and verify the sender before replying.</span><?php else: ?><span id="reply-sender-help" class="field-help">Suggested from the cached conversation number; verify before sending.</span><?php endif; ?>
                     <label class="sr-only" for="inbox-reply-body">Write a reply</label>
                     <textarea id="inbox-reply-body" name="body" rows="2" maxlength="5000" placeholder="Write a reply or attach an image…" data-reply-body></textarea>
                     <div class="image-preview inbox-reply-image-preview" data-image-preview-container hidden>

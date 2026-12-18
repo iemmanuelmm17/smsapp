@@ -9,6 +9,7 @@ use SmsApp\Http\View;
 use SmsApp\Messaging\InboxService;
 use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\OutboundService;
+use SmsApp\Messaging\ReplySenderSuggestion;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
 use SmsApp\Support\Flash;
@@ -41,10 +42,9 @@ final class InboxController
             : $this->inbox->thread($ownerId, $selectedId, $filters, $messageCursor !== '' ? $messageCursor : null);
         $replyContext = is_array($thread['session']) ? $this->outbound->composeFromSession($ownerId, $selectedId) : null;
         $replySenders = is_array($replyContext) ? $this->outbound->senderNumbers($ownerId) : [];
-        $preferredReplySender = is_array($thread['session']) ? (string) ($thread['session']['smsani'] ?? '') : '';
-        $replySmsNumber = in_array($preferredReplySender, array_column($replySenders, 'ns_number'), true)
-            ? $preferredReplySender
-            : (string) ($replySenders[0]['ns_number'] ?? '');
+        $replySmsNumber = ReplySenderSuggestion::forSession(
+            is_array($replyContext) ? (string) $replyContext['cached_sms_number'] : '', $replySenders
+        ) ?? '';
         $replyAvailable = is_array($replyContext) && $replySenders !== [];
 
         return $this->view->page('inbox', [

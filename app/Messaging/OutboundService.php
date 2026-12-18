@@ -543,7 +543,7 @@ final class OutboundService
             return null;
         }
         $statement = $this->pdo->prepare(
-            'SELECT s.session_id, s.remote, s.participants, s.remote_deleted_at, s.local_deleted_at,
+            'SELECT s.session_id, s.remote, s.participants, s.smsani, s.remote_deleted_at, s.local_deleted_at,
                     f.folder_key, l.ns_domain
              FROM sessions_cache s
              JOIN user_ns_links l ON l.user_id = s.owner_user_id
@@ -561,7 +561,8 @@ final class OutboundService
         if ($recipients === []) {
             return null;
         }
-        return ['session_id' => (string) $session['session_id'], 'recipients' => $recipients];
+        return ['session_id' => (string) $session['session_id'], 'recipients' => $recipients,
+            'cached_sms_number' => (string) $session['smsani']];
     }
 
     /** @return array{opted_in: bool, opted_out: bool, status: string} */

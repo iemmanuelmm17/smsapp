@@ -177,3 +177,17 @@ printed. Current session state is not evidence of the original provider event,
 and the results do not prove whether a reply will be accepted, which number
 will be used, or whether a future enforcement policy is correct. The command
 makes no changes and sends nothing.
+
+### Reply sender UI safeguard
+
+The existing owner-scoped Inbox reply and full composer now suggest a sender
+only if the cached conversation number matches exactly one currently assigned
+sender after formatting/NANP normalization. If there is no unique match, the
+required selector starts empty and asks the user to choose. Ordinary new-message
+composition keeps its existing default. Both reply pages label this as a cached
+suggestion and ask the user to verify it.
+
+This is a usability safeguard, not server-side enforcement, provider evidence,
+or permission to send. The sender can still be changed; forged requests and
+existing queued work do not depend on browser validation. Server and worker
+checks remain as described above. Shared access remains disabled.

@@ -1244,6 +1244,12 @@
     font-size: .74rem;
 }
 
+.inbox-reply-composer .field-help {
+    color: var(--text-muted, #64748b);
+    font-size: .75rem;
+    line-height: 1.4;
+}
+
 .inbox-reply-toolbar,
 .inbox-reply-tools {
     min-width: 0;

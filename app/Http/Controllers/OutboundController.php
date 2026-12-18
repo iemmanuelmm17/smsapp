@@ -16,6 +16,7 @@ use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\OutboundService;
 use SmsApp\Messaging\OutboundWorker;
 use SmsApp\Messaging\PhoneNumber;
+use SmsApp\Messaging\ReplySenderSuggestion;
 use SmsApp\NetSapiens\MessagingProviderInterface;
 use SmsApp\Security\Auth;
 use SmsApp\Security\Csrf;
@@ -82,6 +83,11 @@ final class OutboundController
             $sessionId = '';
         }
 
+        $senders = $this->outbound->senderNumbers($ownerId);
+        $replySenderSuggestion = is_array($composeContext)
+            ? ReplySenderSuggestion::forSession((string) $composeContext['cached_sms_number'], $senders)
+            : null;
+
         return $this->view->page('outbound', [
             'title' => $pageTitle,
             'activeView' => $activeView,
@@ -90,7 +96,8 @@ final class OutboundController
             'currentUser' => $user,
             'csrfToken' => (new Csrf())->token(),
             'flash' => Flash::take(),
-            'senders' => $this->outbound->senderNumbers($ownerId),
+            'senders' => $senders,
+            'replySenderSuggestion' => $replySenderSuggestion,
             'preferences' => $preferences,
             'scheduledMessages' => $this->outbound->scheduledMessages($ownerId),
             'campaigns' => $this->outbound->campaigns($ownerId),

@@ -1472,6 +1472,96 @@ $suite->run('interactive queue snapshots sender without guessing old or automate
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('reply sender suggestion requires one unambiguous assigned cached-number match', function () use ($suite): void {
+    $senders = [['ns_number'=>'15550003333','label'=>'Other'],['ns_number'=>'15557654321','label'=>'Support']];
+    $suggest = static fn (string $number, array $choices): ?string => \SmsApp\Messaging\ReplySenderSuggestion::forSession($number, $choices);
+    $suite->same('15557654321', $suggest('+1 (555) 765-4321', $senders));
+    $suite->same('15557654321', $suggest('5557654321', $senders));
+    $suite->same(null, $suggest('', $senders));
+    $suite->same(null, $suggest('identity-not-number', $senders));
+    $suite->same(null, $suggest('15551111111', $senders));
+    $suite->same(null, $suggest('15557654321', []));
+    $suite->same(null, $suggest('15557654321', array_merge($senders, [['ns_number'=>'5557654321','label'=>'Collision']])));
+    $suite->same(null, $suggest('15557654321', array_merge($senders, [['ns_number'=>'15557654321','label'=>'Duplicate']])));
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,created_at,updated_at)
+        VALUES (1,'example.invalid','reply-suggestion','15551234567','+1 (555) 765-4321','now','now')");
+    $outbound = new OutboundService($pdo, new MediaStorage($pdo));
+    $context = $outbound->composeFromSession(1,'reply-suggestion');
+    $suite->same('+1 (555) 765-4321', $context['cached_sms_number']);
+    $suite->same('15557654321', $suggest($context['cached_sms_number'], $outbound->senderNumbers(1)));
+    $suite->same(null, $outbound->composeFromSession(2,'reply-suggestion'));
+});
+
+$suite->run('reply composer renders suggested or explicit sender selection without changing ordinary compose', function () use ($suite): void {
+    $render = static function (string $session, ?string $suggestion): string {
+        $senders = [['ns_number'=>'15550003333','label'=>'Other'],['ns_number'=>'15557654321','label'=>'Support']];
+        $prefillSessionId = $session;
+        $prefillRecipients = '15551234567';
+        $replySenderSuggestion = $suggestion;
+        $activeView = 'compose'; $activeComposerMode = 'single';
+        $preferences = ['timezone'=>'UTC']; $csrfToken = 'test'; $timezones = ['UTC'];
+        ob_start();
+        require dirname(__DIR__) . '/app/views/outbound.php';
+        return (string) ob_get_clean();
+    };
+    $html = $render('reply-session','15557654321');
+    preg_match('/<select id="message_sender".*?<\\/select>/s', $html, $match);
+    $suite->true(isset($match[0]) && str_contains($match[0], 'value="15557654321" selected'));
+    $suite->true(!str_contains($match[0], 'Choose a sender number'));
+    $suite->true(str_contains($html, 'Suggested from the cached conversation number'));
+    $html = $render('reply-session',null);
+    preg_match('/<select id="message_sender".*?<\\/select>/s', $html, $match);
+    $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
+    $suite->true(str_contains($match[0], 'aria-describedby="message-sender-help"'));
+    $suite->true(str_contains($html, 'no unique assigned match'));
+    $html = $render('',null);
+    preg_match('/<select id="message_sender".*?<\\/select>/s', $html, $match);
+    $suite->true(isset($match[0]) && str_contains($match[0], 'value="15550003333" selected'));
+    $suite->true(!str_contains($match[0], 'Choose a sender number'));
+});
+
+$suite->run('inbox and outbound reply pages suggest only the matching assigned sender', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','A other',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,created_at,updated_at)
+        VALUES (1,'example.invalid','sender-ui','15551234567','+1 (555) 765-4321','now','now')");
+    $savedSession = $_SESSION ?? [];
+    try {
+        $_SESSION = ['user_id'=>1, 'auth_version'=>1, 'last_activity'=>time()];
+        $auth = new Auth($pdo, new Csrf());
+        $provider = new FakeMessagingProvider();
+        // The processor is never invoked by either GET route in this test.
+        $processor = (new ReflectionClass(\SmsApp\Messaging\WebhookEventProcessor::class))->newInstanceWithoutConstructor();
+        $sync = new MessageSyncService($pdo, $provider, $processor);
+        $media = new MediaStorage($pdo);
+        $view = new View(dirname(__DIR__) . '/app/views');
+        $inbox = new InboxController(new InboxService($pdo,$media), new OutboundService($pdo,$media), $sync, $auth, $view, 'Test');
+        $outbound = new OutboundController($pdo, $auth, $view, 'Test', $provider);
+        $request = new Request('GET','/app/inbox',['session'=>'sender-ui'],[],[],'127.0.0.1','test');
+        $compose = new Request('GET','/app/outbound',['session'=>'sender-ui'],[],[],'127.0.0.1','test');
+        $inboxHtml = $inbox->index($request)->body;
+        preg_match('/<select class="inbox-reply-sender".*?<\\/select>/s', $inboxHtml, $match);
+        $suite->true(isset($match[0]) && str_contains($match[0], 'value="15557654321" selected'));
+        $outboundHtml = $outbound->index($compose)->body;
+        preg_match('/<select id="message_sender".*?<\\/select>/s', $outboundHtml, $match);
+        $suite->true(isset($match[0]) && str_contains($match[0], 'value="15557654321" selected'));
+        $pdo->exec("UPDATE sessions_cache SET smsani='' WHERE session_id='sender-ui'");
+        $inboxHtml = $inbox->index($request)->body;
+        preg_match('/<select class="inbox-reply-sender".*?<\\/select>/s', $inboxHtml, $match);
+        $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
+        $suite->true(str_contains($inboxHtml, 'no unique assigned match'));
+        $outboundHtml = $outbound->index($compose)->body;
+        preg_match('/<select id="message_sender".*?<\\/select>/s', $outboundHtml, $match);
+        $suite->true(isset($match[0]) && str_contains($match[0], 'value="" selected disabled'));
+        $suite->same([], $provider->calls);
+        $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM scheduled_messages')->fetchColumn());
+    } finally { $_SESSION = $savedSession; }
+});
+
 $suite->run('reply sender impact compares current owner sessions without changing queued work', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
