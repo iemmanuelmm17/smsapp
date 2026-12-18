@@ -550,7 +550,12 @@ final class SharedArchiveReader
 
     private function encodeCursor(string $timestamp, int $id): string
     {
-        $json = json_encode(['timestamp' => $timestamp, 'id' => $id], JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        // Legacy timestamps may be malformed or non-UTF-8. Preserve their exact
+        // bytes for the SQL page boundary instead of emitting an unusable cursor.
+        if (strlen($timestamp) > 256) {
+            throw new HttpException(503, 'shared_inbox_invalid_timestamp', 'The message page cannot be safely loaded yet.');
+        }
+        $json = json_encode(['timestamp_b64' => base64_encode($timestamp), 'id' => $id], JSON_THROW_ON_ERROR);
         return rtrim(strtr(base64_encode($json), '+/', '-_'), '=');
     }
 
@@ -560,7 +565,7 @@ final class SharedArchiveReader
         if ($cursor === null || $cursor === '') {
             return null;
         }
-        if (strlen($cursor) > 512 || preg_match('/^[A-Za-z0-9_-]+$/D', $cursor) !== 1) {
+        if (strlen($cursor) > 1024 || preg_match('/^[A-Za-z0-9_-]+$/D', $cursor) !== 1) {
             throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
         }
         $encoded = strtr($cursor, '-_', '+/');
@@ -574,15 +579,25 @@ final class SharedArchiveReader
         } catch (\JsonException) {
             throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
         }
-        $id = isset($value['id']) ? filter_var($value['id'], FILTER_VALIDATE_INT) : false;
-        if (!is_array($value)
-            || !isset($value['timestamp'])
-            || !is_string($value['timestamp'])
-            || strlen($value['timestamp']) > 64
-            || $id === false
-            || $id < 1) {
+        if (!is_array($value)) {
             throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
         }
-        return ['timestamp' => $value['timestamp'], 'id' => $id];
+        $id = isset($value['id']) ? filter_var($value['id'], FILTER_VALIDATE_INT) : false;
+        $timestamp = false;
+        if (isset($value['timestamp_b64']) && is_string($value['timestamp_b64']) && strlen($value['timestamp_b64']) <= 344) {
+            $timestamp = base64_decode($value['timestamp_b64'], true);
+            // Reject non-canonical representations, not just bad characters.
+            if (!is_string($timestamp) || base64_encode($timestamp) !== $value['timestamp_b64']) {
+                $timestamp = false;
+            }
+        } elseif (isset($value['timestamp']) && is_string($value['timestamp']) && strlen($value['timestamp']) <= 64
+            && !array_key_exists('timestamp_b64', $value)) {
+            // Continue to accept cursors issued before binary-safe encoding.
+            $timestamp = $value['timestamp'];
+        }
+        if (!is_string($timestamp) || strlen($timestamp) > 256 || $id === false || $id < 1) {
+            throw new HttpException(400, 'invalid_cursor', 'The message page cursor is invalid. Return to the latest messages and try again.');
+        }
+        return ['timestamp' => $timestamp, 'id' => $id];
     }
 }

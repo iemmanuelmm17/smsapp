@@ -5403,6 +5403,58 @@ $suite->run('shared archive reply sender resolves only an active assigned matchi
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared archive message cursors preserve malformed timestamp bytes and reject oversized boundaries', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'cursor-test','example.invalid','15557654321','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+        VALUES (:conversation,:message,'inbound',:time,'now','now')");
+    foreach ([['iso','2026-01-02T03:04:05'],['space','2026-01-02 03:04:05'],['long',str_repeat('z',100)],
+              ['binary',"\xffbad"],['bad1','bad'],['bad2','bad'],['empty','']] as [$name,$time]) {
+        $insert->execute([':conversation'=>$id,':message'=>$name,':time'=>$time]);
+    }
+    $expected = $pdo->query("SELECT ns_message_id FROM shared_messages WHERE conversation_id=$id
+        ORDER BY COALESCE(julianday(occurred_at),-1) DESC,
+            CASE WHEN julianday(occurred_at) IS NULL THEN occurred_at ELSE '' END DESC, id DESC")->fetchAll(PDO::FETCH_COLUMN);
+    $reader = new SharedArchiveReader($pdo);
+    $actual = [];
+    $cursor = null;
+    do {
+        $page = $reader->thread(1, $id, [], $cursor, 1);
+        foreach ($page['messages'] as $row) $actual[] = $row['ns_message_id'];
+        $cursor = $page['older_cursor'];
+    } while ($page['has_older']);
+    $suite->same($expected, $actual);
+    $suite->same(7, count($actual));
+    // Old UTF-8 cursor format remains usable.
+    $spaceId = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='space'")->fetchColumn();
+    $legacy = rtrim(strtr(base64_encode(json_encode(['timestamp'=>'2026-01-02 03:04:05','id'=>$spaceId], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    $suite->same('iso', $reader->thread(1, $id, [], $legacy, 1)['messages'][0]['ns_message_id']);
+    $bad = rtrim(strtr(base64_encode(json_encode(['timestamp_b64'=>'***','id'=>1], JSON_THROW_ON_ERROR)), '+/', '-_'), '=');
+    try {
+        $reader->thread(1, $id, [], $bad, 1);
+        throw new RuntimeException('Expected invalid cursor');
+    } catch (HttpException $exception) {
+        $suite->same('invalid_cursor', $exception->publicCode);
+    }
+    $pdo->exec('DELETE FROM shared_messages WHERE conversation_id=' . $id);
+    $insert->execute([':conversation'=>$id,':message'=>'max-size',':time'=>str_repeat('z',256)]);
+    $insert->execute([':conversation'=>$id,':message'=>'smaller',':time'=>'a']);
+    $first = $reader->thread(1, $id, [], null, 1);
+    $suite->same('smaller', $reader->thread(1, $id, [], $first['older_cursor'], 1)['messages'][0]['ns_message_id']);
+    $pdo->exec('DELETE FROM shared_messages WHERE conversation_id=' . $id);
+    $insert->execute([':conversation'=>$id,':message'=>'oversized',':time'=>str_repeat('z',257)]);
+    $insert->execute([':conversation'=>$id,':message'=>'older',':time'=>'a']);
+    try {
+        $reader->thread(1, $id, [], null, 1);
+        throw new RuntimeException('Expected unpageable timestamp');
+    } catch (HttpException $exception) {
+        $suite->same('shared_inbox_invalid_timestamp', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
