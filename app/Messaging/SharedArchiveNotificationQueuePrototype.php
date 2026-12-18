@@ -1,0 +1,92 @@
+<?php
+declare(strict_types=1);
+
+namespace SmsApp\Messaging;
+
+use PDO;
+use RuntimeException;
+use Throwable;
+
+/**
+ * Test-fixture-only experiment. The fixture queue table is deliberately NOT
+ * created by any migration. No route, webhook, worker, or SMTP path uses it.
+ * Not a production queue: no claim, delivery, retry, cancellation, consent,
+ * history migration, cross-process recovery, or exactly-once guarantee exists.
+ */
+final class SharedArchiveNotificationQueuePrototype
+{
+    private readonly SharedArchiveNotificationEligibility $eligibility;
+
+    public function __construct(private readonly PDO $pdo)
+    {
+        $this->eligibility = new SharedArchiveNotificationEligibility($pdo);
+    }
+
+    /**
+     * Insert at most one fixture record per currently eligible message/user.
+     * Caller-supplied message IDs are not proof of a new provider event. A
+     * caller owning the surrounding transaction must roll back on any error.
+     * @return int Number of newly inserted fixture records.
+     */
+    public function enqueue(int $messageId): int
+    {
+        return $this->inTransaction(function () use ($messageId): int {
+            $this->assertFixture();
+            $recipients = $this->eligibility->recipients($messageId);
+            $insert = $this->pdo->prepare(
+                "INSERT INTO fixture_shared_notification_queue (shared_message_id,recipient_user_id,status,created_at)
+                 VALUES (:message_id,:user_id,'pending',:created_at)
+                 ON CONFLICT(shared_message_id,recipient_user_id) DO NOTHING"
+            );
+            $created = 0;
+            $now = gmdate('Y-m-d\TH:i:s\Z');
+            foreach ($recipients as $recipient) {
+                $insert->execute([':message_id'=>$messageId, ':user_id'=>$recipient['user_id'], ':created_at'=>$now]);
+                $created += $insert->rowCount();
+            }
+            return $created;
+        });
+    }
+
+    /**
+     * Point-in-time check for a pending fixture record, not permission to send.
+     * Records are not claimed or changed, even if eligibility was revoked.
+     * @return array{user_id:int,email:string}|null
+     */
+    public function pendingRecipient(int $fixtureId): ?array
+    {
+        return $this->inTransaction(function () use ($fixtureId): ?array {
+            $this->assertFixture();
+            if ($fixtureId < 1) return null;
+            $query = $this->pdo->prepare(
+                "SELECT shared_message_id,recipient_user_id FROM fixture_shared_notification_queue
+                 WHERE id = :id AND status = 'pending' LIMIT 1"
+            );
+            $query->execute([':id'=>$fixtureId]);
+            $row = $query->fetch(PDO::FETCH_ASSOC);
+            return is_array($row) ? $this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) : null;
+        });
+    }
+
+    private function assertFixture(): void
+    {
+        if ((int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 1
+            || $this->pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='fixture_shared_notification_queue'")->fetchColumn() === false) {
+            throw new RuntimeException('An isolated notification queue fixture with foreign keys is required.');
+        }
+    }
+
+    private function inTransaction(callable $action): mixed
+    {
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) $this->pdo->beginTransaction();
+        try {
+            $result = $action();
+            if ($owns) $this->pdo->commit();
+            return $result;
+        } catch (Throwable $exception) {
+            if ($owns && $this->pdo->inTransaction()) $this->pdo->rollBack();
+            throw $exception;
+        }
+    }
+}

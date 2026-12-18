@@ -33,6 +33,7 @@ use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
 use SmsApp\Messaging\SharedArchiveNotificationEligibility;
 use SmsApp\Messaging\SharedArchiveNotificationPreview;
+use SmsApp\Messaging\SharedArchiveNotificationQueuePrototype;
 use SmsApp\Messaging\SharedArchiveReplySender;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
@@ -5755,6 +5756,77 @@ $suite->run('shared archive readiness treats empty archives as vacuous and check
     $suite->same(1, $check->inspect()['visible_inbound_preview_over_bytes']);
     $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='over-limit'");
     $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
+});
+
+$suite->run('shared archive fixture notification queue deduplicates and rechecks recipients', function () use ($suite): void {
+    $pdo = phase4Database();
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->throws(static fn () => $queue->enqueue(1)); // No production migration creates the fixture table.
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('pending','cancelled')),
+        created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id));
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('queue-shared','queue-shared@example.invalid','hash','user','active','now','now'),
+        ('queue-isolated','queue-isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES
+        (1,1,'now','now'),(2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'queue-fixture','example.invalid','15557654321','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
+        (1,'queue-inbound','inbound','private text','now','now','now'),
+        (1,'queue-outbound','outbound','outbound','now','now','now'),
+        (1,'queue-second','inbound','second','now','now','now')");
+    $pdo->exec("CREATE TRIGGER fixture_queue_failure BEFORE INSERT ON fixture_shared_notification_queue
+        WHEN NEW.recipient_user_id=2 BEGIN SELECT RAISE(ABORT,'fixture_failure'); END");
+    $suite->throws(static fn () => $queue->enqueue(1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
+    $pdo->beginTransaction();
+    $suite->throws(static fn () => $queue->enqueue(1));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack(); // A caller-owned transaction must be rolled back after an error.
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
+    $pdo->exec('DROP TRIGGER fixture_queue_failure');
+    $suite->same(2, $queue->enqueue(1));
+    $suite->same(0, $queue->enqueue(1));
+    $suite->same(0, $queue->enqueue(2));
+    $suite->same(0, $queue->enqueue(9999));
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
+    $suite->same(['user_id'=>1,'email'=>'outbound-owner@example.invalid'], $queue->pendingRecipient(1));
+    $suite->same(['user_id'=>2,'email'=>'queue-shared@example.invalid'], $queue->pendingRecipient(2));
+    $suite->same(null, $queue->pendingRecipient(999));
+    $pdo->beginTransaction();
+    $suite->same(2, $queue->enqueue(3));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $queue->pendingRecipient(2));
+    $suite->same(1, $queue->enqueue(3));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE notification_preferences SET email_enabled=0 WHERE owner_user_id=2");
+    $suite->same(null, $queue->pendingRecipient(2));
+    $pdo->exec("UPDATE notification_preferences SET email_enabled=1 WHERE owner_user_id=2; UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same(null, $queue->pendingRecipient(2));
+    $pdo->exec("UPDATE users SET status='active',email='new@example.invalid' WHERE id=2; DELETE FROM provider_identity_memberships WHERE user_id=2 AND identity_id=1");
+    $suite->same(null, $queue->pendingRecipient(2));
+    $pdo->exec("INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now')");
+    $suite->same(['user_id'=>2,'email'=>'new@example.invalid'], $queue->pendingRecipient(2));
+    $pdo->exec("UPDATE fixture_shared_notification_queue SET status='cancelled' WHERE id=2");
+    $suite->same(null, $queue->pendingRecipient(2));
+    $suite->same(0, $queue->enqueue(1)); // Cancelled records are not resurrected by duplicate events.
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE id=1");
+    $suite->same(null, $queue->pendingRecipient(1));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+    $pdo->exec('PRAGMA foreign_keys=OFF');
+    $suite->throws(static fn () => $queue->enqueue(3));
+    $suite->same(false, $pdo->inTransaction());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
