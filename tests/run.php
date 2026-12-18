@@ -4629,6 +4629,40 @@ $suite->run('inbox number filter matches provider formats and missing session nu
     $suite->same('outbound', $inbox->thread(1, 'outbound', $tenDigitFilter)['session']['session_id']);
 });
 
+$suite->run('inbox replies refresh provider messages without replaying an accepted send', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,created_at,updated_at)
+        VALUES (1,'example.invalid','reply-sync','15551234567','15557654321','now','now')");
+    $provider = new FakeMessagingProvider();
+    $provider->sendOutcomes = [['message-id' => 'reply-sync-provider']];
+    $provider->messagesBySession['reply-sync'] = [[
+        'id' => 'reply-sync-provider', 'messagesession-id' => 'reply-sync', 'domain' => 'example.invalid', 'user' => 'alice',
+        'direction' => 'outbound', 'type' => 'sms', 'status' => 'sent', 'text' => 'hello there',
+        'from-number' => '15557654321', 'terminating-number' => '15551234567', 'timestamp' => gmdate('Y-m-d\TH:i:s\Z')
+    ]];
+    $processor = new WebhookEventProcessor($pdo, new Crypto(random_bytes(SODIUM_CRYPTO_SECRETBOX_KEYBYTES)));
+    $sync = new MessageSyncService($pdo, $provider, $processor);
+    $savedSession = $_SESSION;
+    $_SESSION = ['user_id' => 1, 'auth_version' => 1, 'last_activity' => time()];
+    try {
+        $controller = new OutboundController($pdo, new Auth($pdo, new Csrf()), new View(dirname(__DIR__) . '/app/views'), 'Test', $provider, $sync);
+        $request = new Request('POST', '/app/outbound/message', [], ['sms_number' => '15557654321', 'recipients' => '15551234567',
+            'body' => 'hello there', 'session_id' => 'reply-sync', 'return_to_inbox' => '1', 'return_session' => 'reply-sync'], [], '', '');
+        $suite->same(303, $controller->queueMessage($request)->status);
+        $suite->same(['sendMessage', 'listMessages'], array_column($provider->calls, 'operation'));
+        $inbox = new InboxService($pdo);
+        $thread = $inbox->thread(1, 'reply-sync', $inbox->normalizeFilters([], $inbox->foldersForOwner(1)));
+        $suite->same('hello there', $thread['messages'][0]['text']);
+        $suite->same('outbound-owner', $thread['messages'][0]['initiated_by_username']);
+        $provider->calls = [];
+        $provider->messagesBySession['reply-sync'] = 'simulate provider read failure';
+        $suite->same(303, $controller->queueMessage($request)->status);
+        $suite->same(['sendMessage', 'listMessages'], array_column($provider->calls, 'operation'));
+        $suite->same('sent', $pdo->query('SELECT status FROM scheduled_messages ORDER BY id DESC LIMIT 1')->fetchColumn());
+    } finally { $_SESSION = $savedSession; }
+});
+
 $suite->run('inbox attribution requires one sent same-owner provider ID match', function () use ($suite): void {
     $pdo = phase4Database();
     (new Seeder())->seedFirstUser($pdo, 1);

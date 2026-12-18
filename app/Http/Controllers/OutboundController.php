@@ -12,6 +12,7 @@ use SmsApp\Http\Response;
 use SmsApp\Http\View;
 use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\MediaStorage;
+use SmsApp\Messaging\MessageSyncService;
 use SmsApp\Messaging\OutboundService;
 use SmsApp\Messaging\OutboundWorker;
 use SmsApp\Messaging\PhoneNumber;
@@ -34,7 +35,8 @@ final class OutboundController
         private readonly Auth $auth,
         private readonly View $view,
         private readonly string $appName,
-        MessagingProviderInterface $provider
+        MessagingProviderInterface $provider,
+        private readonly ?MessageSyncService $messageSync = null
     ) {
         $this->media = new MediaStorage($pdo);
         $this->outbound = new OutboundService($pdo, $this->media);
@@ -139,6 +141,19 @@ final class OutboundController
                         $ownerId,
                         (int) $part['id']
                     );
+                }
+            }
+
+            // A provider webhook can arrive after the redirect. Refresh only the
+            // explicitly authorized reply session after an accepted send. A failed
+            // pull must never turn an accepted send into a retry or failure.
+            $replySession = $request->postString('session_id');
+            if ($this->messageSync !== null && $request->postString('return_to_inbox', '', 8) === '1'
+                && $replySession !== '' && count(array_filter($outcomes, static fn (array $outcome): bool => ($outcome['status'] ?? '') === 'sent')) > 0) {
+                try {
+                    $this->messageSync->loadOlderMessages($ownerId, $replySession, 1);
+                } catch (Throwable) {
+                    // The provider may not expose the new message yet; normal sync continues.
                 }
             }
 
