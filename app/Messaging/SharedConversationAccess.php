@@ -35,7 +35,11 @@ final class SharedConversationAccess
              LEFT JOIN user_numbers un ON un.user_id = actor.id AND un.sms_number_id = n.id
              WHERE s.owner_user_id = :owner_id AND s.session_id = :session_id AND actor.id = :actor_id
                AND owner_link.ns_user = i.ns_user AND owner_link.ns_domain = i.ns_domain
-               AND s.ns_domain = i.ns_domain AND n.owner_ns_user = i.ns_user AND n.ns_domain = i.ns_domain"
+               AND s.ns_domain = i.ns_domain AND n.owner_ns_user = i.ns_user AND n.ns_domain = i.ns_domain
+               AND NOT EXISTS (SELECT 1 FROM sessions_cache duplicate
+                   JOIN user_ns_links dl ON dl.user_id = duplicate.owner_user_id
+                   WHERE duplicate.owner_user_id <> s.owner_user_id AND duplicate.session_id = s.session_id
+                     AND duplicate.ns_domain = i.ns_domain AND dl.ns_user = i.ns_user AND dl.ns_domain = i.ns_domain)"
         );
         $query->execute([':owner_id' => $ownerId, ':session_id' => $sessionId, ':actor_id' => $actorId]);
         $numberId = null;

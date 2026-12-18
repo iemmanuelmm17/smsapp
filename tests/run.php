@@ -4662,6 +4662,91 @@ $suite->run('shared conversation access requires matching identity and explicit 
     $suite->same(null, $access->resolve(2,1,'shared'));
 });
 
+$suite->run('unified inbox directory paginates authorized conversations across identities', function () use ($suite): void {
+    // Test-only schema removes the legacy unique identity link; production sharing remains disabled.
+    $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    $files = glob(dirname(__DIR__) . '/database/migrations/*.sql') ?: []; sort($files, SORT_STRING);
+    foreach ($files as $file) {
+        $sql = (string) file_get_contents($file);
+        if (basename($file)==='001_core.sql') {
+            $sql = str_replace("    updated_at TEXT NOT NULL,\n    UNIQUE (ns_user, ns_domain)\n", "    updated_at TEXT NOT NULL\n", $sql, $count);
+            $suite->same(1, $count);
+        }
+        $pdo->exec($sql);
+    }
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('actor','actor@example.invalid','hash','user','active','now','now'),
+        ('bob-owner','bob@example.invalid','hash','user','active','now','now'),
+        ('alice-owner','alice@example.invalid','hash','user','active','now','now'),
+        ('outsider','outsider@example.invalid','hash','user','active','now','now');
+        INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES
+        (1,'alice','example.invalid','UTC','now','now'),(2,'bob','second.invalid','UTC','now','now'),
+        (3,'alice','example.invalid','UTC','now','now'),(4,'eve','other.invalid','UTC','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at)
+            SELECT 1,id,'now','now' FROM provider_identities WHERE ns_user='bob';
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15557654321','example.invalid','alice','Support',1,'now','now'),
+        ('15550002222','second.invalid','bob','Sales',1,'now','now'),
+        ('15550003333','example.invalid','alice','Private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now'),(1,2,'now'),(2,2,'now'),(3,1,'now'),(3,3,'now');
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,remote,smsani,last_timestamp,last_mesg,last_status,created_at,updated_at) VALUES
+        (3,'example.invalid','zeta','15551234567','15557654321','2026-01-02T00:00:00Z','Visible A','unread','now','now'),
+        (3,'example.invalid','same','15551234567','15557654321','2026-01-01T00:00:00Z','Visible B','read','now','now'),
+        (2,'second.invalid','same','15551234567','15550002222','2026-01-01T00:00:00Z','Visible C','unread','now','now'),
+        (3,'example.invalid','private','15551234567','15550003333','2026-01-03T00:00:00Z','SECRET private','unread','now','now'),
+        (3,'example.invalid','unknown','15551234567','','2026-01-03T00:00:00Z','SECRET unknown','unread','now','now'),
+        (1,'example.invalid','duplicate','15551234567','15557654321','2026-01-03T00:00:00Z','SECRET duplicate A','read','now','now'),
+        (3,'example.invalid','duplicate','15551234567','15557654321','2026-01-03T00:00:00Z','SECRET duplicate B','read','now','now');
+        INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
+        (3,'zeta','latest-zeta','inbound','Newest preview','2026-01-03T00:00:00Z','now','now')");
+    (new Seeder())->seedFirstUser($pdo,2); (new Seeder())->seedFirstUser($pdo,3);
+    $directory = new \SmsApp\Messaging\SharedConversationDirectory($pdo);
+    $first = $directory->page(1,'inbox','all',null,null,2);
+    $suite->same(['zeta','same'], array_column($first['sessions'],'session_id'));
+    $suite->same([3,3], array_column($first['sessions'],'owner_user_id'));
+    $suite->same('Newest preview', $first['sessions'][0]['last_mesg']);
+    $suite->same([1,1], array_column($first['sessions'],'sms_number_id'));
+    $suite->true($first['has_more']);
+    $second = $directory->page(1,'inbox','all',null,$first['next_cursor'],2);
+    $suite->same(['same'], array_column($second['sessions'],'session_id'));
+    $suite->same([2], array_column($second['sessions'],'owner_user_id'));
+    $suite->same(false, $second['has_more']);
+    $pdo->exec("WITH RECURSIVE seq(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM seq WHERE x<101)
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,last_timestamp,last_mesg,created_at,updated_at)
+        SELECT 3,'example.invalid','hidden-' || printf('%04d',x),'15550003333','2027-01-01T00:00:00Z','hidden','now','now' FROM seq");
+    $suite->same(['zeta','same'], array_column($directory->page(1,'inbox','all',null,null,2)['sessions'],'session_id')); // scan past unauthorized candidates
+    $pdo->exec("WITH RECURSIVE seq(x) AS (SELECT 102 UNION ALL SELECT x+1 FROM seq WHERE x<1001)
+        INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,last_timestamp,last_mesg,created_at,updated_at)
+        SELECT 3,'example.invalid','hidden-' || printf('%04d',x),'15550003333','2027-01-01T00:00:00Z','hidden','now','now' FROM seq");
+    $suite->throws(static fn () => $directory->page(1)); // bounded scan fails closed, no partial page
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec("DELETE FROM sessions_cache WHERE session_id LIKE 'hidden-%'");
+    $suite->same([2], array_column($directory->page(1,'inbox','all',2)['sessions'],'owner_user_id'));
+    $suite->same(['zeta','same'], array_column($directory->page(1,'inbox','unread')['sessions'],'session_id'));
+    $suite->same([], $directory->page(4)['sessions']);
+    $reply = new \SmsApp\Messaging\SharedReplySender($pdo);
+    $suite->same('alice', $reply->resolve(1,3,'zeta',1)['owner_ns_user'] ?? null);
+    $bobSender = $reply->resolve(1,2,'same',2);
+    $suite->same('bob', $bobSender['owner_ns_user'] ?? null);
+    $suite->same('second.invalid', $bobSender['ns_domain'] ?? null);
+    $suite->same(null, $reply->resolve(1,3,'zeta',2)); // must use the conversation's actual number
+    $suite->same(null, $reply->resolve(4,3,'zeta',1));
+    $suite->throws(static fn () => $directory->page(1,'inbox','all',null,'invalid!'));
+    $suite->throws(static fn () => $directory->page(1,'not-a-folder'));
+    $shared = new \SmsApp\Messaging\SharedInboxService($pdo);
+    $shared->moveToFolder(1,3,'zeta','spam');
+    $suite->same(['zeta'], array_column($directory->page(1,'spam')['sessions'],'session_id'));
+    $suite->same(['same','same'], array_column($directory->page(1)['sessions'],'session_id'));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=2');
+    $suite->same(null, $reply->resolve(1,2,'same',2));
+    $suite->same([3], array_column($directory->page(1)['sessions'],'owner_user_id'));
+    $suite->same([], $directory->page(1,'inbox','all',2)['sessions']);
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $suite->same([], $directory->page(1)['sessions']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared inbox operations act on one conversation and reject revoked or unrelated users', function () use ($suite): void {
     // Test-only schema permits a duplicate provider link. Production still blocks it.
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC]);
@@ -4698,6 +4783,74 @@ $suite->run('shared inbox operations act on one conversation and reject revoked 
     $two = $shared->thread(2,1,'shared-session',$filters);
     $suite->same('shared history', $one['messages'][0]['text']);
     $suite->same($one['messages'], $two['messages']);
+    $suite->same('shared history', $shared->conversationSnapshot(2,1,'shared-session')['messages'][0]['text']);
+    $suite->throws(static fn () => $shared->conversationSnapshot(2,1,'private-session'));
+    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at) VALUES
+        (1,(SELECT id FROM messages WHERE ns_message_id='shared-message'),'shared.jpg','image/jpeg','jpg','missing','missing','missing',1,1,'hash','now'),
+        (1,(SELECT id FROM messages WHERE ns_message_id='private-message'),'private.jpg','image/jpeg','jpg','missing','missing','missing',1,1,'hash','now'),
+        (1,NULL,'unlinked.jpg','image/jpeg','jpg','missing','missing','missing',1,1,'hash','now'),
+        (1,NULL,'linked.jpg','image/jpeg','jpg','missing','missing','missing',1,1,'hash','now');
+        INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) SELECT 1,id,4,'now' FROM messages WHERE ns_message_id='shared-message'");
+    $suite->same(null, $shared->mediaPreview(2,1,'shared-session',1)); // authorized, but private file is absent
+    $suite->same(null, $shared->mediaDownload(2,1,'shared-session',4)); // separate message_media link
+    $dir = Paths::path('storage','media','1');
+    $createdDir = !is_dir($dir);
+    if ($createdDir && !mkdir($dir,0700,true) && !is_dir($dir)) throw new RuntimeException('Could not create test directory.');
+    $token = bin2hex(random_bytes(16));
+    $compressed = Paths::path('storage','media','1',$token . '-compressed.jpg');
+    $thumbnail = Paths::path('storage','media','1',$token . '-thumb.jpg');
+    try {
+        file_put_contents($compressed, 'sample-image'); file_put_contents($thumbnail, 'sample-thumb');
+        $mediaInsert = $pdo->prepare("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at)
+            SELECT 1,id,'test.jpg','image/jpeg','jpg',:original,:compressed,:thumbnail,12,12,'hash','now' FROM messages WHERE ns_message_id='shared-message'");
+        $mediaInsert->execute([':original'=>'storage/media/1/'.$token.'-original.jpg', ':compressed'=>'storage/media/1/'.$token.'-compressed.jpg', ':thumbnail'=>'storage/media/1/'.$token.'-thumb.jpg']);
+        $fileId = (int) $pdo->lastInsertId();
+        $suite->same('sample-thumb', $shared->mediaPreview(2,1,'shared-session',$fileId)['bytes'] ?? null);
+        $suite->same('sample-image', $shared->mediaDownload(2,1,'shared-session',$fileId)['bytes'] ?? null);
+        $suite->throws(static fn () => $shared->mediaDownload(3,1,'shared-session',$fileId));
+    } finally {
+        @unlink($compressed); @unlink($thumbnail);
+        if ($createdDir && count(scandir($dir) ?: []) <= 2) @rmdir($dir);
+    }
+    $suite->throws(static fn () => $shared->mediaPreview(2,1,'shared-session',2)); // same owner, different number
+    $suite->throws(static fn () => $shared->mediaDownload(2,1,'shared-session',3)); // unattached upload
+    $pdo->exec("UPDATE messages SET deleted_at='now' WHERE ns_message_id='shared-message'");
+    $suite->throws(static fn () => $shared->mediaPreview(2,1,'shared-session',1));
+    $pdo->exec("UPDATE messages SET deleted_at=NULL WHERE ns_message_id='shared-message'");
+    $reply = new \SmsApp\Messaging\SharedReplySender($pdo);
+    $suite->same('alice', $reply->resolve(2,1,'shared-session',1)['owner_ns_user'] ?? null);
+    $suite->same(null, $reply->resolve(2,1,'shared-session',2));
+    $suite->same(null, $reply->resolve(2,1,'private-session',2));
+    $pdo->exec('UPDATE sms_numbers SET active=0 WHERE id=1');
+    $suite->same(null, $reply->resolve(2,1,'shared-session',1));
+    $pdo->exec('UPDATE sms_numbers SET active=1 WHERE id=1');
+    $preferences = new NotificationService($pdo);
+    $preferences->savePreferences(1,true); $preferences->savePreferences(2,true); $preferences->savePreferences(3,true);
+    $eligibility = new \SmsApp\Messaging\SharedNotificationEligibility($pdo);
+    $messageId = (int) $pdo->query("SELECT id FROM messages WHERE ns_message_id='shared-message'")->fetchColumn();
+    $expectedRecipients = [['user_id'=>1,'email'=>'owner@example.invalid'], ['user_id'=>2,'email'=>'shared@example.invalid']];
+    $suite->same($expectedRecipients, $eligibility->recipients(1,$messageId));
+    $suite->same($expectedRecipients, $eligibility->recipients(1,$messageId)); // no duplicate recipients on repeated events
+    $suite->same([], $eligibility->recipients(3,$messageId)); // wrong message owner
+    $pdo->exec("UPDATE messages SET direction='outbound' WHERE id=$messageId");
+    $suite->same([], $eligibility->recipients(1,$messageId));
+    $pdo->exec("UPDATE messages SET direction='inbound', deleted_at='now' WHERE id=$messageId");
+    $suite->same([], $eligibility->recipients(1,$messageId));
+    $pdo->exec("UPDATE messages SET deleted_at=NULL WHERE id=$messageId");
+    $pdo->exec("UPDATE users SET email='invalid' WHERE id=2");
+    $suite->same([['user_id'=>1,'email'=>'owner@example.invalid']], $eligibility->recipients(1,$messageId));
+    $pdo->exec("UPDATE users SET email='shared@example.invalid' WHERE id=2");
+    $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,created_at,updated_at) VALUES (2,'example.invalid','shared-session','15557654321','now','now')");
+    $suite->same([], $eligibility->recipients(1,$messageId)); // duplicated owner records must be reconciled first
+    $suite->same(null, $reply->resolve(2,1,'shared-session',1));
+    $suite->throws(static fn () => $shared->conversationSnapshot(2,1,'shared-session'));
+    $pdo->exec("DELETE FROM sessions_cache WHERE owner_user_id=2 AND session_id='shared-session'");
+    $preferences->savePreferences(2,false);
+    $suite->same([['user_id'=>1,'email'=>'owner@example.invalid']], $eligibility->recipients(1,$messageId));
+    $preferences->savePreferences(2,true);
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same([['user_id'=>1,'email'=>'owner@example.invalid']], $eligibility->recipients(1,$messageId));
+    $pdo->exec("UPDATE users SET status='active' WHERE id=2");
     $suite->throws(static fn () => $shared->thread(2,1,'private-session',$filters));
     $suite->throws(static fn () => $shared->thread(3,1,'shared-session',$filters));
     $shared->setReadStatus(2,1,'shared-session',false);
@@ -4713,6 +4866,10 @@ $suite->run('shared inbox operations act on one conversation and reject revoked 
     $suite->same('deleted', $shared->thread(2,1,'shared-session',$deleted)['session']['current_folder_key']);
     $shared->moveToFolder(2,1,'shared-session','inbox');
     $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->same(null, $reply->resolve(2,1,'shared-session',1));
+    $suite->same([['user_id'=>1,'email'=>'owner@example.invalid']], $eligibility->recipients(1,$messageId));
+    $suite->throws(static fn () => $shared->conversationSnapshot(2,1,'shared-session'));
+    $suite->throws(static fn () => $shared->mediaPreview(2,1,'shared-session',1));
     $suite->throws(static fn () => $shared->thread(2,1,'shared-session',$filters));
     $suite->throws(static fn () => $shared->setReadStatus(2,1,'shared-session',false));
     $suite->throws(static fn () => $shared->moveToFolder(2,1,'shared-session','deleted'));

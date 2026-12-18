@@ -20,7 +20,9 @@ Test with two app users on one provider identity, two numbers (only one shared),
 
 ## Phase 3 — Shared conversations and shared state
 
-A non-routed shared conversation service now checks number assignment and identity inside a transaction before reading a thread or changing its shared read/folder state. It is exercised only with a test-only duplicate-link schema; it does not enable shared access, and it currently rejects conversations without an explicit, unambiguous local number. Listing, uploads/media, exports, sync, sending, notifications and migration still need a coordinated integration.
+A non-routed unified conversation directory now combines identity-scoped owner records, checks the actor’s number assignment per session, and paginates with an owner-aware cursor. Duplicate owner records for the same identity/session, absent local numbers and ambiguous normalized numbers are hidden rather than guessed. It currently caps each scan at 1,000 candidates and fails closed at the cap; indexing/performance, text search, current Inbox filter parity and owner-aware UI links remain necessary before routing it.
+
+A non-routed shared conversation service now checks number assignment and identity inside a transaction before reading a thread or changing its shared read/folder state. It is exercised only with a test-only duplicate-link schema; it does not enable shared access, and it currently rejects conversations without an explicit, unambiguous local number. Non-routed checks now cover conversation snapshots and linked media; all media and export routes still need integration. A non-routed reply resolver selects the identity owning the conversation’s assigned active number, but does not send or synchronize messages. Listing, routes, sync, sending, notifications and migration still need a coordinated integration.
 
 Use one authoritative conversation/message history for an identity and number, avoiding provider-event duplication. Authorize all inbox, history, export, attachment, search, action, sync and reply paths by current assignment. Read/unread, spam and delete are shared local inbox state. Preserve and migrate existing data without silently exposing unrelated numbers. Review consent, automation, reporting and outgoing job behavior for shared use.
 
@@ -31,6 +33,8 @@ Test both users see the same history and state changes, can send, and cannot acc
 Deferred at the user's request. The provider send POST returns 202 Accepted without a message ID, so timestamp/text matching would risk a false attribution. Existing queue snapshots and the limited exact-ID label remain in place but are not a complete feature. A later project must establish reliable provider correlation, persist the result on cached messages, and handle older, external, automated and ambiguous messages without guessing.
 
 ## Phase 4 — Per-user notification delivery
+
+A non-routed eligibility check identifies active assigned users with enabled email preferences and valid addresses, and fails closed on ambiguous conversation ownership. It does not queue or send email. Existing owner-scoped SMTP queue triggers, snapshots, delivery/retry checks and per-user deduplication still require coordinated changes before sharing can be enabled.
 
 Queue one notification per eligible active assigned app user with email notifications enabled. Preserve uniqueness and recheck assignment, identity, preference and user status before delivery and on retry. Prevent duplicate emails from repeated webhooks and protect message previews and related links after access is revoked.
 
