@@ -29,6 +29,7 @@ use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
 use SmsApp\Messaging\SharedArchiveDirectory;
+use SmsApp\Messaging\SharedArchiveExport;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedSyncReadiness;
@@ -5179,6 +5180,80 @@ $suite->run('shared archive snapshot rejects more than five thousand messages', 
     }
     $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='large-0'");
     $suite->same(5000, count($reader->conversationSnapshot(1, $id)['messages']));
+});
+
+$suite->run('shared archive exports authorize snapshots and protect CSV cells', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('export-shared','export-shared@example.invalid','hash','user','active','now','now'),
+        ('export-other','export-other@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,session_name,folder_key,created_at,updated_at)
+        VALUES (1,1,'export-test','example.invalid','15557654321','Example','deleted','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,status,text,from_num,to_num,media_type,media_size,occurred_at,deleted_at,created_at,updated_at)
+        VALUES (:conversation,:message,'inbound','mms','received',:body,:from,'15557654321','image/jpeg',123,:time,:deleted,'now','now')");
+    $insert->execute([':conversation'=>$id,':message'=>'keep',':body'=>"  =SUM(1,2)\nquoted \"text\"",':from'=>'+15550002222',':time'=>'2026-01-02 03:04:05',':deleted'=>null]);
+    $insert->execute([':conversation'=>$id,':message'=>'deleted',':body'=>'secret deleted',':from'=>'15550002222',':time'=>'2026-01-03',':deleted'=>'now']);
+    $export = new SharedArchiveExport($pdo);
+    $text = $export->export(2, $id, 'text');
+    $suite->same('shared-conversation-' . $id . '.txt', $text['filename']);
+    $suite->true(str_contains($text['bytes'], 'timezone and provider ordering are not established'));
+    $suite->true(str_contains($text['bytes'], '2026-01-02 03:04:05'));
+    $suite->true(!str_contains($text['bytes'], 'secret deleted'));
+    $suite->true(!str_contains($text['bytes'], '/app/media/'));
+    $csv = $export->export(2, $id, 'csv');
+    $suite->same('text/csv; charset=utf-8', $csv['content_type']);
+    $stream = fopen('php://memory', 'w+b');
+    fwrite($stream, $csv['bytes']); rewind($stream);
+    $suite->same(['stored_timestamp','direction','type','status','from','to','text','media_type','media_size_bytes'], fgetcsv($stream, 0, ',', '"', ''));
+    $row = fgetcsv($stream, 0, ',', '"', '');
+    fclose($stream);
+    $suite->same("'+15550002222", $row[4]);
+    $suite->same("'  =SUM(1,2)\nquoted \"text\"", $row[6]);
+    $suite->same('2026-01-02 03:04:05', $row[0]);
+    $update = $pdo->prepare("UPDATE shared_messages SET text=:body WHERE ns_message_id='keep'");
+    $update->execute([':body'=>"\xef\xbb\xbf=1+1"]);
+    $stream = fopen('php://memory', 'w+b');
+    fwrite($stream, $export->export(2, $id, 'csv')['bytes']); rewind($stream);
+    fgetcsv($stream, 0, ',', '"', '');
+    $row = fgetcsv($stream, 0, ',', '"', ''); fclose($stream);
+    $suite->same("'\xef\xbb\xbf=1+1", $row[6]);
+    $suite->throws(static fn () => $export->export(3, $id, 'csv'));
+    $suite->throws(static fn () => $export->export(2, $id, 'pdf'));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
+    $suite->throws(static fn () => $export->export(2, $id, 'text'));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $suite->throws(static fn () => $export->export(1, $id, 'csv'));
+});
+
+$suite->run('shared archive exports bound output and reject invalid CSV encoding', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'export-bounds','example.invalid','15557654321','now','now')");
+    $id = (int) $pdo->lastInsertId();
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at)
+        VALUES (:conversation,'bound-message','inbound',:body,'naive','now','now')");
+    $insert->execute([':conversation'=>$id,':body'=>"\xff"]);
+    $export = new SharedArchiveExport($pdo);
+    try {
+        $export->export(1, $id, 'csv');
+        throw new RuntimeException('Expected encoding failure');
+    } catch (HttpException $exception) {
+        $suite->same('conversation_export_invalid_text', $exception->publicCode);
+    }
+    $suite->true(str_contains($export->export(1, $id, 'text')['bytes'], '\\ufffd') || str_contains($export->export(1, $id, 'text')['bytes'], "\xef\xbf\xbd"));
+    $update = $pdo->prepare("UPDATE shared_messages SET text=:body WHERE ns_message_id='bound-message'");
+    $update->execute([':body'=>str_repeat("\x01", 2_200_000)]);
+    try {
+        $export->export(1, $id, 'text');
+        throw new RuntimeException('Expected output limit');
+    } catch (HttpException $exception) {
+        $suite->same('conversation_export_too_large', $exception->publicCode);
+    }
+    $update->execute([':body'=>str_repeat('x', 5_242_881)]);
+    $suite->throws(static fn () => $export->export(1, $id, 'csv'));
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
