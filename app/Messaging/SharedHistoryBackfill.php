@@ -33,7 +33,7 @@ final class SharedHistoryBackfill
         'last_error_code','created_at','updated_at',
     ];
 
-    public function __construct(private readonly PDO $pdo) {}
+    public function __construct(private readonly PDO $pdo, private readonly ?SharedMediaStager $mediaStager = null) {}
 
     /** @return array{conversation_id:int,messages:int,existing:bool} */
     public function copy(int $identityId, string $sessionId): array
@@ -87,6 +87,7 @@ final class SharedHistoryBackfill
                     $sharedMessageId = $this->insert('shared_messages', $values);
                 }
                 $this->archiveNotifications((int) $message['id'], $sharedMessageId);
+                $this->archiveMedia((int) $message['id'], $sharedMessageId);
                 $messageCount++;
             }
             $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_messages WHERE conversation_id=:conversation');
@@ -113,8 +114,6 @@ final class SharedHistoryBackfill
         }
         $messageIds = 'SELECT id FROM messages WHERE owner_user_id=:owner AND session_id=:session';
         $checks = [
-            "SELECT 1 FROM media WHERE message_id IN ($messageIds) LIMIT 1",
-            "SELECT 1 FROM message_media WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM message_media_import_attempts WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM auto_reply_events WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM campaign_recipients WHERE message_id IN ($messageIds) LIMIT 1",
@@ -122,11 +121,32 @@ final class SharedHistoryBackfill
             "SELECT 1 FROM scheduled_messages WHERE message_id IN ($messageIds) LIMIT 1",
             'SELECT 1 FROM scheduled_messages WHERE owner_user_id=:owner AND session_id=:session LIMIT 1',
         ];
+        if ($this->mediaStager === null) {
+            $checks[] = "SELECT 1 FROM media WHERE message_id IN ($messageIds) LIMIT 1";
+            $checks[] = "SELECT 1 FROM message_media WHERE message_id IN ($messageIds) LIMIT 1";
+        }
         foreach ($checks as $sql) {
             $query = $this->pdo->prepare($sql);
             $query->execute($params);
             if ($query->fetchColumn() !== false) throw new RuntimeException('Unsupported legacy dependency.');
         }
+    }
+
+    /** Fixture-only staging, inside the caller's DB transaction; files may survive a rollback. */
+    private function archiveMedia(int $legacyMessageId, int $sharedMessageId): void
+    {
+        $query = $this->pdo->prepare('SELECT id AS media_id FROM media WHERE message_id=:message UNION SELECT media_id FROM message_media WHERE message_id=:message');
+        $query->execute([':message'=>$legacyMessageId]);
+        $ids = $query->fetchAll(PDO::FETCH_COLUMN);
+        if ($ids !== [] && $this->mediaStager === null) throw new RuntimeException('Media staging is not configured.');
+        $links = 0;
+        if ($this->mediaStager !== null) {
+            $archive = new SharedMediaArchive($this->pdo, $this->mediaStager);
+            foreach ($ids as $id) $links += $archive->archiveInTransaction($legacyMessageId, (int) $id, $sharedMessageId)['links'];
+        }
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_media_archive_links WHERE shared_message_id=:message');
+        $count->execute([':message'=>$sharedMessageId]);
+        if ((int) $count->fetchColumn() !== $links) throw new RuntimeException('Target contains unexpected media links.');
     }
 
     /** Snapshot only: rows are never fed to a delivery worker. */

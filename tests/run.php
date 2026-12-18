@@ -4829,6 +4829,49 @@ $suite->run('dormant shared history backfill copies one clean conversation atomi
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('dormant history backfill coordinates media and rolls back database on staged file failure', function () use ($suite): void {
+    $pdo = phase4Database();
+    $message = insertPhase5InboundMessage($pdo, 1, 'integrated-mms', 'body', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO smtp_notifications (owner_user_id,message_id,status,next_attempt_at,created_at,updated_at) VALUES (1,$message,'sent','now','now','now')");
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $root = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-integrated-test-' . bin2hex(random_bytes(8));
+    $source = $root . DIRECTORY_SEPARATOR . 'source'; $stage = $root . DIRECTORY_SEPARATOR . 'stage';
+    $sourceDir = $source . DIRECTORY_SEPARATOR . 'storage' . DIRECTORY_SEPARATOR . 'media' . DIRECTORY_SEPARATOR . '1';
+    if (!mkdir($sourceDir,0700,true) || !mkdir($stage,0700,true)) throw new RuntimeException('Could not create fixture.');
+    $remove = static function (string $path) use (&$remove): void {
+        if (is_dir($path) && !is_link($path)) { foreach (scandir($path) ?: [] as $entry) if ($entry!=='.' && $entry!=='..') $remove($path . DIRECTORY_SEPARATOR . $entry); @rmdir($path); } else @unlink($path);
+    };
+    try {
+        $insert = $pdo->prepare("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at) VALUES (1,:message,'image.jpg','image/jpeg','jpg',:original,:compressed,:thumb,8,11,:hash,'now')");
+        foreach ([1,2] as $i) {
+            $token = str_repeat((string) $i,32); $prefix = 'storage/media/1/' . $token;
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-original.jpg','original');
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-compressed.jpg',$i===1 ? 'compressed1' : 'incorrect22');
+            file_put_contents($sourceDir . DIRECTORY_SEPARATOR . $token . '-thumb.jpg','thumb');
+            $insert->execute([':message'=>$i===1 ? $message : null, ':original'=>$prefix.'-original.jpg', ':compressed'=>$prefix.'-compressed.jpg', ':thumb'=>$prefix.'-thumb.jpg', ':hash'=>hash('sha256','compressed'.$i)]);
+        }
+        $pdo->exec("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,$message,1,'first'),(1,$message,2,'second')");
+        $default = new SharedHistoryBackfill($pdo);
+        $suite->throws(static fn () => $default->copy($identity,'phase5-session-integrated-mms')); // default remains fail closed
+        $backfill = new SharedHistoryBackfill($pdo, new SharedMediaStager($source,$stage));
+        $suite->throws(static fn () => $backfill->copy($identity,'phase5-session-integrated-mms'));
+        foreach (['shared_conversations','shared_messages','shared_notification_archive','shared_media_archive','shared_media_archive_links'] as $table) $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM ' . $table)->fetchColumn());
+        $suite->same(true, is_file($stage . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'manifest.json'));
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+        file_put_contents($sourceDir . DIRECTORY_SEPARATOR . str_repeat('2',32) . '-compressed.jpg','compressed2');
+        $suite->same(['conversation_id'=>1,'messages'=>1,'existing'=>false], $backfill->copy($identity,'phase5-session-integrated-mms'));
+        $suite->same(['conversation_id'=>1,'messages'=>1,'existing'=>true], $backfill->copy($identity,'phase5-session-integrated-mms'));
+        $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM shared_media_archive')->fetchColumn());
+        $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM shared_media_archive_links')->fetchColumn());
+        $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+        $pdo->exec("DELETE FROM message_media WHERE owner_user_id=1 AND message_id=$message AND media_id=2");
+        $suite->throws(static fn () => $backfill->copy($identity,'phase5-session-integrated-mms'));
+        $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM shared_media_archive_links')->fetchColumn());
+        $suite->same('body', $pdo->query('SELECT text FROM messages WHERE id=' . $message)->fetchColumn());
+        $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+    } finally { $remove($root); }
+});
+
 $suite->run('shared media archive upgrade creates empty tables without changing history', function () use ($suite): void {
     $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
     $pdo->exec('PRAGMA foreign_keys=ON');

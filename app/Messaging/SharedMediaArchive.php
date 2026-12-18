@@ -41,42 +41,69 @@ final class SharedMediaArchive
         try {
             $current = $this->snapshot($legacyMessageId, $legacyMediaId, $sharedMessageId);
             if ($current !== $before) throw new RuntimeException('Media or conversation changed while staging.');
-            $media = $current['media'];
-            $values = ['legacy_media_id'=>$legacyMediaId];
-            foreach (self::MEDIA_FIELDS as $field) $values[$field] = $media[$field];
-            $find = $this->pdo->prepare('SELECT * FROM shared_media_archive WHERE legacy_media_id=:id');
-            $find->execute([':id'=>$legacyMediaId]);
-            $row = $find->fetch(PDO::FETCH_ASSOC);
-            $existing = is_array($row);
-            if ($existing) {
-                $this->assertSame($values, $row);
-                $archiveId = (int) $row['id'];
-            } else {
-                $columns = array_keys($values);
-                $this->pdo->prepare('INSERT INTO shared_media_archive (' . implode(',', $columns) . ') VALUES (' . implode(',', array_fill(0, count($columns), '?')) . ')')->execute(array_values($values));
-                $archiveId = (int) $this->pdo->lastInsertId();
-            }
-            $findLink = $this->pdo->prepare('SELECT linked_at FROM shared_media_archive_links WHERE shared_media_id=:media AND shared_message_id=:message AND link_kind=:kind');
-            $insertLink = $this->pdo->prepare('INSERT INTO shared_media_archive_links (shared_media_id,shared_message_id,link_kind,linked_at) VALUES (:media,:message,:kind,:at)');
-            foreach ($current['links'] as $kind => $linkedAt) {
-                $parameters = [':media'=>$archiveId, ':message'=>$sharedMessageId, ':kind'=>$kind];
-                $findLink->execute($parameters);
-                $existingLink = $findLink->fetch(PDO::FETCH_ASSOC);
-                if (is_array($existingLink)) {
-                    if ($existingLink['linked_at'] !== $linkedAt) throw new RuntimeException('Archived media link changed.');
-                } else {
-                    $insertLink->execute($parameters + [':at'=>$linkedAt]);
-                }
-            }
-            $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_media_archive_links WHERE shared_media_id=:media AND shared_message_id=:message');
-            $count->execute([':media'=>$archiveId, ':message'=>$sharedMessageId]);
-            if ((int) $count->fetchColumn() !== count($current['links'])) throw new RuntimeException('Unexpected archived media links.');
+            $result = $this->persist($current, $legacyMediaId, $sharedMessageId);
             $this->pdo->commit();
-            return ['media_id'=>$archiveId, 'links'=>count($current['links']), 'existing'=>$existing];
+            return $result;
         } catch (Throwable $e) {
             if ($this->pdo->inTransaction()) $this->pdo->rollBack();
             throw $e;
         }
+    }
+
+    /**
+     * Internal fixture-only integration. The caller owns the transaction and MUST
+     * roll it back on any exception; staged files remain inert after rollback.
+     * @return array{media_id:int,links:int,existing:bool}
+     */
+    public function archiveInTransaction(int $legacyMessageId, int $legacyMediaId, int $sharedMessageId): array
+    {
+        if ($legacyMessageId < 1 || $legacyMediaId < 1 || $sharedMessageId < 1 || !$this->pdo->inTransaction()
+            || (int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 1) {
+            throw new RuntimeException('Archive requires valid IDs and an active foreign-key transaction.');
+        }
+        $before = $this->snapshot($legacyMessageId, $legacyMediaId, $sharedMessageId);
+        $this->stager->stage($before['media']);
+        $current = $this->snapshot($legacyMessageId, $legacyMediaId, $sharedMessageId);
+        if ($current !== $before) throw new RuntimeException('Media or conversation changed while staging.');
+        return $this->persist($current, $legacyMediaId, $sharedMessageId);
+    }
+
+    /** @param array{media:array<string,mixed>,links:array<string,?string>} $current
+     * @return array{media_id:int,links:int,existing:bool}
+     */
+    private function persist(array $current, int $legacyMediaId, int $sharedMessageId): array
+    {
+        $media = $current['media'];
+        $values = ['legacy_media_id'=>$legacyMediaId];
+        foreach (self::MEDIA_FIELDS as $field) $values[$field] = $media[$field];
+        $find = $this->pdo->prepare('SELECT * FROM shared_media_archive WHERE legacy_media_id=:id');
+        $find->execute([':id'=>$legacyMediaId]);
+        $row = $find->fetch(PDO::FETCH_ASSOC);
+        $existing = is_array($row);
+        if ($existing) {
+            $this->assertSame($values, $row);
+            $archiveId = (int) $row['id'];
+        } else {
+            $columns = array_keys($values);
+            $this->pdo->prepare('INSERT INTO shared_media_archive (' . implode(',', $columns) . ') VALUES (' . implode(',', array_fill(0, count($columns), '?')) . ')')->execute(array_values($values));
+            $archiveId = (int) $this->pdo->lastInsertId();
+        }
+        $findLink = $this->pdo->prepare('SELECT linked_at FROM shared_media_archive_links WHERE shared_media_id=:media AND shared_message_id=:message AND link_kind=:kind');
+        $insertLink = $this->pdo->prepare('INSERT INTO shared_media_archive_links (shared_media_id,shared_message_id,link_kind,linked_at) VALUES (:media,:message,:kind,:at)');
+        foreach ($current['links'] as $kind => $linkedAt) {
+            $parameters = [':media'=>$archiveId, ':message'=>$sharedMessageId, ':kind'=>$kind];
+            $findLink->execute($parameters);
+            $existingLink = $findLink->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existingLink)) {
+                if ($existingLink['linked_at'] !== $linkedAt) throw new RuntimeException('Archived media link changed.');
+            } else {
+                $insertLink->execute($parameters + [':at'=>$linkedAt]);
+            }
+        }
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_media_archive_links WHERE shared_media_id=:media AND shared_message_id=:message');
+        $count->execute([':media'=>$archiveId, ':message'=>$sharedMessageId]);
+        if ((int) $count->fetchColumn() !== count($current['links'])) throw new RuntimeException('Unexpected archived media links.');
+        return ['media_id'=>$archiveId, 'links'=>count($current['links']), 'existing'=>$existing];
     }
 
     /** @return array{media:array<string,mixed>,links:array<string,?string>} */
