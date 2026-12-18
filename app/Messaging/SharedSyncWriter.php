@@ -57,6 +57,9 @@ final class SharedSyncWriter
             }
             $fields = ['direction','type','text','from_num','to_num','status','status_raw'];
             if (is_array($existing)) {
+                // Backfill preserves a legacy receipt-time status_updated_at,
+                // which is not a provider ordering timestamp. Never compare it.
+                if ($existing['legacy_message_id'] !== null) throw new RuntimeException('Legacy message ordering provenance is unknown.');
                 if ($existing['direction'] !== $event['direction'] || $existing['type'] !== 'sms'
                     || !self::sameNumber((string) $existing['from_num'], $event['from_num'])
                     || !self::sameNumber((string) $existing['to_num'], $event['to_num'])

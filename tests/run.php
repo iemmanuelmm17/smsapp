@@ -4829,8 +4829,52 @@ $suite->run('shared sync readiness counts legacy writer incompatibilities withou
     $suite->same(1, $counts['invalid_addresses']); $suite->same(1, $counts['local_number_mismatches']);
     $suite->same(1, $counts['oversized_message_texts']); $suite->same(1, $counts['tied_timestamp_groups']);
     $suite->same(2, $counts['messages_in_tied_timestamp_groups']);
+    $suite->same(1, $counts['session_time_shape_utc_seconds']); $suite->same(1, $counts['session_time_shape_other']);
+    $suite->same(3, $counts['message_time_shape_utc_seconds']); $suite->same(1, $counts['message_time_shape_naive_seconds']);
+    $suite->same(3, $counts['type_sms_case_insensitive']); $suite->same(1, $counts['type_mms_case_insensitive']);
+    $suite->same(3, $counts['from_phone']); $suite->same(1, $counts['from_non_phone']);
+    $suite->same(4, $counts['to_phone']); $suite->same(3, $counts['local_both_valid_equal']);
+    $suite->same(1, $counts['local_both_valid_different']); $suite->same(0, $counts['message_local_unusable']);
     $suite->same($before, $pdo->query('SELECT total_changes()')->fetchColumn());
     $suite->true(!str_contains(json_encode($counts, JSON_THROW_ON_ERROR), 'private'));
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared sync readiness reports timestamp shapes without assuming validity or timezone', function () use ($suite): void {
+    $pdo = phase4Database();
+    $session = $pdo->prepare("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,last_timestamp,created_at,updated_at) VALUES (1,'example.invalid',:session,'15557654321',:ts,'now','now')");
+    $message = $pdo->prepare("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,from_num,to_num,occurred_at,created_at,updated_at) VALUES (1,:session,:message,'inbound','','15557654321',:ts,'now','now')");
+    $times = [null,'2026-99-02T00:00:00Z','2026-01-02 00:00:00','2026-01-02T00:00:00+08:00',
+        '2026-01-02T00:00:00.123Z','1767312000','unrecognized'];
+    foreach ($times as $index=>$time) {
+        $session->execute([':session'=>'shape-' . $index, ':ts'=>$time]);
+        $message->execute([':session'=>'shape-' . $index, ':message'=>'shape-message-' . $index, ':ts'=>$time ?? '']);
+    }
+    $pdo->exec('PRAGMA query_only=ON');
+    $counts = (new SharedSyncReadiness($pdo))->inspect();
+    foreach (['missing','utc_seconds','naive_seconds','offset_seconds','fractional_iso','epoch_digits','other'] as $shape) {
+        $suite->same(1, $counts['session_time_shape_' . $shape]);
+        $suite->same(1, $counts['message_time_shape_' . $shape]);
+    }
+    $suite->same(6, $counts['invalid_session_timestamps']);
+    $suite->same(7, $counts['invalid_message_timestamps']);
+    $suite->same(7, $counts['from_empty']); $suite->same(7, $counts['local_both_valid_equal']);
+    $suite->same(0, $counts['tied_timestamp_groups']);
+});
+
+$suite->run('shared sync writer refuses backfilled legacy timestamps with unknown ordering provenance', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo, 1, 'legacy-sync-order', 'kept', '15550002222', '15557654321', 'example.invalid', '2026-01-02T00:00:00Z');
+    $pdo->exec("UPDATE sessions_cache SET last_timestamp='2026-01-02T00:00:00Z' WHERE session_id='phase5-session-legacy-sync-order';
+        UPDATE messages SET status_updated_at='2026-01-03T00:00:00Z' WHERE ns_message_id='legacy-sync-order'");
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    (new SharedHistoryBackfill($pdo))->copy($identity, 'phase5-session-legacy-sync-order');
+    $event = ['message_id'=>'legacy-sync-order','direction'=>'inbound','type'=>'sms','text'=>'changed','from_num'=>'15550002222','to_num'=>'15557654321',
+        'status'=>'received','status_raw'=>'received','occurred_at'=>'2026-01-02T00:00:00Z','observed_at'=>'2026-01-04T00:00:00Z'];
+    $writer = new SharedSyncWriter($pdo);
+    $suite->throws(static fn () => $writer->applyMessage($identity,'phase5-session-legacy-sync-order','15557654321',$event));
+    $suite->same('kept', $pdo->query("SELECT text FROM shared_messages WHERE ns_message_id='legacy-sync-order'")->fetchColumn());
+    $suite->same('kept', $pdo->query("SELECT text FROM messages WHERE ns_message_id='legacy-sync-order'")->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 

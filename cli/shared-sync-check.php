@@ -19,9 +19,13 @@ try {
     $pdo->commit();
     echo "Legacy history vs. experimental shared SMS writer (aggregate counts; sharing disabled):\n";
     foreach ($result as $name=>$count) echo $name . ': ' . $count . PHP_EOL;
-    $issues = array_sum(array_diff_key($result, array_flip(['source_sessions','source_messages'])));
+    $issueNames = ['invalid_session_timestamps','missing_sessions','unsupported_message_types','invalid_message_ids',
+        'invalid_message_timestamps','missing_status_timestamps','invalid_status_timestamps','invalid_statuses',
+        'invalid_addresses','local_number_mismatches','oversized_message_texts','tied_timestamp_groups'];
+    $issues = array_sum(array_intersect_key($result, array_flip($issueNames)));
     echo "Counts can overlap. Ties include all valid same-second messages in a session, not only latest messages.\n";
-    echo "No rows or files changed. Valid timestamps do not prove provider ordering or readiness for live sync.\n";
+    echo "Shape counts do not validate dates or establish a timezone. Address counts do not establish identity.\n";
+    echo "No rows or files changed. Legacy status timestamps may be local receipt times, not provider ordering. No result proves readiness for live sync.\n";
     exit($issues === 0 ? 0 : 1);
 } catch (Throwable $e) {
     fwrite(STDERR, "Sync preflight failed. Check database accessibility and migrations; no changes were made.\n");
