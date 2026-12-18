@@ -327,7 +327,9 @@ final class SharedArchiveReader
     {
         return $this->authorized($actorId, $conversationId, function () use ($conversationId, $sharedMediaId): ?array {
             $media = $this->linkedArchivedMedia($conversationId, $sharedMediaId);
-            $bytes = $this->readStagedAsset((int) $media['legacy_media_id'], 'thumb');
+            // Thumbnail digests exist only in the mutable manifest. Until they
+            // have a trusted DB binding, return the DB-verified compressed image.
+            $bytes = $this->verifiedCompressedImage($media);
             return $bytes === null ? null : ['mime_type' => 'image/jpeg', 'bytes' => $bytes];
         });
     }
@@ -337,15 +339,7 @@ final class SharedArchiveReader
     {
         return $this->authorized($actorId, $conversationId, function () use ($conversationId, $sharedMediaId): ?array {
             $media = $this->linkedArchivedMedia($conversationId, $sharedMediaId);
-            if ($media['mime_type'] !== 'image/jpeg') {
-                return null;
-            }
-            $bytes = $this->readStagedAsset(
-                (int) $media['legacy_media_id'],
-                'compressed',
-                $media['compressed_size'] !== null ? (int) $media['compressed_size'] : null,
-                (string) $media['sha256'],
-            );
+            $bytes = $this->verifiedCompressedImage($media);
             if ($bytes === null) {
                 return null;
             }
@@ -443,21 +437,27 @@ final class SharedArchiveReader
     /** @param array<string,mixed> $media */
     private function isAvailableStagedImage(array $media): bool
     {
-        if (($media['mime_type'] ?? null) !== 'image/jpeg') {
-            return false;
-        }
-        $legacyId = (int) ($media['legacy_media_id'] ?? 0);
-        return $this->readStagedAsset(
-            $legacyId,
-            'compressed',
-            $media['compressed_size'] !== null ? (int) $media['compressed_size'] : null,
-            is_string($media['sha256'] ?? null) ? $media['sha256'] : null,
-        ) !== null && $this->readStagedAsset($legacyId, 'thumb') !== null;
+        return $this->verifiedCompressedImage($media) !== null;
     }
 
-    private function readStagedAsset(int $legacyMediaId, string $kind, ?int $expectedSize = null, ?string $expectedHash = null): ?string
+    /** @param array<string,mixed> $media */
+    private function verifiedCompressedImage(array $media): ?string
     {
-        if ($this->stagingRoot === null || $this->stagingRoot === '' || $legacyMediaId < 1 || !in_array($kind, ['compressed', 'thumb'], true)) {
+        $hash = $media['sha256'] ?? null;
+        if (($media['mime_type'] ?? null) !== 'image/jpeg' || !is_string($hash)
+            || preg_match('/^[a-f0-9]{64}$/D', $hash) !== 1) {
+            return null;
+        }
+        return $this->readStagedAsset(
+            (int) ($media['legacy_media_id'] ?? 0),
+            $media['compressed_size'] !== null ? (int) $media['compressed_size'] : null,
+            $hash,
+        );
+    }
+
+    private function readStagedAsset(int $legacyMediaId, ?int $expectedSize, string $expectedHash): ?string
+    {
+        if ($this->stagingRoot === null || $this->stagingRoot === '' || $legacyMediaId < 1) {
             return null;
         }
         if (is_link($this->stagingRoot)) {
@@ -485,11 +485,11 @@ final class SharedArchiveReader
         if (!is_array($manifest)
             || ($manifest['version'] ?? null) !== 1
             || ($manifest['media_id'] ?? null) !== $legacyMediaId
-            || !is_array($manifest['files'][$kind] ?? null)) {
+            || !is_array($manifest['files']['compressed'] ?? null)) {
             return null;
         }
-        $info = $manifest['files'][$kind];
-        $expectedName = $kind . '.jpg';
+        $info = $manifest['files']['compressed'];
+        $expectedName = 'compressed.jpg';
         if (($info['name'] ?? null) !== $expectedName
             || !is_int($info['size'] ?? null)
             || $info['size'] < 1
@@ -499,7 +499,7 @@ final class SharedArchiveReader
             return null;
         }
         if (($expectedSize !== null && $info['size'] !== $expectedSize)
-            || ($expectedHash !== null && !hash_equals($expectedHash, $info['sha256']))) {
+            || !hash_equals($expectedHash, $info['sha256'])) {
             return null;
         }
         $filePath = $assetDirectory . DIRECTORY_SEPARATOR . $expectedName;

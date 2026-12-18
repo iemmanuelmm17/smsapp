@@ -4977,7 +4977,7 @@ $suite->run('shared archive reader enforces number access, paginates tied timest
 
         $sharedMediaId = $pageOne['messages'][0]['media_files'][0]['id'];
         $privateMediaId = (int) $pdo->query('SELECT id FROM shared_media_archive WHERE legacy_media_id=2')->fetchColumn();
-        $suite->same('thumb1', $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId)['bytes'] ?? null);
+        $suite->same('compress01', $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId)['bytes'] ?? null);
         $download = $reader->mediaDownload(2, $sharedCopy['conversation_id'], $sharedMediaId);
         $suite->same('compress01', $download['bytes'] ?? null);
         $suite->same('shared photo.jpg', $download['filename'] ?? null);
@@ -4986,11 +4986,35 @@ $suite->run('shared archive reader enforces number access, paginates tied timest
         $suite->throws(static fn () => $reader->thread(3, $sharedCopy['conversation_id']));
         $suite->throws(static fn () => $reader->thread(2, $sharedCopy['conversation_id'], [], 'bad!'));
 
-        // Corrupting the staged asset fails closed instead of serving unverified bytes.
-        file_put_contents($stage . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'compressed.jpg', 'tampered!!');
+        // The manifest is not a trusted thumbnail digest: rewriting both the
+        // thumbnail and its manifest must never change the returned preview.
+        $bundle = $stage . DIRECTORY_SEPARATOR . '1';
+        $manifestPath = $bundle . DIRECTORY_SEPARATOR . 'manifest.json';
+        $manifestRaw = file_get_contents($manifestPath);
+        $manifest = json_decode($manifestRaw, true, 512, JSON_THROW_ON_ERROR);
+        file_put_contents($bundle . DIRECTORY_SEPARATOR . 'thumb.jpg', 'forged');
+        $manifest['files']['thumb']['size'] = strlen('forged');
+        $manifest['files']['thumb']['sha256'] = hash('sha256', 'forged');
+        file_put_contents($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR));
+        $suite->same('compress01', $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId)['bytes'] ?? null);
+        // Rewriting compressed bytes AND their manifest hash cannot bypass the DB digest.
+        file_put_contents($bundle . DIRECTORY_SEPARATOR . 'compressed.jpg', 'tampered!!');
+        $manifest['files']['compressed']['sha256'] = hash('sha256', 'tampered!!');
+        file_put_contents($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR));
+        $suite->same(null, $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId));
         $suite->same(null, $reader->mediaDownload(2, $sharedCopy['conversation_id'], $sharedMediaId));
         $suite->same([], $reader->thread(2, $sharedCopy['conversation_id'], [], null, 2)['messages'][0]['media_files']);
-        file_put_contents($stage . DIRECTORY_SEPARATOR . '1' . DIRECTORY_SEPARATOR . 'compressed.jpg', 'compress01');
+        file_put_contents($bundle . DIRECTORY_SEPARATOR . 'compressed.jpg', 'compress01');
+        file_put_contents($manifestPath, $manifestRaw);
+        $pdo->exec("UPDATE shared_media_archive SET mime_type='image/png' WHERE id=$sharedMediaId");
+        $suite->same(null, $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId));
+        $suite->same(null, $reader->mediaDownload(2, $sharedCopy['conversation_id'], $sharedMediaId));
+        $suite->same([], $reader->thread(2, $sharedCopy['conversation_id'], [], null, 2)['messages'][0]['media_files']);
+        $pdo->exec("UPDATE shared_media_archive SET mime_type='image/jpeg',sha256='not-a-digest' WHERE id=$sharedMediaId");
+        $suite->same(null, $reader->mediaPreview(2, $sharedCopy['conversation_id'], $sharedMediaId));
+        $suite->same([], $reader->thread(2, $sharedCopy['conversation_id'], [], null, 2)['messages'][0]['media_files']);
+        $restoreHash = $pdo->prepare('UPDATE shared_media_archive SET sha256=:hash WHERE id=:id');
+        $restoreHash->execute([':hash'=>hash('sha256', 'compress01'), ':id'=>$sharedMediaId]);
 
         $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
         $suite->throws(static fn () => $reader->thread(2, $sharedCopy['conversation_id']));
