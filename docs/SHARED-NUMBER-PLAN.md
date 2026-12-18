@@ -120,3 +120,21 @@ authority, and must not be used on production data. It does not protect legacy
 inbox paths, handle queued work, remove access, implement a user interface or
 make shared access safe to enable. A coordinated live authorization and
 administrative design is still required.
+
+### Atomic withdrawal fixture
+
+The non-routed `SharedAccessWithdrawal` composes audited number-assignment
+revocations and optional identity-membership revocation in one transaction or
+caller savepoint. It checks the active super-admin role, enabled foreign keys,
+a bounded selection and the selected identity for every number; inactive
+numbers can be removed. Remaining assignments, legacy-linked membership,
+or an audit failure prevent membership removal and roll back the entire batch.
+Tests cover other users' access, caller rollback, idempotence, assignment-only
+and membership-only operations, and point-in-time fixture notification rechecks.
+
+This does not authenticate callers, change or secure production routes, cancel
+queued work automatically, stop in-flight delivery, unlink legacy accounts, or
+handle missing/orphaned number records as a remediation tool. The notification
+fixture remains pending until explicitly cancelled; a recheck cannot eliminate a
+race after the check. It is not safe to use this fixture on production data or
+as a substitute for a coordinated live revocation workflow.

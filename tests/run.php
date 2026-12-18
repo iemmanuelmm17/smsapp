@@ -5061,6 +5061,99 @@ $suite->run('fixture provisioning respects caller rollback and refuses disabled 
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('fixture withdrawal rolls back incomplete removals and revokes selected access atomically', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('withdraw-target','target@example.invalid','hash','user','active','now','now'),
+        ('withdraw-other','other@example.invalid','hash','user','active','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES
+        ('15550003333','example.invalid','alice','second',1,'now','now'),
+        ('15550004444','example.invalid','bob','other identity',1,'now','now');
+        INSERT INTO provider_identities (ns_user,ns_domain,created_at) VALUES ('bob','example.invalid','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'withdraw-test','example.invalid','15557654321','now','now')");
+    $grant = new \SmsApp\Administration\SharedAccessProvisioning($pdo);
+    $withdraw = new \SmsApp\Administration\SharedAccessWithdrawal($pdo);
+    $grant->grant(1,2,1,[1,2]);
+    $grant->grant(1,3,1,[1]);
+    $pdo->exec("INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at)
+        VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+        VALUES (1,'withdraw-message','inbound','now','now','now');
+        CREATE TABLE fixture_shared_notification_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+            recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            status TEXT NOT NULL CHECK(status IN ('pending','cancelled')),
+            created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id))");
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->same(2, $queue->enqueue(1));
+    $row = (int) $pdo->query('SELECT id FROM fixture_shared_notification_queue WHERE recipient_user_id=2')->fetchColumn();
+    $reader = new SharedArchiveReader($pdo);
+    $suite->true($reader->resolveAccess(2,1) !== null);
+    $suite->same(2, $queue->pendingRecipient($row)['user_id']);
+    $before = (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn();
+    $suite->throws(static fn () => $withdraw->revoke(2,2,1,[1],false));
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,[1,3],false));
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,[],false));
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,[1,'2'],false));
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,array_fill(0,101,1),false));
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,[1],true)); // second assignment remains
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same($before, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->true($reader->resolveAccess(2,1) !== null);
+    $pdo->exec("UPDATE sms_numbers SET active=0 WHERE id=2;
+        CREATE TRIGGER withdrawal_audit_fail BEFORE INSERT ON audit_log
+        WHEN NEW.action='provider_identity.membership_revoked' BEGIN SELECT RAISE(ABORT,'audit failure'); END");
+    $pdo->beginTransaction();
+    $pdo->exec("UPDATE users SET timezone='UTC' WHERE id=2");
+    $suite->throws(static fn () => $withdraw->revoke(1,2,1,[1,2],true));
+    $suite->true($pdo->inTransaction());
+    $suite->same('UTC', $pdo->query('SELECT timezone FROM users WHERE id=2')->fetchColumn());
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2')->fetchColumn());
+    $suite->same($before, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $pdo->commit();
+    $pdo->exec('DROP TRIGGER withdrawal_audit_fail');
+    $pdo->beginTransaction();
+    $suite->same(['assignments_removed'=>2,'membership_removed'=>true], $withdraw->revoke(1,2,1,[1,2,1],true));
+    $suite->same(null, $reader->resolveAccess(2,1));
+    $suite->same(null, $queue->pendingRecipient($row));
+    $pdo->rollBack();
+    $suite->true($reader->resolveAccess(2,1) !== null);
+    $suite->same($before, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(['assignments_removed'=>2,'membership_removed'=>true], $withdraw->revoke(1,2,1,[1,2],true));
+    $suite->same(null, $reader->resolveAccess(2,1));
+    $suite->same(null, $queue->pendingRecipient($row));
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=' . $row)->fetchColumn()); // no implicit cancellation
+    $suite->same(true, $queue->cancelIfIneligible($row));
+    $suite->true($reader->resolveAccess(3,1) !== null);
+    $suite->same($before+3, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(['assignments_removed'=>0,'membership_removed'=>false], $withdraw->revoke(1,2,1,[1,2],true));
+    $suite->same($before+3, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('fixture withdrawal preserves legacy links and supports assignment-only or membership-only removal', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+        VALUES ('withdraw-mode','mode@example.invalid','hash','user','active','now','now')");
+    $withdraw = new \SmsApp\Administration\SharedAccessWithdrawal($pdo);
+    $suite->throws(static fn () => $withdraw->revoke(1,1,1,[1],true)); // legacy-linked membership is protected
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=1 AND sms_number_id=1')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    (new \SmsApp\Administration\SharedAccessProvisioning($pdo))->grant(1,2,1,[1]);
+    $suite->same(['assignments_removed'=>1,'membership_removed'=>false], $withdraw->revoke(1,2,1,[1],false));
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM provider_identity_memberships WHERE user_id=2')->fetchColumn());
+    $suite->same(['assignments_removed'=>0,'membership_removed'=>true], $withdraw->revoke(1,2,1,[],true));
+    $pdo->exec('PRAGMA foreign_keys=OFF');
+    $suite->throws(static fn () => $withdraw->revoke(1,1,1,[1],false));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->exec('PRAGMA foreign_keys=ON');
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
