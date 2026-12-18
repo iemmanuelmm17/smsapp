@@ -271,3 +271,21 @@ prove a transport request is or is not already in flight, and counts can change
 immediately after the snapshot. No jobs are cancelled or requeued. Live shared
 access still requires coordinated revocation, in-flight handling, notification,
 consent and rollback policies, plus staging acceptance.
+
+The fixture notification queue also has an explicit-ID, maximum-100 batch
+reconciliation experiment. It rechecks eligibility in a transaction and cancels
+only ineligible pending or claimed fixture rows; it clears claim tokens but does
+not touch sending, uncertain or terminal work. Eligible rows and other users'
+rows remain unchanged, and cancelled rows are not resurrected by a later grant.
+This is deliberately not routed or attached to withdrawal: the IDs confer no
+authority, the fixture table is not created by migrations, and the method has
+no production audit, complete queue discovery, paging, retry, SMTP cancellation,
+or concurrency guarantee. A caller owning the transaction must roll back on an
+error. Real delivery and revocation races, including work already in flight,
+require an independently designed and tested production policy.
+
+A December 2026 staging snapshot of `shared-queued-work-inventory.php` reported
+zero queued/claimed scheduled rows and zero queued/sending campaign recipients
+in all reported parent-status categories. That describes only that instant and
+the inventory's stated scope; it does not establish a durable drain or cutover
+readiness.

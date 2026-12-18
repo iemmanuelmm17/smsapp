@@ -275,6 +275,52 @@ final class SharedArchiveNotificationQueuePrototype
         });
     }
 
+    /**
+     * Fixture-only reconciliation of explicitly selected queue row IDs. Pending
+     * and claimed rows can be cancelled only when currently ineligible; started
+     * attempts (sending), uncertain outcomes and terminal rows are never touched.
+     * The selected IDs are not authentication or a safe production work list.
+     * A caller owning the transaction must roll back on every exception.
+     *
+     * @param list<int> $fixtureIds At most 100 positive IDs; duplicates collapse.
+     * @return array{examined:int,cancelled:int,eligible:int,skipped:int}
+     */
+    public function cancelIneligibleBatch(array $fixtureIds): array
+    {
+        if (!array_is_list($fixtureIds) || count($fixtureIds) > 100) {
+            throw new \InvalidArgumentException('Choose at most 100 fixture rows.');
+        }
+        $unique = [];
+        foreach ($fixtureIds as $id) {
+            if (!is_int($id) || $id < 1) throw new \InvalidArgumentException('Choose valid fixture rows.');
+            $unique[$id] = true;
+        }
+        return $this->inTransaction(function () use ($unique): array {
+            $this->assertFixture();
+            $result = ['examined'=>0,'cancelled'=>0,'eligible'=>0,'skipped'=>0];
+            $query = $this->pdo->prepare("SELECT shared_message_id,recipient_user_id,status FROM fixture_shared_notification_queue
+                WHERE id=:id AND status IN ('pending','claimed') LIMIT 1");
+            $update = $this->pdo->prepare("UPDATE fixture_shared_notification_queue SET status='cancelled',claim_token=NULL
+                WHERE id=:id AND status=:status");
+            foreach (array_keys($unique) as $id) {
+                $result['examined']++;
+                $query->execute([':id'=>$id]);
+                $row = $query->fetch(PDO::FETCH_ASSOC);
+                if (!is_array($row)) { $result['skipped']++; continue; }
+                if ($this->eligibility->recipient((int) $row['shared_message_id'], (int) $row['recipient_user_id']) !== null) {
+                    $result['eligible']++;
+                    continue;
+                }
+                $update->execute([':id'=>$id, ':status'=>$row['status']]);
+                if ($update->rowCount() !== 1) {
+                    throw new RuntimeException('Fixture queue state changed during reconciliation.');
+                }
+                $result['cancelled']++;
+            }
+            return $result;
+        });
+    }
+
     private function assertFixture(): void
     {
         if ((int) $this->pdo->query('PRAGMA foreign_keys')->fetchColumn() !== 1

@@ -6590,6 +6590,65 @@ $suite->run('shared archive readiness treats empty archives as vacuous and check
     $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
 });
 
+$suite->run('fixture notification batch reconciles ineligible pending and claims without touching started work', function () use ($suite): void {
+    $pdo = phase4Database();
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([]));
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch(array_fill(0,101,1)));
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([1,'2']));
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([0]));
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([5=>1]));
+    $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY, shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id),
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id),
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','sending','uncertain','sent','cancelled')),
+        claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id));
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('batch-user','batch@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (1,1,'now','now'),(2,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+            VALUES (1,1,'batch-session','example.invalid','15557654321','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
+        (1,'batch-1','inbound','private','now','now','now'),(1,'batch-2','inbound','private','now','now','now'),
+        (1,'batch-3','inbound','private','now','now','now'),(1,'batch-4','inbound','private','now','now','now'),
+        (1,'batch-5','inbound','private','now','now','now');
+        INSERT INTO fixture_shared_notification_queue (id,shared_message_id,recipient_user_id,status,claim_token,created_at) VALUES
+        (1,1,2,'pending',NULL,'now'),(2,2,2,'claimed','0123456789abcdef0123456789abcdef','now'),
+        (3,3,2,'sending','0123456789abcdef0123456789abcdef','now'),(4,4,2,'uncertain',NULL,'now'),
+        (5,5,1,'pending',NULL,'now');
+        DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1");
+    $suite->same(['examined'=>0,'cancelled'=>0,'eligible'=>0,'skipped'=>0], $queue->cancelIneligibleBatch([]));
+    // Abort midway: the prototype must roll back its own transaction.
+    $pdo->exec("CREATE TRIGGER fixture_batch_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN OLD.id=2 BEGIN SELECT RAISE(ABORT,'fixture failure'); END");
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([1,2]));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->beginTransaction();
+    $suite->throws(static fn () => $queue->cancelIneligibleBatch([1,2]));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack(); // Caller owns rollback after a batch failure.
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec('DROP TRIGGER fixture_batch_failure');
+    $pdo->beginTransaction();
+    $suite->same(['examined'=>5,'cancelled'=>2,'eligible'=>1,'skipped'=>2], $queue->cancelIneligibleBatch([1,1,2,3,4,5]));
+    $suite->same(null, $queue->claimedRecipient(2,'0123456789abcdef0123456789abcdef'));
+    $pdo->rollBack();
+    $suite->same('claimed', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=2')->fetchColumn());
+    $suite->same(['examined'=>6,'cancelled'=>2,'eligible'=>1,'skipped'=>3], $queue->cancelIneligibleBatch([1,2,3,4,5,999]));
+    $suite->same(null, $pdo->query('SELECT claim_token FROM fixture_shared_notification_queue WHERE id=2')->fetchColumn());
+    $suite->same('sending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=3')->fetchColumn());
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=4')->fetchColumn());
+    $suite->same('pending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=5')->fetchColumn());
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now')");
+    $suite->same(['examined'=>2,'cancelled'=>0,'eligible'=>0,'skipped'=>2], $queue->cancelIneligibleBatch([1,2]));
+    $suite->same(null, $queue->pendingRecipient(1)); // Regrant does not resurrect cancelled work.
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared archive fixture notification queue deduplicates and rechecks recipients', function () use ($suite): void {
     $pdo = phase4Database();
     $queue = new SharedArchiveNotificationQueuePrototype($pdo);
