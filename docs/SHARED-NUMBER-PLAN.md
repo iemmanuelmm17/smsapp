@@ -62,3 +62,17 @@ This is an impact estimate, not a proposed cutover or an authorization audit:
 it does not assess other users, every live endpoint, active-number status, provider
 semantics, history completeness, or delivery. A zero blocked count does not
 make sharing safe. Production remains owner-scoped and shared access disabled.
+
+### Cross-phase fixture lifecycle
+
+The native suite includes a synthetic integration scenario that chains audited
+membership and number grants, copying two legacy conversations on separate
+numbers, archive reads and exports, shared unread state, reply-sender lookup,
+and fixture notification deduplication. It checks an unassigned user and an
+unassigned second number, rolls back a revocation and its audit record, then
+commits revocation and verifies the archived access, sender lookup, export and
+pending notification recheck deny access. It also checks terminal fixture
+cancellation after regrant and that a repeat copy refuses changed archive
+state. This is an in-memory test only: the queue is test-created, no provider
+or SMTP call occurs, and point-in-time checks do not settle delivery races.
+It does not complete any phase or authorize a staging cutover.

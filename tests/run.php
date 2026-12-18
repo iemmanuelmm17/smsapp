@@ -4933,6 +4933,86 @@ $suite->run('legacy reconciliation preserves provider fields and does not prove 
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;
+        INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('lifecycle-shared','shared@example.invalid','hash','user','active','now','now'),
+        ('lifecycle-isolated','isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('15550003333','example.invalid','alice','second',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now');
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at)
+        VALUES (1,1,'now','now'),(2,1,'now','now'),(3,1,'now','now');
+        CREATE TABLE fixture_shared_notification_queue (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+          recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          status TEXT NOT NULL CHECK(status IN ('pending','cancelled')),
+          created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id))");
+    insertPhase5InboundMessage($pdo, 1, 'lifecycle-one', 'first private body', '15550002222', '15557654321');
+    insertPhase5InboundMessage($pdo, 1, 'lifecycle-two', 'second private body', '15550002222', '15550003333');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread' WHERE session_id LIKE 'phase5-session-lifecycle-%'");
+    $membership = new SharedIdentityMembershipGrant($pdo);
+    $suite->same(true, $membership->grant(1, 2, 1));
+    $suite->same(true, $membership->grant(1, 3, 1));
+    $grant = new SharedNumberGrant($pdo);
+    $revoke = new SharedNumberRevocation($pdo);
+    $suite->same(true, $grant->grant(1, 2, 1));
+    $backfill = new SharedHistoryBackfill($pdo);
+    $first = $backfill->copy(1, 'phase5-session-lifecycle-one')['conversation_id'];
+    $second = $backfill->copy(1, 'phase5-session-lifecycle-two')['conversation_id'];
+    $message = (int) $pdo->query("SELECT id FROM shared_messages WHERE ns_message_id='lifecycle-one'")->fetchColumn();
+    $reader = new SharedArchiveReader($pdo);
+    $export = new SharedArchiveExport($pdo);
+    $counts = new SharedArchiveUnreadCounts($pdo);
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $sender = new SharedArchiveReplySender($pdo);
+    $suite->same(1, $sender->resolve(2, $first, 1)['id']);
+    $suite->same(null, $sender->resolve(2, $first, 2));
+    $suite->same(null, $sender->resolve(3, $first, 1));
+    $suite->same('first private body', $reader->conversationSnapshot(2, $first)['messages'][0]['text']);
+    $suite->throws(static fn () => $reader->conversationSnapshot(2, $second));
+    $suite->throws(static fn () => $reader->conversationSnapshot(3, $first));
+    $suite->true(str_contains($export->export(2, $first, 'text')['bytes'], 'first private body'));
+    $suite->same(2, $queue->enqueue($message));
+    $suite->same(0, $queue->enqueue($message));
+    $row = (int) $pdo->query('SELECT id FROM fixture_shared_notification_queue WHERE recipient_user_id=2')->fetchColumn();
+    $suite->same(2, $queue->pendingRecipient($row)['user_id']);
+    $suite->same(['inbox'=>2,'spam'=>0,'deleted'=>0], $counts->counts(1));
+    $suite->same(['inbox'=>1,'spam'=>0,'deleted'=>0], $counts->counts(2));
+    (new SharedArchiveBulkActions($pdo))->setReadStatus(2, [$first], false);
+    $suite->same(['inbox'=>1,'spam'=>0,'deleted'=>0], $counts->counts(1));
+    $suite->same('read', $reader->thread(1, $first)['conversation']['current_status']);
+    // A changed archive cannot silently be overwritten by a second copy.
+    $suite->throws(static fn () => $backfill->copy(1, 'phase5-session-lifecycle-one'));
+    $suite->same('read', $reader->thread(1, $first)['conversation']['current_status']);
+    $auditBefore = (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn();
+    $pdo->beginTransaction();
+    $suite->same(true, $revoke->revoke(1, 2, 1));
+    $suite->same(null, $queue->pendingRecipient($row));
+    $suite->same(null, $sender->resolve(2, $first, 1));
+    $pdo->rollBack();
+    $suite->same($auditBefore, (int) $pdo->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+    $suite->same(2, $queue->pendingRecipient($row)['user_id']);
+    $suite->same(1, $sender->resolve(2, $first, 1)['id']);
+    $suite->same(true, $revoke->revoke(1, 2, 1));
+    $suite->same(null, $queue->pendingRecipient($row));
+    $suite->same(null, $sender->resolve(2, $first, 1));
+    $suite->same(true, (new SharedIdentityMembershipRevocation($pdo))->revoke(1, 2, 1));
+    $suite->same(true, $queue->cancelIfIneligible($row));
+    $suite->throws(static fn () => $reader->conversationSnapshot(2, $first));
+    $suite->throws(static fn () => $export->export(2, $first, 'text'));
+    $suite->same(['inbox'=>0,'spam'=>0,'deleted'=>0], $counts->counts(2));
+    $suite->same(true, $membership->grant(1, 2, 1));
+    $suite->same(true, $grant->grant(1, 2, 1));
+    $suite->same(0, $queue->enqueue($message));
+    $suite->same(null, $queue->pendingRecipient($row)); // cancellation is terminal in the fixture
+    $suite->same('first private body', $reader->conversationSnapshot(2, $first)['messages'][0]['text']);
+    $suite->same('first private body', $pdo->query("SELECT text FROM messages WHERE ns_message_id='lifecycle-one'")->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared archive reader enforces number access, paginates tied timestamps, and verifies staged media', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
