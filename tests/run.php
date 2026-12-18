@@ -28,6 +28,7 @@ use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
+use SmsApp\Messaging\SharedArchiveReadiness;
 use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedArchiveExport;
 use SmsApp\Messaging\SharedArchiveNotificationEligibility;
@@ -5699,6 +5700,61 @@ $suite->run('shared archive message cursors detect context changes without grant
     $pdo->exec('DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1');
     $suite->throws(static fn () => $reader->thread(2, 1, cursor: $first['older_cursor']));
     $suite->same(false, $pdo->inTransaction());
+});
+
+$suite->run('shared archive readiness reports aggregate reader limits without writes', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,folder_key,created_at,updated_at) VALUES
+        (1,1,'check-a','example.invalid','15557654321',NULL,'custom','now','now'),
+        (1,1,'check-b','example.invalid','15557654321',NULL,NULL,'now','now'),
+        (1,1,'check-hidden','example.invalid','15557654321','bad',NULL,'now','now');
+        UPDATE shared_conversations SET local_deleted_at='now' WHERE provider_session_id='check-hidden'");
+    $change = $pdo->prepare("UPDATE shared_conversations SET last_timestamp=:timestamp WHERE provider_session_id='check-a'");
+    $change->execute([':timestamp'=>str_repeat('z',257)]);
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,deleted_at,created_at,updated_at)
+        VALUES (:conversation,:message,'inbound',:body,:time,:deleted,'now','now')");
+    $insert->execute([':conversation'=>1,':message'=>'check-long',':body'=>str_repeat('x',9000),':time'=>str_repeat('z',257),':deleted'=>null]);
+    $insert->execute([':conversation'=>1,':message'=>'check-bad',':body'=>'small',':time'=>'bad',':deleted'=>null]);
+    $insert->execute([':conversation'=>1,':message'=>'check-deleted',':body'=>str_repeat('y',9000),':time'=>'bad',':deleted'=>'now']);
+    $insert->execute([':conversation'=>3,':message'=>'check-hidden-message',':body'=>'hidden',':time'=>'bad',':deleted'=>null]);
+    for ($i=0; $i<5001; $i++) {
+        $insert->execute([':conversation'=>2,':message'=>'check-many-'.$i,':body'=>$i===0 ? str_repeat('x',5_242_881) : '',':time'=>'2026-01-01T00:00:00Z',':deleted'=>null]);
+    }
+    $before = (int) $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON');
+    $pdo->beginTransaction();
+    $result = (new SharedArchiveReadiness($pdo))->inspect();
+    $suite->true($pdo->inTransaction());
+    $pdo->commit();
+    $suite->same([
+        'archive_conversations'=>3, 'visible_conversations'=>2, 'hidden_conversations'=>1,
+        'visible_missing_conversation_timestamps'=>1, 'visible_unparseable_conversation_timestamps'=>1,
+        'visible_oversized_conversation_timestamps'=>1, 'visible_nonstandard_folders'=>1,
+        'visible_messages'=>5003, 'visible_unparseable_message_timestamps'=>2, 'visible_oversized_message_timestamps'=>1,
+        'visible_inbound_preview_over_bytes'=>2, 'visible_snapshots_over_message_limit'=>1, 'visible_snapshots_over_byte_limit'=>1,
+    ], $result);
+    $suite->same($before, (int) $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->true(!str_contains(json_encode($result, JSON_THROW_ON_ERROR), 'check-a'));
+    $suite->true(!str_contains(json_encode($result, JSON_THROW_ON_ERROR), 'check-hidden-message'));
+});
+
+$suite->run('shared archive readiness treats empty archives as vacuous and checks exact preview byte limits', function () use ($suite): void {
+    $pdo = phase4Database();
+    $check = new SharedArchiveReadiness($pdo);
+    $empty = $check->inspect();
+    $suite->same(0, $empty['archive_conversations']);
+    $suite->same(0, $empty['visible_messages']);
+    $suite->same(0, $empty['visible_snapshots_over_byte_limit']);
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'preview-bound','example.invalid','15557654321','now','now')");
+    $insert = $pdo->prepare("INSERT INTO shared_messages (conversation_id,ns_message_id,direction,type,text,occurred_at,created_at,updated_at)
+        VALUES (1,:id,'inbound','sms',:body,'now','now','now')");
+    $insert->execute([':id'=>'at-limit',':body'=>str_repeat('x',8186)]); // 3 bytes type + 3 timestamp
+    $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
+    $insert->execute([':id'=>'over-limit',':body'=>str_repeat('x',8187)]);
+    $suite->same(1, $check->inspect()['visible_inbound_preview_over_bytes']);
+    $pdo->exec("UPDATE shared_messages SET deleted_at='now' WHERE ns_message_id='over-limit'");
+    $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
