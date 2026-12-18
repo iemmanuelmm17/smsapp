@@ -24,6 +24,7 @@ use SmsApp\Messaging\AutoReplyRulesService;
 use SmsApp\Messaging\ContactsService;
 use SmsApp\Messaging\CanonicalHistoryResolver;
 use SmsApp\Messaging\CanonicalHistoryInventory;
+use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\ConversationExportService;
 use SmsApp\Messaging\InboxService;
 use SmsApp\Messaging\NotificationService;
@@ -4704,6 +4705,44 @@ $suite->run('canonical history resolver anchors existing history without authori
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM messages WHERE ns_message_id = 'canonical-test'")->fetchColumn());
 });
 
+$suite->run('canonical history dry run preserves state and inventories linked records without copying data', function () use ($suite): void {
+    $pdo = phase4Database();
+    (new Seeder())->seedFirstUser($pdo, 1);
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $message = insertPhase5InboundMessage($pdo, 1, 'plan-message', 'private content', '15550002222', '15557654321');
+    insertPhase5InboundMessage($pdo, 1, 'plan-other', 'other private content', '15550002222', '15557654321');
+    $pdo->exec("UPDATE sessions_cache SET local_read_status='unread', local_deleted_at='now', last_status='read' WHERE session_id='phase5-session-plan-message';
+        INSERT INTO session_folder (owner_user_id,session_id,folder_id,updated_at) SELECT 1,'phase5-session-plan-message',id,'now' FROM folders WHERE owner_user_id=1 AND folder_key='spam';
+        INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at)
+        VALUES (1,$message,'private.jpg','image/jpeg','jpg','private-path',1,'hash','now');
+        INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,$message,1,'now');
+        INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,occurred_at,deleted_at,created_at,updated_at)
+        VALUES (1,'phase5-session-plan-message','plan-deleted','inbound','now','now','now','now');");
+    $planner = new CanonicalHistoryPlan($pdo);
+    $pdo->exec('PRAGMA query_only=ON');
+    $plan = $planner->inspect($identity, 'phase5-session-plan-message');
+    $suite->same(1, $plan['legacy_owner_id']);
+    $suite->same(1, $plan['sms_number_id']);
+    $suite->same('unread', $plan['local_read_status']);
+    $suite->same('read', $plan['provider_read_status']);
+    $suite->same(true, $plan['locally_deleted']);
+    $suite->same('spam', $plan['folder_key']);
+    $suite->same(2, $plan['counts']['messages']);
+    $suite->same(1, $plan['counts']['deleted_messages']);
+    $suite->same(1, $plan['counts']['direct_media_links']);
+    $suite->same(1, $plan['counts']['message_media_links']);
+    $suite->true(!str_contains((string) json_encode($plan), 'private'));
+    $suite->same(false, $pdo->inTransaction());
+    $pdo->beginTransaction();
+    $suite->same($plan, $planner->inspect($identity, 'phase5-session-plan-message'));
+    $suite->throws(static fn () => $planner->inspect($identity, 'does-not-exist'));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $suite->throws(static fn () => $planner->inspect($identity, 'does-not-exist'));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+});
+
 $suite->run('canonical history inventory counts legacy state and unresolved rows without changes', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5InboundMessage($pdo, 1, 'inventory-good', 'private', '15550002222', '15557654321');
@@ -4781,6 +4820,7 @@ $suite->run('unified inbox directory paginates authorized conversations across i
     $aliceIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
     $bobIdentity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='bob'")->fetchColumn();
     $suite->same(['status' => 'duplicate_owners'], $canonical->resolve($aliceIdentity, 'duplicate'));
+    $suite->throws(static fn () => (new CanonicalHistoryPlan($pdo))->inspect($aliceIdentity, 'duplicate'));
     $inventory = (new CanonicalHistoryInventory($pdo))->inspect();
     $suite->same(2, $inventory['duplicate_owners']); // counts both conflicting session rows
     $suite->same(1, $inventory['invalid_number']);
