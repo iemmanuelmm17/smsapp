@@ -45,7 +45,7 @@ final class SharedHistoryBackfill
         try {
             // A newer schema could introduce dependencies this experiment does not know about.
             $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-            if (count($versions) !== 22 || end($versions) !== '022_shared_dependency_archives.sql') {
+            if (count($versions) !== 23 || end($versions) !== '023_shared_scheduled_archive.sql') {
                 throw new RuntimeException('Unsupported migration version.');
             }
             $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identityId, $sessionId);
@@ -91,6 +91,7 @@ final class SharedHistoryBackfill
                 $this->archiveMedia((int) $message['id'], $sharedMessageId);
                 $messageCount++;
             }
+            $this->archiveScheduled($owner, $sessionId, $conversationId);
             $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_messages WHERE conversation_id=:conversation');
             $count->execute([':conversation'=>$conversationId]);
             if ((int) $count->fetchColumn() !== $messageCount) {
@@ -115,11 +116,9 @@ final class SharedHistoryBackfill
         }
         $messageIds = 'SELECT id FROM messages WHERE owner_user_id=:owner AND session_id=:session';
         $checks = [
-            "SELECT 1 FROM auto_reply_events WHERE scheduled_message_id IS NOT NULL AND message_id IN ($messageIds) LIMIT 1",
+            "SELECT 1 FROM auto_reply_events e JOIN messages m ON m.id=e.message_id WHERE e.owner_user_id<>m.owner_user_id AND m.id IN ($messageIds) LIMIT 1",
+            "SELECT 1 FROM smtp_notifications n JOIN messages m ON m.id=n.message_id WHERE n.owner_user_id<>m.owner_user_id AND m.id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM campaign_recipients WHERE message_id IN ($messageIds) LIMIT 1",
-            "SELECT 1 FROM scheduled_messages WHERE source_message_id IN ($messageIds) LIMIT 1",
-            "SELECT 1 FROM scheduled_messages WHERE message_id IN ($messageIds) LIMIT 1",
-            'SELECT 1 FROM scheduled_messages WHERE owner_user_id=:owner AND session_id=:session LIMIT 1',
         ];
         if ($this->mediaStager === null) {
             $checks[] = "SELECT 1 FROM media WHERE message_id IN ($messageIds) LIMIT 1";
@@ -153,7 +152,6 @@ final class SharedHistoryBackfill
         $findEvent = $this->pdo->prepare('SELECT * FROM shared_automation_archive WHERE legacy_event_id=:id');
         $count = 0;
         while ($event = $events->fetch(PDO::FETCH_ASSOC)) {
-            if ($event['scheduled_message_id'] !== null) throw new RuntimeException('Scheduled automation requires a future migration.');
             $values = ['legacy_event_id'=>(int) $event['id'], 'legacy_owner_user_id'=>(int) $event['owner_user_id'],
                 'shared_message_id'=>$sharedMessageId, 'sms_number'=>$event['sms_number'], 'remote_number'=>$event['remote_number'],
                 'event_kind'=>$event['event_kind'], 'legacy_auto_reply_id'=>$event['auto_reply_id'],
@@ -168,6 +166,73 @@ final class SharedHistoryBackfill
         $target = $this->pdo->prepare('SELECT COUNT(*) FROM shared_automation_archive WHERE shared_message_id=:id');
         $target->execute([':id'=>$sharedMessageId]);
         if ((int) $target->fetchColumn() !== $count) throw new RuntimeException('Unexpected automation snapshots.');
+    }
+
+    /** Snapshot legacy jobs and references only; no worker uses these records. */
+    private function archiveScheduled(int $owner, string $sessionId, int $conversationId): void
+    {
+        $messageIds = 'SELECT id FROM messages WHERE owner_user_id=:owner AND session_id=:session';
+        $query = $this->pdo->prepare("SELECT j.* FROM scheduled_messages j WHERE (j.owner_user_id=:owner AND j.session_id=:session)
+            OR j.source_message_id IN ($messageIds) OR j.message_id IN ($messageIds)
+            OR j.id IN (SELECT e.scheduled_message_id FROM auto_reply_events e WHERE e.scheduled_message_id IS NOT NULL AND e.message_id IN ($messageIds)) ORDER BY j.id");
+        $query->execute([':owner'=>$owner, ':session'=>$sessionId]);
+        $findJob = $this->pdo->prepare('SELECT * FROM shared_scheduled_archive WHERE legacy_job_id=:job');
+        $findShared = $this->pdo->prepare('SELECT sm.id FROM shared_messages sm JOIN shared_conversations c ON c.id=sm.conversation_id WHERE sm.legacy_message_id=:message AND c.id=:conversation');
+        $ownerForMessage = $this->pdo->prepare('SELECT owner_user_id FROM messages WHERE id=:id');
+        $findSessionLink = $this->pdo->prepare('SELECT 1 FROM shared_scheduled_conversation_links WHERE legacy_job_id=:job AND shared_conversation_id=:conversation');
+        $insertSessionLink = $this->pdo->prepare('INSERT INTO shared_scheduled_conversation_links (legacy_job_id,shared_conversation_id) VALUES (:job,:conversation)');
+        $findLink = $this->pdo->prepare('SELECT legacy_event_id FROM shared_scheduled_message_links WHERE legacy_job_id=:job AND shared_message_id=:message AND relation=:relation');
+        $insertLink = $this->pdo->prepare('INSERT INTO shared_scheduled_message_links (legacy_job_id,shared_message_id,relation,legacy_event_id) VALUES (:job,:message,:relation,:event)');
+        $expectedSessionLinks = 0; $expectedMessageLinks = 0;
+        while ($job = $query->fetch(PDO::FETCH_ASSOC)) {
+            if ((int) $job['owner_user_id'] !== $owner) throw new RuntimeException('Scheduled job ownership mismatch.');
+            $jobId = (int) $job['id'];
+            foreach (['source_message_id','message_id'] as $field) {
+                if ($job[$field] !== null) {
+                    $ownerForMessage->execute([':id'=>$job[$field]]);
+                    $actual = $ownerForMessage->fetchColumn();
+                    if ($actual === false || (int) $actual !== $owner) throw new RuntimeException('Scheduled message ownership mismatch.');
+                }
+            }
+            $values = ['legacy_job_id'=>$jobId, 'legacy_owner_user_id'=>$owner,
+                'snapshot_json'=>json_encode($job, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)];
+            $findJob->execute([':job'=>$jobId]); $existing = $findJob->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existing)) $this->assertSame($values, $existing);
+            else $this->insert('shared_scheduled_archive', $values);
+            if ($job['session_id'] !== null && $job['session_id'] === $sessionId) {
+                $parameters = [':job'=>$jobId, ':conversation'=>$conversationId];
+                $findSessionLink->execute($parameters);
+                if ($findSessionLink->fetchColumn() === false) $insertSessionLink->execute($parameters);
+                $expectedSessionLinks++;
+            }
+            $references = [];
+            foreach (['source_message_id'=>'source','message_id'=>'sent'] as $field=>$relation) {
+                if ($job[$field] !== null) $references[] = [(int) $job[$field], $relation, null];
+            }
+            $events = $this->pdo->prepare("SELECT e.id,e.owner_user_id,e.message_id FROM auto_reply_events e WHERE e.scheduled_message_id=:job AND e.message_id IN ($messageIds)");
+            $events->execute([':job'=>$jobId, ':owner'=>$owner, ':session'=>$sessionId]);
+            while ($event = $events->fetch(PDO::FETCH_ASSOC)) {
+                if ((int) $event['owner_user_id'] !== $owner) throw new RuntimeException('Automation ownership mismatch.');
+                $references[] = [(int) $event['message_id'], 'automation', (int) $event['id']];
+            }
+            foreach ($references as [$legacyMessage, $relation, $eventId]) {
+                $findShared->execute([':message'=>$legacyMessage, ':conversation'=>$conversationId]);
+                $sharedId = $findShared->fetchColumn();
+                if ($sharedId === false) continue; // another conversation is archived separately
+                $parameters = [':job'=>$jobId, ':message'=>(int) $sharedId, ':relation'=>$relation];
+                $findLink->execute($parameters); $link = $findLink->fetch(PDO::FETCH_ASSOC);
+                if (is_array($link)) {
+                    if (($link['legacy_event_id'] === null ? null : (int) $link['legacy_event_id']) !== $eventId) throw new RuntimeException('Scheduled reference changed.');
+                } else $insertLink->execute($parameters + [':event'=>$eventId]);
+                $expectedMessageLinks++;
+            }
+        }
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_scheduled_conversation_links WHERE shared_conversation_id=:id');
+        $count->execute([':id'=>$conversationId]);
+        if ((int) $count->fetchColumn() !== $expectedSessionLinks) throw new RuntimeException('Unexpected scheduled conversation links.');
+        $count = $this->pdo->prepare('SELECT COUNT(*) FROM shared_scheduled_message_links l JOIN shared_messages m ON m.id=l.shared_message_id WHERE m.conversation_id=:id');
+        $count->execute([':id'=>$conversationId]);
+        if ((int) $count->fetchColumn() !== $expectedMessageLinks) throw new RuntimeException('Unexpected scheduled message links.');
     }
 
     /** Fixture-only staging, inside the caller's DB transaction; files may survive a rollback. */

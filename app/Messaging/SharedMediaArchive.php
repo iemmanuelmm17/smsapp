@@ -110,7 +110,7 @@ final class SharedMediaArchive
     private function snapshot(int $legacyMessageId, int $legacyMediaId, int $sharedMessageId): array
     {
         $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-        if (count($versions) !== 22 || end($versions) !== '022_shared_dependency_archives.sql') throw new RuntimeException('Unsupported migration version.');
+        if (count($versions) !== 23 || end($versions) !== '023_shared_scheduled_archive.sql') throw new RuntimeException('Unsupported migration version.');
         $query = $this->pdo->prepare('SELECT m.owner_user_id,m.session_id,m.ns_message_id,s.id AS legacy_session_id,
                 c.identity_id,c.sms_number_id,c.legacy_session_row_id,c.provider_session_id,sm.legacy_message_id,sm.ns_message_id AS shared_provider_id
             FROM messages m JOIN sessions_cache s ON s.owner_user_id=m.owner_user_id AND s.session_id=m.session_id

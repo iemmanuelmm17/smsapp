@@ -23,7 +23,7 @@ final class SharedHistoryComparison
     public function inspect(): array
     {
         $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-        if (count($versions) !== 22 || end($versions) !== '022_shared_dependency_archives.sql') throw new RuntimeException('Unsupported schema.');
+        if (count($versions) !== 23 || end($versions) !== '023_shared_scheduled_archive.sql') throw new RuntimeException('Unsupported schema.');
         $compare = static fn (array $fields, string $a, string $b): string => implode(' OR ', array_map(static fn (string $field): string => "$a.$field IS NOT $b.$field", $fields));
         $sessionDiff = $compare(self::SESSION_FIELDS, 's', 'c');
         $messageDiff = $compare(self::MESSAGE_FIELDS, 'm', 'sm');
@@ -71,10 +71,29 @@ final class SharedHistoryComparison
             'changed_automation_events' => 'SELECT COUNT(*) FROM auto_reply_events e JOIN shared_automation_archive a ON a.legacy_event_id=e.id LEFT JOIN shared_messages m ON m.id=a.shared_message_id WHERE m.id IS NULL OR m.legacy_message_id IS NOT e.message_id OR a.legacy_owner_user_id IS NOT e.owner_user_id OR a.sms_number IS NOT e.sms_number OR a.remote_number IS NOT e.remote_number OR a.event_kind IS NOT e.event_kind OR a.legacy_auto_reply_id IS NOT e.auto_reply_id OR a.legacy_scheduled_message_id IS NOT e.scheduled_message_id OR a.status IS NOT e.status OR a.detail_code IS NOT e.detail_code OR a.created_at IS NOT e.created_at OR a.updated_at IS NOT e.updated_at',
             'automation_scheduled_dependencies' => 'SELECT COUNT(*) FROM auto_reply_events WHERE scheduled_message_id IS NOT NULL',
             'campaign_message_references' => 'SELECT COUNT(*) FROM campaign_recipients WHERE message_id IS NOT NULL',
+            // These remain cutover blockers: snapshots are not migrated live jobs.
             'scheduled_history_references' => 'SELECT COUNT(*) FROM scheduled_messages WHERE session_id IS NOT NULL OR message_id IS NOT NULL OR source_message_id IS NOT NULL',
+            'archived_scheduled_jobs' => 'SELECT COUNT(*) FROM shared_scheduled_archive',
+            'missing_scheduled_session_links' => 'SELECT COUNT(*) FROM scheduled_messages j WHERE j.session_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sessions_cache s JOIN shared_conversations c ON c.legacy_session_row_id=s.id JOIN shared_scheduled_conversation_links l ON l.shared_conversation_id=c.id AND l.legacy_job_id=j.id WHERE s.owner_user_id=j.owner_user_id AND s.session_id=j.session_id)',
+            'extra_scheduled_session_links' => 'SELECT COUNT(*) FROM shared_scheduled_conversation_links l JOIN shared_conversations c ON c.id=l.shared_conversation_id LEFT JOIN sessions_cache s ON s.id=c.legacy_session_row_id LEFT JOIN scheduled_messages j ON j.id=l.legacy_job_id WHERE j.id IS NULL OR s.id IS NULL OR j.owner_user_id IS NOT s.owner_user_id OR j.session_id IS NOT s.session_id',
+            'missing_scheduled_message_links' => "SELECT (SELECT COUNT(*) FROM scheduled_messages j WHERE j.source_message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shared_messages m JOIN shared_scheduled_message_links l ON l.shared_message_id=m.id AND l.legacy_job_id=j.id AND l.relation='source' WHERE m.legacy_message_id=j.source_message_id)) + (SELECT COUNT(*) FROM scheduled_messages j WHERE j.message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shared_messages m JOIN shared_scheduled_message_links l ON l.shared_message_id=m.id AND l.legacy_job_id=j.id AND l.relation='sent' WHERE m.legacy_message_id=j.message_id)) + (SELECT COUNT(*) FROM auto_reply_events e WHERE e.scheduled_message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shared_messages m JOIN shared_scheduled_message_links l ON l.shared_message_id=m.id AND l.legacy_job_id=e.scheduled_message_id AND l.relation='automation' AND l.legacy_event_id=e.id WHERE m.legacy_message_id=e.message_id))",
+            'extra_scheduled_message_links' => "SELECT COUNT(*) FROM shared_scheduled_message_links l JOIN shared_messages m ON m.id=l.shared_message_id LEFT JOIN scheduled_messages j ON j.id=l.legacy_job_id WHERE j.id IS NULL OR (l.relation='source' AND j.source_message_id IS NOT m.legacy_message_id) OR (l.relation='sent' AND j.message_id IS NOT m.legacy_message_id) OR (l.relation='automation' AND NOT EXISTS (SELECT 1 FROM auto_reply_events e WHERE e.id=l.legacy_event_id AND e.message_id=m.legacy_message_id AND e.scheduled_message_id=j.id))",
+            'scheduled_owner_mismatches' => 'SELECT (SELECT COUNT(*) FROM scheduled_messages j JOIN messages m ON m.id=j.source_message_id WHERE j.owner_user_id<>m.owner_user_id) + (SELECT COUNT(*) FROM scheduled_messages j JOIN messages m ON m.id=j.message_id WHERE j.owner_user_id<>m.owner_user_id) + (SELECT COUNT(*) FROM auto_reply_events e JOIN scheduled_messages j ON j.id=e.scheduled_message_id WHERE e.owner_user_id<>j.owner_user_id)',
         ];
         $result = [];
         foreach ($queries as $name => $sql) $result[$name] = (int) $this->pdo->query($sql)->fetchColumn();
+        $result['source_scheduled_jobs'] = 0;
+        $result['missing_scheduled_snapshots'] = 0;
+        $result['changed_scheduled_snapshots'] = 0;
+        $jobs = $this->pdo->query('SELECT j.* FROM scheduled_messages j WHERE j.session_id IS NOT NULL OR j.message_id IS NOT NULL OR j.source_message_id IS NOT NULL OR EXISTS (SELECT 1 FROM auto_reply_events e WHERE e.scheduled_message_id=j.id) ORDER BY j.id');
+        $findJob = $this->pdo->prepare('SELECT * FROM shared_scheduled_archive WHERE legacy_job_id=:id');
+        while ($job = $jobs->fetch(PDO::FETCH_ASSOC)) {
+            $result['source_scheduled_jobs']++;
+            $findJob->execute([':id'=>$job['id']]); $archive = $findJob->fetch(PDO::FETCH_ASSOC);
+            if (!is_array($archive)) $result['missing_scheduled_snapshots']++;
+            elseif ((int) $archive['legacy_owner_user_id'] !== (int) $job['owner_user_id'] || $archive['snapshot_json'] !== json_encode($job, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)) $result['changed_scheduled_snapshots']++;
+        }
+        $result['extra_scheduled_snapshots'] = (int) $this->pdo->query('SELECT COUNT(*) FROM shared_scheduled_archive a LEFT JOIN scheduled_messages j ON j.id=a.legacy_job_id WHERE j.id IS NULL OR (j.session_id IS NULL AND j.message_id IS NULL AND j.source_message_id IS NULL AND NOT EXISTS (SELECT 1 FROM auto_reply_events e WHERE e.scheduled_message_id=j.id))')->fetchColumn();
         $result['unresolved_or_mismatched_identity'] = 0;
         $sessions = $this->pdo->query('SELECT s.owner_user_id,s.session_id,c.identity_id,c.sms_number_id FROM sessions_cache s JOIN shared_conversations c ON c.legacy_session_row_id=s.id ORDER BY s.id');
         $resolver = new CanonicalHistoryResolver($this->pdo);
