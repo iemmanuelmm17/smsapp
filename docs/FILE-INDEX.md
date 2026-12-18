@@ -134,6 +134,7 @@ database/
   migrations/013_private_provider_media_import.sql Bounded provider-image import attempts for private Inbox previews
   migrations/014_shared_identity_foundation.sql Dormant provider identity and membership foundation
   migrations/015_queued_sender_attribution.sql Queued-message initiator snapshots
+  migrations/016_many_identity_membership_foundation.sql Prepares many-to-many identity membership (disabled)
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers

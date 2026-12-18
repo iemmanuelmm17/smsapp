@@ -304,6 +304,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' |
                                     <span class="conversation-copy">
                                         <span class="conversation-row-heading"><strong><?= e($displayName !== '' ? $displayName : 'Unknown conversation') ?></strong><time class="conversation-time" datetime="<?= e($timeDateTime) ?>" title="<?= e($timeInfo['exact']) ?>"><?= e($timeInfo['label']) ?></time></span>
                                         <span class="conversation-preview" title="<?= e($preview) ?>"><?= e($preview) ?></span>
+                                        <span class="conversation-local-number"><?php $localNumber = trim((string) ($session['smsani'] ?? '')); ?><?= $localNumber !== '' ? 'SMS number: ' . e($formatPhoneList($localNumber)) : 'SMS number unavailable' ?></span>
                                         <span class="conversation-details"><span class="message-type-tag"><?= e($messageType) ?></span><?php if ($listHasMedia): ?><span class="media-type-tag"><?= e($mediaLabelFor($listMediaType)) ?></span><?php endif; ?><?php if ($isUnread): ?><span class="unread-label"><span class="unread-indicator" aria-hidden="true"></span>Unread</span><?php endif; ?></span>
                                     </span>
                                 </a>
@@ -338,7 +339,7 @@ $hasActiveFilters = $filters['status'] !== 'all' || $filters['type'] !== 'all' |
                         <div class="thread-contact-copy">
                             <div class="eyebrow">Conversation</div>
                             <h2 id="thread-heading"><?= e($selectedName !== '' ? $selectedName : 'Unknown conversation') ?></h2>
-                            <p><span><?= e($selectedRemote) ?></span><?php if ($selectedSender !== ''): ?> <span aria-hidden="true">·</span> <span class="thread-route-sender">From <?= e($selectedSender) ?></span><?php endif; ?></p>
+                            <p><span><?= e($selectedRemote) ?></span> <span aria-hidden="true">·</span> <span class="thread-route-sender"><?= $selectedSender !== '' ? 'SMS number: ' . e($selectedSender) : 'SMS number unavailable' ?></span></p>
                         </div>
                     </div>
                 </div>

@@ -2701,3 +2701,14 @@
     overflow-wrap: anywhere;
 }
 .message-list > .message-item > .message-sender + .message-time { margin-top: 1px; }
+
+/* Identify the local line without confusing it with the contact number. */
+.conversation-local-number {
+    display: block;
+    color: var(--muted);
+    font-size: .7rem;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
