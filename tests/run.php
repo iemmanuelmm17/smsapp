@@ -28,6 +28,7 @@ use SmsApp\Messaging\CanonicalHistoryPlan;
 use SmsApp\Messaging\SharedHistoryBackfill;
 use SmsApp\Messaging\SharedHistoryComparison;
 use SmsApp\Messaging\SharedArchiveReader;
+use SmsApp\Messaging\SharedArchiveDirectory;
 use SmsApp\Messaging\SharedSyncGuard;
 use SmsApp\Messaging\SharedSyncWriter;
 use SmsApp\Messaging\SharedSyncReadiness;
@@ -5040,6 +5041,71 @@ $suite->run('shared archive local actions require current access and remain tran
     $pdo->exec("DELETE FROM sms_numbers WHERE label='collision'; UPDATE shared_conversations SET remote_deleted_at='now' WHERE id=$id");
     $suite->throws(static fn () => $reader->setReadStatus(1, $id, true));
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive directory filters access and paginates deterministic boundaries', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+        ('dir-shared','dir-shared@example.invalid','hash','user','active','now','now'),
+        ('dir-isolated','dir-isolated@example.invalid','hash','user','active','now','now');
+        INSERT INTO provider_identity_memberships (user_id,identity_id,created_at,updated_at) VALUES (2,1,'now','now'),(3,1,'now','now');
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15550003333','example.invalid','alice','private',1,'now','now');
+        INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,2,'now'),(2,1,'now')");
+    $insert = $pdo->prepare("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_status,folder_key,last_mesg,created_at,updated_at)
+        VALUES (1,:number,:session,'example.invalid',:sms,:time,:status,:folder,:text,'now','now')");
+    foreach ([
+        [1,'one','15557654321','2026-01-02 03:04:05','unread',null,'one'],
+        [1,'two','15557654321','2026-01-02T03:04:05','read',null,'two'],
+        [1,'three','15557654321','bad timestamp','unread',null,'three'],
+        [1,'four','15557654321',null,'read',null,'four'],
+        [1,'spam','15557654321','2026-01-03','unread','spam','spam'],
+        [2,'private','15550003333','2026-01-04','unread',null,'private'],
+        [1,'mismatch','15550009999','2026-01-05','unread',null,'hidden'],
+    ] as [$number,$session,$sms,$time,$status,$folder,$text]) {
+        $insert->execute([':number'=>$number,':session'=>$session,':sms'=>$sms,':time'=>$time,':status'=>$status,':folder'=>$folder,':text'=>$text]);
+    }
+    $directory = new SharedArchiveDirectory($pdo);
+    $page = $directory->page(2, limit: 2);
+    $suite->same(['two','one'], array_column($page['sessions'], 'provider_session_id'));
+    $suite->true($page['has_more']);
+    $next = $directory->page(2, cursor: $page['next_cursor'], limit: 2);
+    $suite->same(['four','three'], array_column($next['sessions'], 'provider_session_id'));
+    $suite->same(false, $next['has_more']);
+    $suite->same(['one','three'], array_column($directory->page(2, status: 'unread')['sessions'], 'provider_session_id'));
+    $suite->same(['spam'], array_column($directory->page(2, folder: 'spam')['sessions'], 'provider_session_id'));
+    $suite->same([], $directory->page(2, numberId: 2)['sessions']);
+    $suite->same([], $directory->page(3)['sessions']);
+    $suite->throws(static fn () => $directory->page(2, cursor: 'bad!'));
+    $suite->throws(static fn () => $directory->page(2, folder: 'custom'));
+    $pdo->beginTransaction();
+    $suite->same(4, count($directory->page(2)['sessions']));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $pdo->exec("INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('+1 (555) 765-4321','example.invalid','alice','collision',1,'now','now')");
+    $suite->same([], $directory->page(2)['sessions']);
+    $pdo->exec("DELETE FROM sms_numbers WHERE label='collision'; DELETE FROM user_numbers WHERE user_id=2 AND sms_number_id=1");
+    $suite->same([], $directory->page(2)['sessions']);
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (2,1,'now'); UPDATE users SET status='disabled' WHERE id=2");
+    $suite->same([], $directory->page(2)['sessions']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('shared archive directory fails closed at its scan bound', function () use ($suite): void {
+    $pdo = phase4Database();
+    $insert = $pdo->prepare("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,last_timestamp,last_status,created_at,updated_at)
+        VALUES (1,1,:session,'example.invalid','15550009999','2026-01-02','unread','now','now')");
+    for ($i = 0; $i < 1001; $i++) {
+        $insert->execute([':session' => 'hidden-' . $i]);
+    }
+    $directory = new SharedArchiveDirectory($pdo);
+    try {
+        $directory->page(1);
+        throw new RuntimeException('Expected scan limit');
+    } catch (HttpException $exception) {
+        $suite->same('shared_inbox_scan_limit', $exception->publicCode);
+    }
+    $suite->same(false, $pdo->inTransaction());
 });
 
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
