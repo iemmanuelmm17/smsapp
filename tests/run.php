@@ -6084,6 +6084,79 @@ $suite->run('shared fixture uncertain notifications require confirmation and cur
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared fixture attempt boundary prevents automatic release after start', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("CREATE TABLE fixture_shared_notification_queue (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+        recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK(status IN ('pending','claimed','sending','sent','cancelled','uncertain')),
+        claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id),
+        CHECK((status IN ('claimed','sending') AND claim_token IS NOT NULL) OR (status NOT IN ('claimed','sending') AND claim_token IS NULL)));
+        INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (1,1,'now','now');
+        INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES (1,1,'attempt-fixture','example.invalid','15557654321','now','now');
+        INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at) VALUES
+        (1,'attempt-one','inbound','now','now','now'),(1,'attempt-two','inbound','now','now','now')");
+    $queue = new SharedArchiveNotificationQueuePrototype($pdo);
+    $suite->same(1, $queue->enqueue(1));
+    $claim = $queue->claim(1);
+    $suite->true(is_array($claim));
+    $wrong = $claim['token'] === str_repeat('0',32) ? str_repeat('1',32) : str_repeat('0',32);
+    $suite->same(null, $queue->beginAttempt(1, $wrong));
+    $suite->same(false, $queue->finishAttempt(1, $claim['token'], 'accepted')); // not started
+    $pdo->beginTransaction();
+    $suite->throws(static fn () => $queue->beginAttempt(1, $claim['token']));
+    $suite->throws(static fn () => $queue->finishAttempt(1, $claim['token'], 'unknown'));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+    $suite->same(null, $queue->beginAttempt(1, $claim['token']));
+    $suite->same('claimed', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+        CREATE TRIGGER fixture_attempt_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN NEW.status='sending' BEGIN SELECT RAISE(ABORT,'fixture_attempt_failure'); END");
+    $suite->throws(static fn () => $queue->beginAttempt(1, $claim['token']));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same('claimed', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $pdo->exec('DROP TRIGGER fixture_attempt_failure');
+    $suite->same($claim['recipient'], $queue->beginAttempt(1, $claim['token']));
+    $suite->same(false, $queue->release(1, $claim['token']));
+    $suite->same(false, $queue->markUncertain(1, $claim['token']));
+    $suite->same(false, $queue->cancelClaimIfIneligible(1, $claim['token']));
+    $suite->same(null, $queue->claimedRecipient(1, $claim['token']));
+    $suite->same(0, $queue->enqueue(1));
+    $suite->same(false, $queue->finishAttempt(1, $wrong, 'unknown'));
+    $suite->same(false, $queue->finishAttempt(1, $claim['token'], 'unexpected'));
+    // Revocation after attempt start cannot establish whether a transport accepted it.
+    $pdo->exec("DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1;
+        CREATE TRIGGER fixture_outcome_failure BEFORE UPDATE ON fixture_shared_notification_queue
+        WHEN NEW.status='uncertain' BEGIN SELECT RAISE(ABORT,'fixture_outcome_failure'); END");
+    $suite->throws(static fn () => $queue->finishAttempt(1, $claim['token'], 'unknown'));
+    $suite->same(false, $pdo->inTransaction());
+    $suite->same('sending', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $suite->same(false, $queue->release(1, $claim['token']));
+    $pdo->exec('DROP TRIGGER fixture_outcome_failure');
+    $suite->same(true, $queue->finishAttempt(1, $claim['token'], 'unknown'));
+    $suite->same('uncertain', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE id=1')->fetchColumn());
+    $suite->same(false, $queue->retryUncertain(1, true));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now')");
+    $suite->same(true, $queue->retryUncertain(1, true));
+    $suite->same(1, $queue->enqueue(2));
+    $secondId = (int) $pdo->query('SELECT id FROM fixture_shared_notification_queue WHERE shared_message_id=2')->fetchColumn();
+    $claim2 = $queue->claim($secondId);
+    $suite->true(is_array($claim2));
+    $suite->same($claim2['recipient'], $queue->beginAttempt($secondId, $claim2['token']));
+    $suite->same(true, $queue->finishAttempt($secondId, $claim2['token'], 'accepted'));
+    $suite->same('sent', $pdo->query('SELECT status FROM fixture_shared_notification_queue WHERE shared_message_id=2')->fetchColumn());
+    $suite->same(false, $queue->finishAttempt($secondId, $claim2['token'], 'accepted'));
+    $suite->same(false, $queue->retryUncertain($secondId, true));
+    $suite->same(0, $queue->enqueue(2));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM shared_notification_archive')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)

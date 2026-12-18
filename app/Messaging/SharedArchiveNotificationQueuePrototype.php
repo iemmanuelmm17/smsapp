@@ -140,6 +140,54 @@ final class SharedArchiveNotificationQueuePrototype
     }
 
     /**
+     * Commit a fixture-only attempt-start marker after rechecking the recipient.
+     * No SMTP operation occurs here. Refuse caller-owned transactions so the
+     * marker is committed before returning to a hypothetical caller.
+     * @return array{user_id:int,email:string}|null
+     */
+    public function beginAttempt(int $fixtureId, string $token): ?array
+    {
+        if ($this->pdo->inTransaction()) {
+            throw new RuntimeException('An attempt marker requires its own transaction.');
+        }
+        return $this->inTransaction(function () use ($fixtureId, $token): ?array {
+            $this->assertFixture();
+            $recipient = $this->claimedRecipient($fixtureId, $token);
+            if ($recipient === null) return null;
+            $query = $this->pdo->prepare(
+                "UPDATE fixture_shared_notification_queue SET status='sending'
+                 WHERE id=:id AND status='claimed' AND claim_token=:token"
+            );
+            $query->execute([':id'=>$fixtureId, ':token'=>$token]);
+            return $query->rowCount() === 1 ? $recipient : null;
+        });
+    }
+
+    /**
+     * Store a synthetic transport outcome for an already-started fixture
+     * attempt. 'accepted' is only a caller assertion, not proof of delivery;
+     * 'unknown' stays uncertain. This method does not contact a transport.
+     */
+    public function finishAttempt(int $fixtureId, string $token, string $outcome): bool
+    {
+        if ($this->pdo->inTransaction()) {
+            throw new RuntimeException('An attempt outcome requires its own transaction.');
+        }
+        return $this->inTransaction(function () use ($fixtureId, $token, $outcome): bool {
+            $this->assertFixture();
+            if ($fixtureId < 1 || preg_match('/^[a-f0-9]{32}$/D', $token) !== 1
+                || !in_array($outcome, ['accepted', 'unknown'], true)) return false;
+            $status = $outcome === 'accepted' ? 'sent' : 'uncertain';
+            $query = $this->pdo->prepare(
+                "UPDATE fixture_shared_notification_queue SET status=:status,claim_token=NULL
+                 WHERE id=:id AND status='sending' AND claim_token=:token"
+            );
+            $query->execute([':status'=>$status, ':id'=>$fixtureId, ':token'=>$token]);
+            return $query->rowCount() === 1;
+        });
+    }
+
+    /**
      * Record an ambiguous fixture outcome without attempting delivery. This
      * terminal-to-automatic-processing state is not proof that anything was
      * sent; a matching claim token is required to change the row.
