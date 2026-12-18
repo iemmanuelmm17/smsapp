@@ -4741,12 +4741,36 @@ $suite->run('owner-independent history copy prototype preserves fixture state an
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
-$suite->run('owner-independent copy prototype rejects media and rolls back earlier fixture copies', function () use ($suite): void {
+$suite->run('owner-independent fixture copies direct and linked media metadata without copying files', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
+    $first = insertPhase5InboundMessage($pdo, 1, 'prototype-media-first', 'first', '15550002222', '15557654321');
+    $second = insertPhase5InboundMessage($pdo, 1, 'prototype-media-second', 'second', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,$first,'file.jpg','image/jpeg','jpg','private/not-copied',1,'hash','now');
+        INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,$first,1,'first-link'),(1,$second,1,'second-link')");
+    $copy = new CanonicalHistoryPrototype($pdo);
+    $copy->copy(); $copy->copy();
+    $suite->same(1, (int) $pdo->query('SELECT COUNT(*) FROM prototype_media')->fetchColumn());
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM prototype_media_links')->fetchColumn());
+    $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM prototype_media_links WHERE link_kind='direct'")->fetchColumn());
+    $suite->same(2, (int) $pdo->query("SELECT COUNT(*) FROM prototype_media_links WHERE link_kind='linked'")->fetchColumn());
+    $metadata = json_decode((string) $pdo->query('SELECT media_snapshot FROM prototype_media')->fetchColumn(), true, 512, JSON_THROW_ON_ERROR);
+    $suite->same('file.jpg', $metadata['original_name']);
+    $suite->true(!array_key_exists('owner_user_id', $metadata));
+    $pdo->exec("UPDATE media SET original_name='changed.jpg' WHERE id=1");
+    $suite->throws(static fn () => $copy->copy());
+    $suite->same('file.jpg', json_decode((string) $pdo->query('SELECT media_snapshot FROM prototype_media')->fetchColumn(), true)['original_name']);
+    $pdo->exec('DELETE FROM users WHERE id=1');
+    $suite->same(3, (int) $pdo->query('SELECT COUNT(*) FROM prototype_media_links')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
+$suite->run('owner-independent copy prototype rejects notification queues and rolls back fixture copies', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec((string) file_get_contents(dirname(__DIR__) . '/tests/Fixtures/canonical_history_prototype.sql'));
     insertPhase5InboundMessage($pdo, 1, 'prototype-clean', 'clean', '15550002222', '15557654321');
-    $message = insertPhase5InboundMessage($pdo, 1, 'prototype-attachment', 'attachment', '15550002222', '15557654321');
-    $pdo->exec("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,original_size,sha256,created_at) VALUES (1,$message,'file.jpg','image/jpeg','jpg','private',1,'hash','now')");
+    $message = insertPhase5InboundMessage($pdo, 1, 'prototype-notification', 'notice', '15550002222', '15557654321');
+    $pdo->exec("INSERT INTO smtp_notifications (owner_user_id,message_id,next_attempt_at,created_at,updated_at) VALUES (1,$message,'now','now','now')");
     $copy = new CanonicalHistoryPrototype($pdo);
     $suite->throws(static fn () => $copy->copy());
     $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM prototype_conversations')->fetchColumn());

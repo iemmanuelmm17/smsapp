@@ -38,7 +38,7 @@ final class CanonicalHistoryPrototype
                     throw new RuntimeException('Ambiguous session.');
                 }
                 $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identity, $session);
-                foreach (['direct_media_links', 'message_media_links', 'smtp_notifications', 'scheduled_reply_jobs', 'campaign_message_references'] as $unsupported) {
+                foreach (['smtp_notifications', 'scheduled_reply_jobs', 'campaign_message_references'] as $unsupported) {
                     if ($plan['counts'][$unsupported] !== 0) {
                         throw new RuntimeException('Fixture has unsupported linked records.');
                     }
@@ -65,20 +65,24 @@ final class CanonicalHistoryPrototype
                 $messages = $this->pdo->prepare('SELECT * FROM messages WHERE owner_user_id=:owner AND session_id=:session ORDER BY id');
                 $messages->execute([':owner'=>$owner, ':session'=>$session]);
                 while ($message = $messages->fetch(PDO::FETCH_ASSOC)) {
+                    $legacyMessageId = (int) $message['id'];
                     $messageId = (string) $message['ns_message_id'];
                     unset($message['id'], $message['owner_user_id'], $message['session_id']);
                     $payload = json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
-                    $match = $this->pdo->prepare('SELECT conversation_id,message_snapshot FROM prototype_messages WHERE provider_message_id=:provider');
+                    $match = $this->pdo->prepare('SELECT id,conversation_id,message_snapshot FROM prototype_messages WHERE provider_message_id=:provider');
                     $match->execute([':provider'=>$messageId]);
                     $existingMessage = $match->fetch(PDO::FETCH_ASSOC);
                     if (is_array($existingMessage)) {
                         if ((int) $existingMessage['conversation_id'] !== $targetId || $existingMessage['message_snapshot'] !== $payload) {
                             throw new RuntimeException('Message collision or drift.');
                         }
-                        continue;
+                        $targetMessageId = (int) $existingMessage['id'];
+                    } else {
+                        $insert = $this->pdo->prepare('INSERT INTO prototype_messages (conversation_id,provider_message_id,message_snapshot) VALUES (:conversation,:provider,:snapshot)');
+                        $insert->execute([':conversation'=>$targetId, ':provider'=>$messageId, ':snapshot'=>$payload]);
+                        $targetMessageId = (int) $this->pdo->lastInsertId();
                     }
-                    $insert = $this->pdo->prepare('INSERT INTO prototype_messages (conversation_id,provider_message_id,message_snapshot) VALUES (:conversation,:provider,:snapshot)');
-                    $insert->execute([':conversation'=>$targetId, ':provider'=>$messageId, ':snapshot'=>$payload]);
+                    $this->copyMediaLinks($owner, $legacyMessageId, $targetMessageId);
                 }
             }
             $this->pdo->commit();
@@ -87,4 +91,45 @@ final class CanonicalHistoryPrototype
             throw $e;
         }
     }
+    /** Fixture metadata only; this does not copy, validate, or authorize private files. */
+    private function copyMediaLinks(int $owner, int $legacyMessageId, int $targetMessageId): void
+    {
+        $query = $this->pdo->prepare(
+            "SELECT a.*, 'direct' AS prototype_kind, NULL AS prototype_linked_at FROM media a
+             WHERE a.owner_user_id=:owner AND a.message_id=:message
+             UNION ALL
+             SELECT a.*, 'linked' AS prototype_kind, mm.created_at AS prototype_linked_at FROM message_media mm
+             JOIN media a ON a.id=mm.media_id AND a.owner_user_id=mm.owner_user_id
+             WHERE mm.owner_user_id=:owner AND mm.message_id=:message"
+        );
+        $query->execute([':owner'=>$owner, ':message'=>$legacyMessageId]);
+        while ($media = $query->fetch(PDO::FETCH_ASSOC)) {
+            $legacyMediaId = (int) $media['id'];
+            $kind = (string) $media['prototype_kind'];
+            $linkedAt = $media['prototype_linked_at'];
+            unset($media['id'], $media['owner_user_id'], $media['message_id'], $media['prototype_kind'], $media['prototype_linked_at']);
+            $snapshot = json_encode($media, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE);
+            $find = $this->pdo->prepare('SELECT id,media_snapshot FROM prototype_media WHERE legacy_media_id=:id');
+            $find->execute([':id'=>$legacyMediaId]);
+            $existing = $find->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existing)) {
+                if ($existing['media_snapshot'] !== $snapshot) throw new RuntimeException('Media metadata drift.');
+                $targetMediaId = (int) $existing['id'];
+            } else {
+                $insert = $this->pdo->prepare('INSERT INTO prototype_media (legacy_media_id,media_snapshot) VALUES (:id,:snapshot)');
+                $insert->execute([':id'=>$legacyMediaId, ':snapshot'=>$snapshot]);
+                $targetMediaId = (int) $this->pdo->lastInsertId();
+            }
+            $link = $this->pdo->prepare('SELECT linked_at FROM prototype_media_links WHERE media_id=:media AND message_id=:message AND link_kind=:kind');
+            $link->execute([':media'=>$targetMediaId, ':message'=>$targetMessageId, ':kind'=>$kind]);
+            $existingLink = $link->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existingLink)) {
+                if ($existingLink['linked_at'] !== $linkedAt) throw new RuntimeException('Media link drift.');
+            } else {
+                $insert = $this->pdo->prepare('INSERT INTO prototype_media_links (media_id,message_id,link_kind,linked_at) VALUES (:media,:message,:kind,:linked_at)');
+                $insert->execute([':media'=>$targetMediaId, ':message'=>$targetMessageId, ':kind'=>$kind, ':linked_at'=>$linkedAt]);
+            }
+        }
+    }
+
 }
