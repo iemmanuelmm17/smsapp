@@ -45,7 +45,7 @@ final class SharedHistoryBackfill
         try {
             // A newer schema could introduce dependencies this experiment does not know about.
             $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-            if (count($versions) !== 20 || end($versions) !== '020_shared_history_ownership_guards.sql') {
+            if (count($versions) !== 21 || end($versions) !== '021_shared_media_archive.sql') {
                 throw new RuntimeException('Unsupported migration version.');
             }
             $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identityId, $sessionId);
