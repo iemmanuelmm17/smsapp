@@ -5910,6 +5910,74 @@ $suite->run('shared fixture notification claims are token-bound and recheck elig
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('shared fixture claims handle competing sqlite snapshots without duplicate claims', function () use ($suite): void {
+    $path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-claim-fixture-' . bin2hex(random_bytes(12)) . '.sqlite';
+    $a = null; $b = null; $queueA = null; $queueB = null;
+    try {
+        $a = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+        $a->exec('PRAGMA foreign_keys=ON');
+        $suite->same('wal', strtolower((string) $a->query('PRAGMA journal_mode=WAL')->fetchColumn()));
+        $a->exec('PRAGMA busy_timeout=0');
+        (new Migrator())->migrate($a, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        $a->exec("CREATE TABLE fixture_shared_notification_queue (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id) ON DELETE CASCADE,
+            recipient_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            status TEXT NOT NULL CHECK(status IN ('pending','claimed','cancelled')),
+            claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id),
+            CHECK((status='claimed' AND claim_token IS NOT NULL) OR (status<>'claimed' AND claim_token IS NULL)));
+            INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at)
+            VALUES ('claim-race','claim-race@example.invalid','hash','user','active','now','now');
+            INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','now','now');
+            INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15557654321','example.invalid','alice','Support',1,'now','now');
+            INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+            INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (1,1,'now','now');
+            INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+            VALUES (1,1,'claim-race','example.invalid','15557654321','now','now');
+            INSERT INTO shared_messages (conversation_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+            VALUES (1,'claim-race-message','inbound','now','now','now')");
+        $b = new PDO('sqlite:' . $path, null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC]);
+        $b->exec('PRAGMA foreign_keys=ON'); $b->exec('PRAGMA busy_timeout=0');
+        $queueA = new SharedArchiveNotificationQueuePrototype($a);
+        $queueB = new SharedArchiveNotificationQueuePrototype($b);
+        $suite->same(1, $queueA->enqueue(1));
+        $a->beginTransaction();
+        $suite->same(['user_id'=>1,'email'=>'claim-race@example.invalid'], $queueA->pendingRecipient(1));
+        $claim = $queueB->claim(1);
+        $suite->true(is_array($claim));
+        try {
+            $queueA->claim(1);
+            throw new RuntimeException('Expected stale SQLite write to fail');
+        } catch (PDOException $exception) {
+            $suite->same(5, ((int) ($exception->errorInfo[1] ?? 0)) & 0xff); // SQLITE_BUSY or extended SQLITE_BUSY_SNAPSHOT
+        }
+        $suite->true($a->inTransaction());
+        $a->rollBack();
+        $suite->same(null, $queueA->claim(1));
+        $suite->same($claim['recipient'], $queueA->claimedRecipient(1, $claim['token']));
+        // An already-open read snapshot cannot observe a later revocation.
+        $a->beginTransaction();
+        $suite->same($claim['recipient'], $queueA->claimedRecipient(1, $claim['token']));
+        $b->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+        $suite->same($claim['recipient'], $queueA->claimedRecipient(1, $claim['token']));
+        $a->rollBack();
+        $suite->same(null, $queueA->claimedRecipient(1, $claim['token']));
+        $suite->same(true, $queueB->release(1, $claim['token']));
+        $suite->same(null, $queueA->claim(1));
+        $b->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now')");
+        $newClaim = $queueA->claim(1);
+        $suite->true(is_array($newClaim));
+        $suite->same(false, $queueB->release(1, $claim['token']));
+        $suite->same($newClaim['recipient'], $queueB->claimedRecipient(1, $newClaim['token']));
+        $suite->same(0, (int) $a->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    } finally {
+        if ($a instanceof PDO && $a->inTransaction()) $a->rollBack();
+        if ($b instanceof PDO && $b->inTransaction()) $b->rollBack();
+        $queueA = null; $queueB = null; $a = null; $b = null;
+        @unlink($path . '-wal'); @unlink($path . '-shm'); @unlink($path);
+    }
+});
+
 $suite->run('shared sync readiness compares direction and naive wall-clock ties without inferring identity', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,smsani,remote,created_at,updated_at)
