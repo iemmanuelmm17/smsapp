@@ -120,7 +120,8 @@ final class OutboundController
                 is_array($mediaRecord) ? (int) $mediaRecord['id'] : null,
                 $request->postString('session_id') !== '' ? $request->postString('session_id') : null,
                 $request->postString('scheduled_local'),
-                $this->outbound->preferences($ownerId)
+                $this->outbound->preferences($ownerId),
+                $ownerId
             );
             $parts = is_array($result['parts'] ?? null) ? $result['parts'] : [$result];
             $partTypes = array_values(array_unique(array_map(

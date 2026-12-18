@@ -647,10 +647,11 @@ final class OutboundWorker
             $insert = $this->pdo->prepare(
                 'INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, attachment_ids_json,
                     scheduled_at, timezone, status, attempts, max_lateness_seconds, created_at, updated_at,
-                    message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id)
+                    message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id,
+                    initiated_by_user_id, initiated_by_username)
                  VALUES (:owner_id, :sms_number, :recipient_number, :body, \'[]\', :scheduled_at, :timezone,
                     \'queued\', 0, :max_lateness, :created_at, :updated_at, \'sms\', :recipients_json,
-                    :session_id, :idempotency_key, :max_attempts, :depends_on_id)'
+                    :session_id, :idempotency_key, :max_attempts, :depends_on_id, :initiator_id, :initiator_username)'
             );
             $insert->execute([
                 ':owner_id' => (int) $job['owner_user_id'],
@@ -667,6 +668,8 @@ final class OutboundWorker
                 ':idempotency_key' => bin2hex(random_bytes(32)),
                 ':max_attempts' => max(1, (int) ($job['max_attempts'] ?? 5)),
                 ':depends_on_id' => (int) $job['id'],
+                ':initiator_id' => $job['initiated_by_user_id'] ?? null,
+                ':initiator_username' => $job['initiated_by_username'] ?? null,
             ]);
             $update = $this->pdo->prepare(
                 'UPDATE scheduled_messages SET body = \'\', message_type = \'mms\', updated_at = :updated_at

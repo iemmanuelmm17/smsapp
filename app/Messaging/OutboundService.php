@@ -176,8 +176,14 @@ final class OutboundService
         ?int $mediaId,
         ?string $sessionId,
         string $scheduledLocal,
-        array $preferences
+        array $preferences,
+        ?int $initiatorUserId = null
     ): array {
+        // Today the authenticated sender owns their queue. Do not infer attribution
+        // for automated or legacy callers, or accept a different user as sender.
+        if ($initiatorUserId !== null && $initiatorUserId !== $ownerId) {
+            throw new HttpException(403, 'invalid_message_initiator', 'The message sender could not be verified.');
+        }
         $smsNumber = PhoneNumber::normalize($smsNumber);
         $sender = $this->assertSender($ownerId, $smsNumber);
         $recipients = $this->normalizeRecipients($recipients, 100);
@@ -209,10 +215,11 @@ final class OutboundService
         $insert = $this->pdo->prepare(
             'INSERT INTO scheduled_messages (owner_user_id, sms_number, recipient_number, body, attachment_ids_json,
                 scheduled_at, timezone, status, attempts, max_lateness_seconds, created_at, updated_at,
-                message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id)
+                message_type, recipients_json, session_id, idempotency_key, max_attempts, depends_on_id,
+                initiated_by_user_id, initiated_by_username)
              VALUES (:owner_id, :sms_number, :recipient_number, :body, :attachment_ids, :scheduled_at, :timezone,
                 \'queued\', 0, 86400, :created_at, :updated_at, :message_type, :recipients_json, :session_id,
-                :idempotency_key, 5, :depends_on_id)'
+                :idempotency_key, 5, :depends_on_id, :initiator_id, :initiator_username)'
         );
         $createdParts = [];
         $ownsTransaction = !$this->pdo->inTransaction();
@@ -220,6 +227,15 @@ final class OutboundService
             $this->pdo->beginTransaction();
         }
         try {
+            $initiatorName = null;
+            if ($initiatorUserId !== null) {
+                $initiator = $this->pdo->prepare("SELECT username FROM users WHERE id = :id AND status = 'active'");
+                $initiator->execute([':id' => $initiatorUserId]);
+                $initiatorName = $initiator->fetchColumn();
+                if (!is_string($initiatorName) || $initiatorName === '') {
+                    throw new HttpException(403, 'invalid_message_initiator', 'The message sender could not be verified.');
+                }
+            }
             foreach ($parts as $part) {
                 $partMediaId = $part['media_id'];
                 $messageType = $partMediaId === null ? 'sms' : 'mms';
@@ -240,6 +256,8 @@ final class OutboundService
                     ':session_id' => $sessionId,
                     ':idempotency_key' => bin2hex(random_bytes(32)),
                     ':depends_on_id' => $dependsOnId,
+                    ':initiator_id' => $initiatorUserId,
+                    ':initiator_username' => $initiatorName,
                 ]);
                 $createdParts[] = [
                     'id' => (int) $this->pdo->lastInsertId(),

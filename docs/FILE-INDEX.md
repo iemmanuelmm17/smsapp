@@ -133,6 +133,7 @@ database/
   migrations/012_outbound_message_dependencies.sql MMS-before-SMS dependency for image-plus-text sends
   migrations/013_private_provider_media_import.sql Bounded provider-image import attempts for private Inbox previews
   migrations/014_shared_identity_foundation.sql Dormant provider identity and membership foundation
+  migrations/015_queued_sender_attribution.sql Queued-message initiator snapshots
   seed/README.md                    Documents first-user/system-folder seed behavior
 public/
   .htaccess                         Front-controller rewrite, file-extension denies, and security headers

@@ -347,7 +347,7 @@ $suite->run('all SQLite migrations apply and FTS5 indexes messages and contacts'
     (new Migrator())->migrate($pdo, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
     $count = (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table'")->fetchColumn();
     $suite->true($count >= 42);
-    $suite->same(14, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(15, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $webhookColumns = array_column($pdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
     $suite->same(1, (int) $pdo->query("SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_webhook_payload_retention'")->fetchColumn());
@@ -392,12 +392,13 @@ $suite->run('later migrations upgrade a database that already applied Phase 1', 
     }
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
     $versions = $upgradePdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-    $suite->same(14, count($versions));
+    $suite->same(15, count($versions));
     $suite->true(in_array('010_phase8_operations.sql', $versions, true));
     $suite->true(in_array('011_message_media_links.sql', $versions, true));
     $suite->true(in_array('012_outbound_message_dependencies.sql', $versions, true));
     $suite->true(in_array('013_private_provider_media_import.sql', $versions, true));
     $suite->true(in_array('014_shared_identity_foundation.sql', $versions, true));
+    $suite->true(in_array('015_queued_sender_attribution.sql', $versions, true));
     $subscriptionColumns = array_column($upgradePdo->query('PRAGMA table_info(ns_subscriptions)')->fetchAll(), 'name');
     $webhookColumns = array_column($upgradePdo->query('PRAGMA table_info(webhook_events)')->fetchAll(), 'name');
     $suite->true(in_array('payload_purged_at', $webhookColumns, true));
@@ -428,7 +429,7 @@ $suite->run('shared identity foundation upgrades and mirrors links without enabl
         INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','old','old');
         INSERT INTO sessions_cache (owner_user_id,ns_domain,session_id,created_at,updated_at) VALUES (1,'example.invalid','existing-session','now','now')");
     (new Migrator())->migrate($pdo, $directory);
-    $suite->same(14, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(15, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing-session', $pdo->query('SELECT session_id FROM sessions_cache')->fetchColumn());
     $suite->same('alice', $pdo->query('SELECT i.ns_user FROM provider_identities i JOIN provider_identity_memberships m ON m.identity_id = i.id WHERE m.user_id = 1')->fetchColumn());
     $originalId = (int) $pdo->query('SELECT identity_id FROM provider_identity_memberships WHERE user_id = 1')->fetchColumn();
@@ -443,7 +444,7 @@ $suite->run('shared identity foundation upgrades and mirrors links without enabl
     $pdo->exec("INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','new','new')");
     $suite->same($originalId, (int) $pdo->query('SELECT identity_id FROM provider_identity_memberships WHERE user_id = 1')->fetchColumn());
     (new Migrator())->migrate($pdo, $directory);
-    $suite->same(14, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(15, (int) $pdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
@@ -489,8 +490,11 @@ $suite->run('Phase 5 migration upgrades a Phase 4 database without losing queued
         VALUES (1, '15557654321', '15551234567', 'existing queued message', '2026-12-16T00:00:00Z', 'UTC', 'queued', '2026-12-15T00:00:00Z', '2026-12-15T00:00:00Z')");
 
     (new Migrator())->migrate($upgradePdo, $migrationDirectory);
-    $suite->same(14, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
+    $suite->same(15, (int) $upgradePdo->query('SELECT COUNT(*) FROM schema_migrations')->fetchColumn());
     $suite->same('existing queued message', $upgradePdo->query('SELECT body FROM scheduled_messages WHERE id = 1')->fetchColumn());
+    $oldAttribution = $upgradePdo->query('SELECT initiated_by_user_id, initiated_by_username FROM scheduled_messages WHERE id = 1')->fetch();
+    $suite->same(null, $oldAttribution['initiated_by_user_id']);
+    $suite->same(null, $oldAttribution['initiated_by_username']);
     $suite->same('queued', $upgradePdo->query('SELECT status FROM scheduled_messages WHERE id = 1')->fetchColumn());
     $columns = array_column($upgradePdo->query('PRAGMA table_info(scheduled_messages)')->fetchAll(), 'name');
     foreach (['source_message_id', 'auto_reply_rule_id', 'compliance_kind'] as $column) {
@@ -1340,6 +1344,35 @@ $suite->run('outbound timezone preferences require IANA IDs and form limits reta
     $suite->throws(static fn () => $service->createScheduledMessage(
         1, '15557654321', ['15559990002'], 'Revoked recipient remains blocked', null, null, '', $service->preferences(1)
     ));
+});
+
+$suite->run('interactive queue snapshots sender without guessing old or automated messages', function () use ($suite): void {
+    $pdo = phase4Database();
+    $media = new MediaStorage($pdo);
+    $service = new OutboundService($pdo, $media);
+    $prefs = $service->preferences(1);
+    $created = $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'Interactive message', null, null, '', $prefs, 1);
+    $row = $pdo->query('SELECT * FROM scheduled_messages WHERE id = ' . (int) $created['id'])->fetch();
+    $suite->same(1, (int) $row['initiated_by_user_id']);
+    $suite->same('outbound-owner', $row['initiated_by_username']);
+    $unknown = $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'Unknown source', null, null, '', $prefs);
+    $rowUnknown = $pdo->query('SELECT initiated_by_user_id, initiated_by_username FROM scheduled_messages WHERE id = ' . (int) $unknown['id'])->fetch();
+    $suite->same(null, $rowUnknown['initiated_by_user_id']);
+    $suite->same(null, $rowUnknown['initiated_by_username']);
+    $suite->throws(static fn () => $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'Wrong actor', null, null, '', $prefs, 2));
+    $pdo->exec("UPDATE users SET username = 'renamed', status = 'disabled' WHERE id = 1");
+    $suite->same('outbound-owner', $pdo->query('SELECT initiated_by_username FROM scheduled_messages WHERE id = ' . (int) $created['id'])->fetchColumn());
+    $suite->throws(static fn () => $service->createScheduledMessage(1, '15557654321', ['15551234567'], 'Disabled sender', null, null, '', $prefs, 1));
+    // Exercise the legacy MMS split, which must copy the original snapshot.
+    $pdo->exec("UPDATE scheduled_messages SET status='claimed', claim_token='claim', attachment_ids_json='[1]', message_type='mms' WHERE id = " . (int) $created['id']);
+    $job = $pdo->query('SELECT * FROM scheduled_messages WHERE id = ' . (int) $created['id'])->fetch();
+    $worker = new OutboundWorker($pdo, new FakeMessagingProvider(), $media);
+    $method = new ReflectionMethod($worker, 'separateLegacyScheduledMmsText');
+    $method->invoke($worker, $job, new DateTimeImmutable('now', new DateTimeZone('UTC')));
+    $child = $pdo->query('SELECT initiated_by_user_id, initiated_by_username FROM scheduled_messages WHERE depends_on_id = ' . (int) $created['id'])->fetch();
+    $suite->same(1, (int) $child['initiated_by_user_id']);
+    $suite->same('outbound-owner', $child['initiated_by_username']);
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
 $suite->run('outbound sender assignments and conversation replies remain owner-scoped', function () use ($suite): void {
@@ -4304,11 +4337,11 @@ $suite->run('Phase 8 encrypted backups snapshot and verify data, reject tamperin
         $suite->same('smsapp-backup-v1', $verified['format']);
         $suite->same('ok', $verified['database_integrity']);
         $suite->same(0, $verified['foreign_key_errors']);
-        $suite->same(14, $verified['migrations']);
+        $suite->same(15, $verified['migrations']);
         $restoredDirectory = $root . DIRECTORY_SEPARATOR . 'restored';
         $restored = $backups->restoreTo($created['path'], $backupKey, $restoredDirectory);
         $suite->same($restoredDirectory, $restored['path']);
-        $suite->same(14, $restored['migrations']);
+        $suite->same(15, $restored['migrations']);
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'app.sqlite'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'settings.enc'));
         $suite->same(true, is_file($restoredDirectory . DIRECTORY_SEPARATOR . 'master.key'));
