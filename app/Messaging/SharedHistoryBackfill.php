@@ -45,7 +45,7 @@ final class SharedHistoryBackfill
         try {
             // A newer schema could introduce dependencies this experiment does not know about.
             $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-            if (count($versions) !== 21 || end($versions) !== '021_shared_media_archive.sql') {
+            if (count($versions) !== 22 || end($versions) !== '022_shared_dependency_archives.sql') {
                 throw new RuntimeException('Unsupported migration version.');
             }
             $plan = (new CanonicalHistoryPlan($this->pdo))->inspect($identityId, $sessionId);
@@ -87,6 +87,7 @@ final class SharedHistoryBackfill
                     $sharedMessageId = $this->insert('shared_messages', $values);
                 }
                 $this->archiveNotifications((int) $message['id'], $sharedMessageId);
+                $this->archiveDependencies((int) $message['id'], $sharedMessageId);
                 $this->archiveMedia((int) $message['id'], $sharedMessageId);
                 $messageCount++;
             }
@@ -114,8 +115,7 @@ final class SharedHistoryBackfill
         }
         $messageIds = 'SELECT id FROM messages WHERE owner_user_id=:owner AND session_id=:session';
         $checks = [
-            "SELECT 1 FROM message_media_import_attempts WHERE message_id IN ($messageIds) LIMIT 1",
-            "SELECT 1 FROM auto_reply_events WHERE message_id IN ($messageIds) LIMIT 1",
+            "SELECT 1 FROM auto_reply_events WHERE scheduled_message_id IS NOT NULL AND message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM campaign_recipients WHERE message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM scheduled_messages WHERE source_message_id IN ($messageIds) LIMIT 1",
             "SELECT 1 FROM scheduled_messages WHERE message_id IN ($messageIds) LIMIT 1",
@@ -130,6 +130,44 @@ final class SharedHistoryBackfill
             $query->execute($params);
             if ($query->fetchColumn() !== false) throw new RuntimeException('Unsupported legacy dependency.');
         }
+    }
+
+    /** Preserve inert snapshots only; no import or automation worker reads these tables. */
+    private function archiveDependencies(int $legacyMessageId, int $sharedMessageId): void
+    {
+        $source = $this->pdo->prepare('SELECT * FROM message_media_import_attempts WHERE message_id=:id');
+        $source->execute([':id'=>$legacyMessageId]);
+        $find = $this->pdo->prepare('SELECT * FROM shared_media_import_archive WHERE shared_message_id=:id');
+        $find->execute([':id'=>$sharedMessageId]);
+        $attempt = $source->fetch(PDO::FETCH_ASSOC); $existing = $find->fetch(PDO::FETCH_ASSOC);
+        if (is_array($attempt)) {
+            $values = ['shared_message_id'=>$sharedMessageId, 'legacy_message_id'=>$legacyMessageId,
+                'legacy_owner_user_id'=>(int) $attempt['owner_user_id'], 'attempted_at'=>$attempt['attempted_at'], 'result'=>$attempt['result']];
+            if (is_array($existing)) $this->assertSame($values, $existing);
+            else $this->insert('shared_media_import_archive', $values);
+        } elseif (is_array($existing)) {
+            throw new RuntimeException('Unexpected media import snapshot.');
+        }
+        $events = $this->pdo->prepare('SELECT * FROM auto_reply_events WHERE message_id=:id ORDER BY id');
+        $events->execute([':id'=>$legacyMessageId]);
+        $findEvent = $this->pdo->prepare('SELECT * FROM shared_automation_archive WHERE legacy_event_id=:id');
+        $count = 0;
+        while ($event = $events->fetch(PDO::FETCH_ASSOC)) {
+            if ($event['scheduled_message_id'] !== null) throw new RuntimeException('Scheduled automation requires a future migration.');
+            $values = ['legacy_event_id'=>(int) $event['id'], 'legacy_owner_user_id'=>(int) $event['owner_user_id'],
+                'shared_message_id'=>$sharedMessageId, 'sms_number'=>$event['sms_number'], 'remote_number'=>$event['remote_number'],
+                'event_kind'=>$event['event_kind'], 'legacy_auto_reply_id'=>$event['auto_reply_id'],
+                'legacy_scheduled_message_id'=>$event['scheduled_message_id'], 'status'=>$event['status'],
+                'detail_code'=>$event['detail_code'], 'created_at'=>$event['created_at'], 'updated_at'=>$event['updated_at']];
+            $findEvent->execute([':id'=>$event['id']]);
+            $existingEvent = $findEvent->fetch(PDO::FETCH_ASSOC);
+            if (is_array($existingEvent)) $this->assertSame($values, $existingEvent);
+            else $this->insert('shared_automation_archive', $values);
+            $count++;
+        }
+        $target = $this->pdo->prepare('SELECT COUNT(*) FROM shared_automation_archive WHERE shared_message_id=:id');
+        $target->execute([':id'=>$sharedMessageId]);
+        if ((int) $target->fetchColumn() !== $count) throw new RuntimeException('Unexpected automation snapshots.');
     }
 
     /** Fixture-only staging, inside the caller's DB transaction; files may survive a rollback. */

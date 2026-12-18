@@ -20,11 +20,11 @@ try {
     $pdo->commit();
     echo "Shared history database comparison (counts only; sharing remains disabled):\n";
     foreach ($result as $name=>$count) echo $name . ': ' . $count . PHP_EOL;
-    $summary = ['source_sessions','shared_sessions','source_messages','shared_messages','source_notifications','archived_notifications','referenced_media','archived_media','source_media_links','archived_media_links'];
+    $summary = ['source_sessions','shared_sessions','source_messages','shared_messages','source_notifications','archived_notifications','referenced_media','archived_media','source_media_links','archived_media_links','source_media_import_attempts','archived_media_import_attempts','source_automation_events','archived_automation_events'];
     $issues = array_sum(array_diff_key($result, array_flip($summary)));
     echo "No rows or files changed. This does not verify private files, authorization, live sync or cutover safety.\n";
     exit($issues === 0 ? 0 : 1);
 } catch (Throwable $e) {
-    fwrite(STDERR, "Comparison failed. Confirm migration 021 and database accessibility; no changes were made.\n");
+    fwrite(STDERR, "Comparison failed. Confirm migration 022 and database accessibility; no changes were made.\n");
     exit(2);
 }

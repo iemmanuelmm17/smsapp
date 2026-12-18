@@ -23,7 +23,7 @@ final class SharedHistoryComparison
     public function inspect(): array
     {
         $versions = $this->pdo->query('SELECT version FROM schema_migrations ORDER BY version')->fetchAll(PDO::FETCH_COLUMN);
-        if (count($versions) !== 21 || end($versions) !== '021_shared_media_archive.sql') throw new RuntimeException('Unsupported schema.');
+        if (count($versions) !== 22 || end($versions) !== '022_shared_dependency_archives.sql') throw new RuntimeException('Unsupported schema.');
         $compare = static fn (array $fields, string $a, string $b): string => implode(' OR ', array_map(static fn (string $field): string => "$a.$field IS NOT $b.$field", $fields));
         $sessionDiff = $compare(self::SESSION_FIELDS, 's', 'c');
         $messageDiff = $compare(self::MESSAGE_FIELDS, 'm', 'sm');
@@ -59,8 +59,17 @@ final class SharedHistoryComparison
             'changed_media_links' => "SELECT COUNT(*) FROM ($sourceLinks) l JOIN shared_messages sm ON sm.legacy_message_id=l.message_id JOIN shared_media_archive a ON a.legacy_media_id=l.media_id JOIN shared_media_archive_links al ON al.shared_message_id=sm.id AND al.shared_media_id=a.id AND al.link_kind=l.kind WHERE al.linked_at IS NOT l.linked_at",
             'extra_media_links' => "SELECT COUNT(*) FROM shared_media_archive_links al JOIN shared_messages sm ON sm.id=al.shared_message_id JOIN shared_media_archive a ON a.id=al.shared_media_id WHERE NOT EXISTS (SELECT 1 FROM ($sourceLinks) l WHERE l.message_id=sm.legacy_message_id AND l.media_id=a.legacy_media_id AND l.kind=al.link_kind)",
             'media_owner_mismatches' => "SELECT (SELECT COUNT(*) FROM media a LEFT JOIN messages m ON m.id=a.message_id WHERE a.message_id IS NOT NULL AND (m.id IS NULL OR m.owner_user_id<>a.owner_user_id)) + (SELECT COUNT(*) FROM message_media mm LEFT JOIN media a ON a.id=mm.media_id LEFT JOIN messages m ON m.id=mm.message_id WHERE a.id IS NULL OR m.id IS NULL OR a.owner_user_id<>mm.owner_user_id OR m.owner_user_id<>mm.owner_user_id)",
-            'media_import_attempts' => 'SELECT COUNT(*) FROM message_media_import_attempts',
-            'automation_events' => 'SELECT COUNT(*) FROM auto_reply_events',
+            'source_media_import_attempts' => 'SELECT COUNT(*) FROM message_media_import_attempts',
+            'archived_media_import_attempts' => 'SELECT COUNT(*) FROM shared_media_import_archive',
+            'missing_media_import_attempts' => 'SELECT COUNT(*) FROM message_media_import_attempts i LEFT JOIN shared_media_import_archive a ON a.legacy_message_id=i.message_id WHERE a.shared_message_id IS NULL',
+            'extra_media_import_attempts' => 'SELECT COUNT(*) FROM shared_media_import_archive a LEFT JOIN message_media_import_attempts i ON i.message_id=a.legacy_message_id WHERE i.message_id IS NULL',
+            'changed_media_import_attempts' => 'SELECT COUNT(*) FROM message_media_import_attempts i JOIN shared_media_import_archive a ON a.legacy_message_id=i.message_id LEFT JOIN shared_messages m ON m.id=a.shared_message_id WHERE m.id IS NULL OR m.legacy_message_id IS NOT i.message_id OR a.legacy_owner_user_id IS NOT i.owner_user_id OR a.attempted_at IS NOT i.attempted_at OR a.result IS NOT i.result',
+            'source_automation_events' => 'SELECT COUNT(*) FROM auto_reply_events',
+            'archived_automation_events' => 'SELECT COUNT(*) FROM shared_automation_archive',
+            'missing_automation_events' => 'SELECT COUNT(*) FROM auto_reply_events e LEFT JOIN shared_automation_archive a ON a.legacy_event_id=e.id WHERE a.id IS NULL',
+            'extra_automation_events' => 'SELECT COUNT(*) FROM shared_automation_archive a LEFT JOIN auto_reply_events e ON e.id=a.legacy_event_id WHERE e.id IS NULL',
+            'changed_automation_events' => 'SELECT COUNT(*) FROM auto_reply_events e JOIN shared_automation_archive a ON a.legacy_event_id=e.id LEFT JOIN shared_messages m ON m.id=a.shared_message_id WHERE m.id IS NULL OR m.legacy_message_id IS NOT e.message_id OR a.legacy_owner_user_id IS NOT e.owner_user_id OR a.sms_number IS NOT e.sms_number OR a.remote_number IS NOT e.remote_number OR a.event_kind IS NOT e.event_kind OR a.legacy_auto_reply_id IS NOT e.auto_reply_id OR a.legacy_scheduled_message_id IS NOT e.scheduled_message_id OR a.status IS NOT e.status OR a.detail_code IS NOT e.detail_code OR a.created_at IS NOT e.created_at OR a.updated_at IS NOT e.updated_at',
+            'automation_scheduled_dependencies' => 'SELECT COUNT(*) FROM auto_reply_events WHERE scheduled_message_id IS NOT NULL',
             'campaign_message_references' => 'SELECT COUNT(*) FROM campaign_recipients WHERE message_id IS NOT NULL',
             'scheduled_history_references' => 'SELECT COUNT(*) FROM scheduled_messages WHERE session_id IS NOT NULL OR message_id IS NOT NULL OR source_message_id IS NOT NULL',
         ];
