@@ -260,9 +260,12 @@ sender assignment and those with a currently active user, active number and
 matching prepared identity membership; the two sets overlap. It does not print
 identifiers or contents. It intentionally does not normalize sender strings,
 and reports current state, not historical assignment or a prospective removal.
-Campaign recipients without a parent campaign are excluded; run the separate
-integrity checks and investigate any orphaned references. Draft/terminal parent
-statuses are counted separately, not assumed safe.
+Campaign recipients without a parent campaign are excluded from the parent-based
+categories and reported separately by queued/sending status. Missing owner
+counts for queued/claimed scheduled rows and queued/sending campaign recipients
+overlap the other counts. These limited indicators do not replace a full
+foreign-key integrity check. Draft/terminal parent statuses are counted
+separately, not assumed safe.
 
 This is not the legacy worker's authorization decision (legacy link, domain,
 compliance and many other checks are not modeled), a prediction of delivery, a

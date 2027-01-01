@@ -5594,6 +5594,37 @@ $suite->run('shared queued work inventory counts scoped prepared assignments wit
     $suite->same(7, (int) $pdo->query('SELECT COUNT(*) FROM scheduled_messages')->fetchColumn());
 });
 
+$suite->run('queued work inventory reports orphan references without silently dropping them', function () use ($suite): void {
+    $pdo = phase4Database();
+    $pdo->exec("PRAGMA foreign_keys=OFF;
+        INSERT INTO scheduled_messages (owner_user_id,sms_number,recipient_number,body,scheduled_at,timezone,status,created_at,updated_at) VALUES
+        (999,'15550000001','private','body','now','UTC','queued','now','now'),
+        (999,'15550000001','private','body','now','UTC','claimed','now','now'),
+        (999,'15550000001','private','body','now','UTC','sent','now','now');
+        INSERT INTO campaigns (owner_user_id,name,sms_number,body,status,created_at,updated_at) VALUES
+        (999,'private','15550000001','body','running','now','now'),
+        (999,'private','15550000001','body','draft','now','now');
+        INSERT INTO campaign_recipients (campaign_id,recipient_number,status,created_at,updated_at) VALUES
+        (999,'private-1','queued','now','now'),(999,'private-2','sending','now','now'),(999,'private-3','sent','now','now'),
+        (1,'private-4','queued','now','now'),(2,'private-5','sending','now','now');
+        PRAGMA foreign_keys=ON");
+    $before = (int) $pdo->query('SELECT total_changes()')->fetchColumn();
+    $pdo->exec('PRAGMA query_only=ON'); $pdo->beginTransaction();
+    $result = (new \SmsApp\Messaging\SharedQueuedWorkInventory($pdo))->inspect();
+    $pdo->commit();
+    $suite->same(1, $result['orphan_queued_campaign_recipients']);
+    $suite->same(1, $result['orphan_sending_campaign_recipients']);
+    $suite->same(1, $result['queued_scheduled_missing_owner']);
+    $suite->same(1, $result['claimed_scheduled_missing_owner']);
+    $suite->same(1, $result['queued_campaign_recipients_missing_owner']);
+    $suite->same(1, $result['sending_campaign_recipients_missing_owner']);
+    $suite->same(1, $result['campaign_queued_recipients_total']);
+    $suite->same(1, $result['other_campaign_sending_recipients_total']);
+    $suite->same(1, $result['scheduled_queued_no_prepared_active_match']);
+    $suite->same($before, (int) $pdo->query('SELECT total_changes()')->fetchColumn());
+    $suite->true(!str_contains((string) json_encode($result), 'private'));
+});
+
 $suite->run('shared fixture lifecycle combines backfill permissions state export and notification revocation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;

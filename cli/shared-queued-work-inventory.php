@@ -19,6 +19,7 @@ try {
     foreach ($result as $name=>$count) echo $name . ': ' . $count . PHP_EOL;
     echo "Scheduled counts are rows; campaign counts are recipient rows, split by parent campaign status.\n";
     echo "Exact assignment and prepared-active match are overlapping snapshots, not live authorization or send predictions.\n";
+    echo "Orphan recipients are excluded from parent-based counts; missing-owner counts overlap other categories.\n";
     echo "Claimed or sending work may already be in flight; this does not cancel anything or predict revocation effects.\n";
     echo "No recipient, number, account or message values are printed. No changes were made.\n";
 } catch (Throwable $e) {

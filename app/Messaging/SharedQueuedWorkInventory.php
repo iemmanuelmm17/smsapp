@@ -55,6 +55,18 @@ final class SharedQueuedWorkInventory
             $result[$name . '_prepared_active_match'] = (int) $row['prepared_active'];
             $result[$name . '_no_prepared_active_match'] = (int) $row['total'] - (int) $row['prepared_active'];
         }
+        // Orphans must not disappear behind the campaign inner join. These
+        // integrity indicators describe only the selected work statuses and
+        // are not a substitute for a full foreign_key_check.
+        $integrityQueries = [
+            'orphan_queued_campaign_recipients' => "SELECT COUNT(*) FROM campaign_recipients r LEFT JOIN campaigns c ON c.id=r.campaign_id WHERE r.status='queued' AND c.id IS NULL",
+            'orphan_sending_campaign_recipients' => "SELECT COUNT(*) FROM campaign_recipients r LEFT JOIN campaigns c ON c.id=r.campaign_id WHERE r.status='sending' AND c.id IS NULL",
+            'queued_scheduled_missing_owner' => "SELECT COUNT(*) FROM scheduled_messages s LEFT JOIN users u ON u.id=s.owner_user_id WHERE s.status='queued' AND u.id IS NULL",
+            'claimed_scheduled_missing_owner' => "SELECT COUNT(*) FROM scheduled_messages s LEFT JOIN users u ON u.id=s.owner_user_id WHERE s.status='claimed' AND u.id IS NULL",
+            'queued_campaign_recipients_missing_owner' => "SELECT COUNT(*) FROM campaign_recipients r JOIN campaigns c ON c.id=r.campaign_id LEFT JOIN users u ON u.id=c.owner_user_id WHERE r.status='queued' AND u.id IS NULL",
+            'sending_campaign_recipients_missing_owner' => "SELECT COUNT(*) FROM campaign_recipients r JOIN campaigns c ON c.id=r.campaign_id LEFT JOIN users u ON u.id=c.owner_user_id WHERE r.status='sending' AND u.id IS NULL",
+        ];
+        foreach ($integrityQueries as $name => $sql) $result[$name] = (int) $this->pdo->query($sql)->fetchColumn();
         return $result;
     }
 }
