@@ -103,6 +103,9 @@ final class OutboundService
         $now = self::utcNow();
         $this->pdo->beginTransaction();
         try {
+            // Recheck within the write transaction; a concurrent revocation
+            // must not be hidden by the earlier validation snapshot.
+            $this->assertSender($ownerId, $smsNumber);
             $log = $this->pdo->prepare(
                 'INSERT INTO consent_log (owner_user_id, sms_number, remote_number, consent_status, source, consent_text,
                     source_ip_hash, occurred_at, retained_until)
@@ -227,6 +230,10 @@ final class OutboundService
             $this->pdo->beginTransaction();
         }
         try {
+            $currentSender = $this->assertSender($ownerId, $smsNumber);
+            if ($currentSender['ns_domain'] !== $sender['ns_domain'] || $currentSender['owner_ns_user'] !== $sender['owner_ns_user']) {
+                throw new HttpException(409, 'sender_identity_changed', 'The sender identity changed. Please start again.');
+            }
             $initiatorName = null;
             if ($initiatorUserId !== null) {
                 $initiator = $this->pdo->prepare("SELECT username FROM users WHERE id = :id AND status = 'active'");
@@ -319,6 +326,7 @@ final class OutboundService
         $attachmentsJson = json_encode($mediaId === null ? [] : [$mediaId], JSON_THROW_ON_ERROR);
         $this->pdo->beginTransaction();
         try {
+            $this->assertSender($ownerId, $smsNumber);
             $insertCampaign = $this->pdo->prepare(
                 'INSERT INTO campaigns (owner_user_id, name, sms_number, body, attachment_ids_json, status,
                     consent_confirmed_at, scheduled_at, timezone, throttle_per_minute, created_at, updated_at, next_send_at)
@@ -603,16 +611,7 @@ final class OutboundService
 
     private function assertSender(int $ownerId, string $smsNumber): array
     {
-        $statement = $this->pdo->prepare(
-            'SELECT sn.ns_number, sn.ns_domain, sn.owner_ns_user
-             FROM user_numbers un
-             JOIN sms_numbers sn ON sn.id = un.sms_number_id
-             JOIN user_ns_links l ON l.user_id = un.user_id
-             WHERE un.user_id = :owner_id AND sn.ns_number = :sms_number AND sn.active = 1
-                AND sn.ns_domain = l.ns_domain AND sn.owner_ns_user = l.ns_user LIMIT 1'
-        );
-        $statement->execute([':owner_id' => $ownerId, ':sms_number' => $smsNumber]);
-        $sender = $statement->fetch();
+        $sender = (new SenderAccess($this->pdo))->senderForSending($ownerId, $smsNumber);
         if (!is_array($sender)) {
             throw new HttpException(403, 'sender_number_not_assigned', 'Choose an active sender number assigned to your linked NetSapiens identity.');
         }

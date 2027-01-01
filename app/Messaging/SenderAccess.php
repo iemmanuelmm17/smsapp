@@ -30,6 +30,27 @@ final class SenderAccess
     }
 
     /**
+     * Resolve one exact sender for the existing legacy-link delivery paths.
+     * This is a point-in-time check, not a lock across provider delivery.
+     * @return array{ns_number:string,ns_domain:string,owner_ns_user:string,label:string}|null
+     */
+    public function senderForSending(int $userId, string $number): ?array
+    {
+        if ($userId < 1 || $number === '') return null;
+        $query = $this->pdo->prepare(
+            "SELECT sn.ns_number,sn.ns_domain,sn.owner_ns_user,sn.label
+             FROM users u JOIN user_ns_links l ON l.user_id=u.id
+             JOIN user_numbers un ON un.user_id=u.id
+             JOIN sms_numbers sn ON sn.id=un.sms_number_id
+             WHERE u.id=:user_id AND u.status='active' AND sn.active=1
+               AND sn.ns_number=:number AND sn.ns_domain=l.ns_domain AND sn.owner_ns_user=l.ns_user LIMIT 1"
+        );
+        $query->execute([':user_id'=>$userId, ':number'=>$number]);
+        $row = $query->fetch(PDO::FETCH_ASSOC);
+        return is_array($row) ? $row : null;
+    }
+
+    /**
      * Check a single assignment against the user's current provider identity.
      * Inactive numbers may be viewed but cannot be used to send.
      * This is a foundation for shared numbers; it does not enable sharing.

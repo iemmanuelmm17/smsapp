@@ -8914,6 +8914,47 @@ $suite->run('disabled users cannot send previously queued messages', function ()
     $suite->same([], $provider->calls);
 });
 
+$suite->run('legacy outbound sender checks deny disabled users and revoked assignments consistently', function () use ($suite): void {
+    $pdo = phase4Database();
+    $access = new SenderAccess($pdo);
+    $media = new MediaStorage($pdo);
+    $service = new OutboundService($pdo, $media);
+    $number = '15557654321';
+    $resolved = $access->senderForSending(1,$number);
+    $suite->same($service->senderNumbers(1)[0], $resolved);
+    $suite->same(null, $access->senderForSending(1,"15557654321' OR 1=1 --"));
+    $suite->same(null, $access->senderForSending(0,$number));
+    $queued = $service->createScheduledMessage(1,$number,['15551234567'],'test message',null,null,'',$service->preferences(1));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id=1");
+    $suite->same(null, $access->senderForSending(1,$number));
+    $suite->same([], $service->senderNumbers(1));
+    $suite->throws(static fn () => $service->recordConsent(1,$number,'15551234567','opted_in','web','permission granted',''));
+    $suite->throws(static fn () => $service->createScheduledMessage(1,$number,['15551234567'],'test message',null,null,'',$service->preferences(1)));
+    $suite->throws(static fn () => $service->createCampaign(1,'test',$number,['15551234567'],'test message',null,'',5,true,$service->preferences(1)));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM consent_log')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM campaigns')->fetchColumn());
+    $provider = new FakeMessagingProvider();
+    $worker = new OutboundWorker($pdo,$provider,$media);
+    $worker->run(10,new DateTimeImmutable($queued['scheduled_at'],new DateTimeZone('UTC')));
+    $suite->same(0, count($provider->calls));
+    $suite->same('failed', $pdo->query('SELECT status FROM scheduled_messages WHERE id='.(int)$queued['id'])->fetchColumn());
+    $pdo->exec("UPDATE users SET status='active' WHERE id=1");
+    $queued = $service->createScheduledMessage(1,$number,['15551234567'],'second message',null,null,'',$service->preferences(1));
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+    $suite->same(null, $access->senderForSending(1,$number));
+    $suite->throws(static fn () => $service->createScheduledMessage(1,$number,['15551234567'],'test message',null,null,'',$service->preferences(1)));
+    $worker->run(10,new DateTimeImmutable($queued['scheduled_at'],new DateTimeZone('UTC')));
+    $suite->same(0, count($provider->calls));
+    $suite->same('failed', $pdo->query('SELECT status FROM scheduled_messages WHERE id='.(int)$queued['id'])->fetchColumn());
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now'); UPDATE sms_numbers SET active=0 WHERE id=1");
+    $suite->same(null, $access->senderForSending(1,$number));
+    $suite->throws(static fn () => $service->createScheduledMessage(1,$number,['15551234567'],'test',null,null,'',$service->preferences(1)));
+    $pdo->exec("UPDATE sms_numbers SET active=1,ns_domain='wrong.invalid' WHERE id=1");
+    $suite->same(null, $access->senderForSending(1,$number));
+    $suite->throws(static fn () => $service->createScheduledMessage(1,$number,['15551234567'],'test',null,null,'',$service->preferences(1)));
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('sender access centralizes assignment, provider identity and active checks', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5AdditionalSender($pdo, 1, '15550003333', 'Inactive');

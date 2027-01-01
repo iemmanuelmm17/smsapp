@@ -1012,11 +1012,8 @@ final class OutboundWorker
 
     private function senderForOwner(int $ownerId, string $smsNumber): array
     {
-        foreach ($this->outbound->senderNumbers($ownerId) as $sender) {
-            if ((string) $sender['ns_number'] === $smsNumber) {
-                return $sender;
-            }
-        }
+        $sender = (new SenderAccess($this->pdo))->senderForSending($ownerId, $smsNumber);
+        if ($sender !== null) return $sender;
         throw new \RuntimeException('The sender number is not currently assigned to the provider identity.');
     }
 

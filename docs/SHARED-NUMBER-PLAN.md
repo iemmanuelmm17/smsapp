@@ -348,3 +348,14 @@ use the same predicates. “None of the listed conditions” means only that the
 specific checks did not match; it is not an authorization, health or readiness
 verdict. Missing identities are shown as unavailable rather than described as a
 known additional membership. This remains a read-only super-admin review.
+
+The live **legacy-link** outbound paths now use one exact-number sender resolver
+for scheduled/campaign creation, consent recording and worker preflight. It
+requires an active account, active number, assignment and matching legacy
+provider link; creation rechecks inside its write transaction, and scheduled
+replies refuse a sender identity change between validation and insertion.
+Worker checks remain point-in-time and cannot recall an already-started
+provider request. This strengthens existing owner-scoped behavior only: it does
+not switch to many-to-many membership, secure inbox/media/export routes, revoke
+already delivered messages, or implement shared consent and queued-work policy.
+Full per-number authorization and shared administration remain unfinished.
