@@ -378,3 +378,23 @@ provider history and direct media routes do not use this new download check and
 remain separate unfinished work. A transaction snapshot may outlive a subsequent
 revocation; bytes already returned cannot be recalled. It is not a cutover or
 proof that all content paths enforce assignment.
+
+Live owner-only media preview/download now rechecks every **currently known**
+direct and `message_media` link against a visible message/session and the legacy
+owner's number assignment, in the same database snapshot as the file lookup.
+It fails closed for missing/inconsistent references, deleted messages or
+sessions, ambiguous/unassigned numbers and more than 100 link rows. Inactive
+assigned numbers remain viewable. One inaccessible link denies a reused asset,
+even if another link is accessible. These checks can make existing URLs return
+404 where older data lacks a usable local number. Bytes already read cannot be
+recalled, and the filesystem is not part of the SQLite transaction.
+
+**Important remaining gap:** unlinked media retains the existing owner-only
+preview/download behavior so composers can preview uploads. Existing storage
+cannot prove whether an unlinked item is a fresh draft or historical media
+whose links were removed. Therefore this change alone does not guarantee that
+revoked conversation media is inaccessible. Trusted media provenance and
+retention/link-removal handling are required before sharing or claiming complete
+revocation. `attachmentForSend`, provider imports, inbox/search, notifications
+and shared-user media routes are separate paths and are not authorized by this
+change. No many-to-many access is enabled.

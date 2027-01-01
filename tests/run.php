@@ -996,6 +996,68 @@ $suite->run('Inbox replies send immediately and retain the selected thread and v
     }
 });
 
+$suite->run('legacy linked media previews and downloads recheck owner conversation assignments', function () use ($suite): void {
+    $pdo = phase4Database();
+    $first = insertPhase5InboundMessage($pdo,1,'media-access-one','private','15550002222','15557654321');
+    $second = insertPhase5InboundMessage($pdo,1,'media-access-two','private','15550002222','15550003333');
+    $token = bin2hex(random_bytes(16)); $directory = Paths::path('storage','media','1');
+    if (!is_dir($directory) && !mkdir($directory,0700,true) && !is_dir($directory)) throw new RuntimeException('Media fixture unavailable');
+    $compressed = 'storage/media/1/'.$token.'-compressed.jpg'; $thumb = 'storage/media/1/'.$token.'-thumb.jpg';
+    $path = Paths::path(...explode('/',$compressed)); $thumbPath = Paths::path(...explode('/',$thumb));
+    file_put_contents($path,'image-content'); file_put_contents($thumbPath,'image-thumb');
+    try {
+        $insert = $pdo->prepare("INSERT INTO media (owner_user_id,message_id,original_name,mime_type,extension,original_path,compressed_path,thumbnail_path,original_size,compressed_size,sha256,created_at)
+            VALUES (1,:message,'image.jpg','image/jpeg','jpg',:original,:compressed,:thumb,13,13,'fixture','now')");
+        $insert->execute([':message'=>$first,':original'=>$compressed,':compressed'=>$compressed,':thumb'=>$thumb]); $direct = (int)$pdo->lastInsertId();
+        $insert->execute([':message'=>null,':original'=>$compressed,':compressed'=>$compressed,':thumb'=>$thumb]); $linked = (int)$pdo->lastInsertId();
+        $insert->execute([':message'=>null,':original'=>$compressed,':compressed'=>$compressed,':thumb'=>$thumb]); $draft = (int)$pdo->lastInsertId();
+        $pdo->prepare("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,:message,:media,'now')")->execute([':message'=>$first,':media'=>$linked]);
+        $media = new MediaStorage($pdo);
+        $pdo->exec('PRAGMA query_only=ON');
+        $suite->same('image-thumb',$media->preview(1,$direct)['bytes'] ?? null);
+        $suite->same('image-content',$media->download(1,$linked)['bytes'] ?? null);
+        $suite->same('image-thumb',$media->preview(1,$draft)['bytes'] ?? null); // legacy unlinked upload
+        $suite->same(null,$media->preview(2,$direct));
+        $pdo->beginTransaction();
+        $suite->same('image-content',$media->download(1,$direct)['bytes'] ?? null);
+        $suite->true($pdo->inTransaction()); $pdo->rollBack();
+        $pdo->exec('PRAGMA query_only=OFF');
+        // One inaccessible reference denies the same bytes even if another reference is permitted.
+        $pdo->prepare("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,:message,:media,'now')")->execute([':message'=>$second,':media'=>$linked]);
+        $suite->same(null,$media->preview(1,$linked));
+        $suite->same(null,$media->download(1,$linked));
+        $pdo->prepare('DELETE FROM message_media WHERE message_id=:message AND media_id=:media')->execute([':message'=>$second,':media'=>$linked]);
+        $pdo->exec("UPDATE messages SET deleted_at='now' WHERE id=$first");
+        $suite->same(null,$media->preview(1,$direct));
+        $suite->same(null,$media->download(1,$linked));
+        $pdo->exec("UPDATE messages SET deleted_at=NULL WHERE id=$first; UPDATE sessions_cache SET remote_deleted_at='now' WHERE session_id='phase5-session-media-access-one'");
+        $suite->same(null,$media->preview(1,$direct));
+        $pdo->exec("UPDATE sessions_cache SET remote_deleted_at=NULL WHERE session_id='phase5-session-media-access-one'; DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1");
+        $suite->same(null,$media->preview(1,$direct));
+        $suite->same(null,$media->download(1,$linked));
+        $suite->same('image-thumb',$media->preview(1,$draft)['bytes'] ?? null);
+        $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+            INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+            VALUES ('5557654321','example.invalid','alice','ambiguous',1,'now','now')");
+        $suite->same(null,$media->preview(1,$direct));
+        $pdo->exec("DELETE FROM sms_numbers WHERE ns_number='5557654321'; PRAGMA foreign_keys=OFF;");
+        $pdo->prepare("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,999999,:media,'now')")->execute([':media'=>$linked]);
+        $pdo->exec('PRAGMA foreign_keys=ON');
+        $suite->same(null,$media->preview(1,$linked)); // unresolved message is not treated as a draft
+        $pdo->exec('DELETE FROM message_media WHERE message_id=999999');
+        $suite->same('image-thumb',$media->preview(1,$linked)['bytes'] ?? null);
+        $insertMessage = $pdo->prepare("INSERT INTO messages (owner_user_id,session_id,ns_message_id,direction,occurred_at,created_at,updated_at)
+            VALUES (1,'phase5-session-media-access-one',:name,'inbound','now','now','now')");
+        $insertLink = $pdo->prepare("INSERT INTO message_media (owner_user_id,message_id,media_id,created_at) VALUES (1,:message,:media,'now')");
+        for ($i=0; $i<100; $i++) {
+            $insertMessage->execute([':name'=>'media-cap-'.$i]);
+            $insertLink->execute([':message'=>(int)$pdo->lastInsertId(),':media'=>$direct]);
+        }
+        $suite->same(null,$media->preview(1,$direct)); // 101 references exceeds bound
+        $suite->same(false,$pdo->inTransaction());
+    } finally { @unlink($path); @unlink($thumbPath); }
+});
+
 $suite->run('legacy conversation exports require current owner assignment in one snapshot', function () use ($suite): void {
     $pdo = phase4Database();
     insertPhase5InboundMessage($pdo,1,'export-assigned','private first','15550002222','15557654321');

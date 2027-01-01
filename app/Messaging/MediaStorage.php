@@ -192,6 +192,12 @@ final class MediaStorage
     /** @return array{mime_type: string, bytes: string}|null */
     public function preview(int $ownerId, int $mediaId): ?array
     {
+        return $this->withVisibleMedia($ownerId, $mediaId, fn (): ?array => $this->readPreview($ownerId, $mediaId));
+    }
+
+    /** @return array{mime_type:string,bytes:string}|null */
+    private function readPreview(int $ownerId, int $mediaId): ?array
+    {
         $statement = $this->pdo->prepare('SELECT thumbnail_path FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1');
         $statement->execute([':id' => $mediaId, ':owner_id' => $ownerId]);
         $relativePath = $statement->fetchColumn();
@@ -208,6 +214,12 @@ final class MediaStorage
 
     /** @return array{mime_type: string, bytes: string, filename: string}|null */
     public function download(int $ownerId, int $mediaId): ?array
+    {
+        return $this->withVisibleMedia($ownerId, $mediaId, fn (): ?array => $this->readDownload($ownerId, $mediaId));
+    }
+
+    /** @return array{mime_type:string,bytes:string,filename:string}|null */
+    private function readDownload(int $ownerId, int $mediaId): ?array
     {
         $statement = $this->pdo->prepare(
             'SELECT original_name, mime_type, compressed_path, compressed_size FROM media WHERE id = :id AND owner_user_id = :owner_id LIMIT 1'
@@ -228,6 +240,56 @@ final class MediaStorage
         $stem = pathinfo($name, PATHINFO_FILENAME);
         $filename = substr(trim($stem) !== '' ? $stem : 'image', 0, 120) . '.jpg';
         return ['mime_type' => 'image/jpeg', 'bytes' => $bytes, 'filename' => $filename];
+    }
+
+    /**
+     * Legacy owner-only policy for known message links, not shared access.
+     * All known linked messages must be visible and authorized. Unlinked
+     * uploads retain legacy owner access: old storage has no trusted provenance
+     * to distinguish a draft from media whose links were removed.
+     */
+    private function withVisibleMedia(int $ownerId, int $mediaId, callable $read): ?array
+    {
+        if ($ownerId < 1 || $mediaId < 1) return null;
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) $this->pdo->beginTransaction();
+        try {
+            $owner = $this->pdo->prepare('SELECT 1 FROM media WHERE id=:id AND owner_user_id=:owner');
+            $owner->execute([':id'=>$mediaId, ':owner'=>$ownerId]);
+            $allowed = $owner->fetchColumn() !== false;
+            if ($allowed) {
+                $query = $this->pdo->prepare(
+                    'SELECT m.owner_user_id AS message_owner,m.session_id,m.deleted_at,:direct_owner AS link_owner
+                     FROM media a LEFT JOIN messages m ON m.id=a.message_id
+                     WHERE a.id=:direct_id AND a.message_id IS NOT NULL
+                     UNION ALL
+                     SELECT m.owner_user_id,m.session_id,m.deleted_at,mm.owner_user_id
+                     FROM message_media mm LEFT JOIN messages m ON m.id=mm.message_id
+                     WHERE mm.media_id=:link_id LIMIT 101'
+                );
+                $query->execute([':direct_owner'=>$ownerId, ':direct_id'=>$mediaId, ':link_id'=>$mediaId]);
+                $access = new SharedConversationAccess($this->pdo);
+                $visible = $this->pdo->prepare('SELECT 1 FROM sessions_cache WHERE owner_user_id=:owner AND session_id=:session AND local_deleted_at IS NULL AND remote_deleted_at IS NULL');
+                $count = 0;
+                while ($link = $query->fetch(PDO::FETCH_ASSOC)) {
+                    if (++$count > 100 || (int) $link['link_owner'] !== $ownerId
+                        || (int) $link['message_owner'] !== $ownerId || $link['deleted_at'] !== null
+                        || !is_string($link['session_id']) || $link['session_id'] === '') {
+                        $allowed = false; break;
+                    }
+                    $visible->execute([':owner'=>$ownerId, ':session'=>$link['session_id']]);
+                    if ($visible->fetchColumn() === false || $access->resolve($ownerId, $ownerId, $link['session_id']) === null) {
+                        $allowed = false; break;
+                    }
+                }
+            }
+            $result = $allowed ? $read() : null;
+            if ($owns) $this->pdo->commit();
+            return $result;
+        } catch (Throwable $exception) {
+            if ($owns && $this->pdo->inTransaction()) $this->pdo->rollBack();
+            throw $exception;
+        }
     }
 
     /** @return array{mime_type: string, bytes: string}|null */
