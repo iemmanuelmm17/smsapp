@@ -6590,6 +6590,81 @@ $suite->run('shared archive readiness treats empty archives as vacuous and check
     $suite->same(0, $check->inspect()['visible_inbound_preview_over_bytes']);
 });
 
+$suite->run('fixture discovered withdrawal rejects stale snapshot after concurrent notification enqueue', function () use ($suite): void {
+    $path = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'sms-discovery-race-' . bin2hex(random_bytes(12)) . '.sqlite';
+    $a = null; $b = null; $operation = null; $queue = null;
+    try {
+        $options = [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION, PDO::ATTR_DEFAULT_FETCH_MODE=>PDO::FETCH_ASSOC];
+        $a = new PDO('sqlite:' . $path, null, null, $options);
+        $a->exec('PRAGMA foreign_keys=ON');
+        $suite->same('wal', strtolower((string) $a->query('PRAGMA journal_mode=WAL')->fetchColumn()));
+        $a->exec('PRAGMA busy_timeout=0');
+        (new Migrator())->migrate($a, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        $a->exec("INSERT INTO users (username,email,password_hash,role,status,created_at,updated_at) VALUES
+            ('discovery-admin','admin@example.invalid','hash','super_admin','active','now','now'),
+            ('discovery-user','user@example.invalid','hash','user','active','now','now');
+            INSERT INTO user_ns_links (user_id,ns_user,ns_domain,timezone,created_at,updated_at) VALUES (1,'alice','example.invalid','UTC','now','now');
+            INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at) VALUES ('15557654321','example.invalid','alice','Support',1,'now','now');
+            INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+            INSERT INTO notification_preferences (owner_user_id,email_enabled,created_at,updated_at) VALUES (2,1,'now','now');
+            CREATE TABLE fixture_shared_notification_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, shared_message_id INTEGER NOT NULL REFERENCES shared_messages(id),
+                recipient_user_id INTEGER NOT NULL REFERENCES users(id), status TEXT NOT NULL,
+                claim_token TEXT, created_at TEXT NOT NULL, UNIQUE(shared_message_id,recipient_user_id));
+            INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+                VALUES (1,1,'discovery-race','example.invalid','15557654321','now','now');
+            INSERT INTO shared_messages (conversation_id,ns_message_id,direction,text,occurred_at,created_at,updated_at) VALUES
+                (1,'race-msg-one','inbound','synthetic','2026-01-01T00:00:00Z','now','now'),
+                (1,'race-msg-two','inbound','synthetic','2026-01-01T00:00:01Z','now','now'),
+                (1,'race-msg-three','inbound','synthetic','2026-01-01T00:00:02Z','now','now')");
+        (new SharedAccessProvisioning($a))->grant(1,2,1,[1]);
+        $b = new PDO('sqlite:' . $path, null, null, $options);
+        $b->exec('PRAGMA foreign_keys=ON'); $b->exec('PRAGMA busy_timeout=0');
+        $queue = new SharedArchiveNotificationQueuePrototype($b);
+        $suite->same(1, $queue->enqueue(1));
+        $operation = new \SmsApp\Administration\FixtureSharedWithdrawalReconciliation($a);
+        $audit = (int) $a->query('SELECT COUNT(*) FROM audit_log')->fetchColumn();
+        $a->beginTransaction();
+        $suite->same(1, (int) $a->query('SELECT COUNT(*) FROM fixture_shared_notification_queue')->fetchColumn());
+        $suite->same(1, $queue->enqueue(2)); // committed after A's read snapshot
+        try {
+            $operation->runDiscovered(1,2,1,[1],true);
+            throw new RuntimeException('Expected stale SQLite snapshot write to fail');
+        } catch (PDOException $exception) {
+            $suite->same(5, ((int) ($exception->errorInfo[1] ?? 0)) & 0xff);
+        }
+        $suite->true($a->inTransaction());
+        $a->rollBack(); // retry must start with a new snapshot
+        $suite->same(1, (int) $b->query('SELECT COUNT(*) FROM user_numbers WHERE user_id=2 AND sms_number_id=1')->fetchColumn());
+        $suite->same($audit, (int) $b->query('SELECT COUNT(*) FROM audit_log')->fetchColumn());
+        $suite->same(2, (int) $b->query("SELECT COUNT(*) FROM fixture_shared_notification_queue WHERE status='pending'")->fetchColumn());
+        $b->beginTransaction();
+        $suite->same(['user_id'=>2,'email'=>'user@example.invalid'],
+            (new SharedArchiveNotificationEligibility($b))->recipient(1,2)); // stale eligible snapshot
+        $suite->same(['withdrawal'=>['assignments_removed'=>1,'membership_removed'=>true],
+            'notifications'=>['examined'=>2,'cancelled'=>2,'eligible'=>0,'skipped'=>0], 'sending'=>0,'uncertain'=>0],
+            $operation->runDiscovered(1,2,1,[1],true));
+        try {
+            $queue->enqueue(3);
+            throw new RuntimeException('Expected stale enqueue write to fail');
+        } catch (PDOException $exception) {
+            $suite->same(5, ((int) ($exception->errorInfo[1] ?? 0)) & 0xff);
+        }
+        $suite->true($b->inTransaction());
+        $b->rollBack();
+        $suite->same(0, $queue->enqueue(3)); // fresh eligibility sees withdrawal
+        $suite->same(2, (int) $b->query("SELECT COUNT(*) FROM fixture_shared_notification_queue WHERE status='cancelled'")->fetchColumn());
+        $suite->same(0, $queue->enqueue(1));
+        $suite->same(0, (int) $b->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+        $suite->same([], $b->query('PRAGMA foreign_key_check')->fetchAll());
+    } finally {
+        if ($a instanceof PDO && $a->inTransaction()) $a->rollBack();
+        if ($b instanceof PDO && $b->inTransaction()) $b->rollBack();
+        $operation = null; $queue = null; $a = null; $b = null;
+        @unlink($path . '-wal'); @unlink($path . '-shm'); @unlink($path);
+    }
+});
+
 $suite->run('fixture withdrawal discovers bounded scoped work and refuses partial cancellation', function () use ($suite): void {
     $pdo = phase4Database();
     $pdo->exec("UPDATE users SET role='super_admin' WHERE id=1;

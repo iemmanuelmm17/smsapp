@@ -317,3 +317,13 @@ It cannot prevent or recall actual transport already in progress. Fixture tests
 cover the 100/101 boundary, other recipients and numbers, membership removal,
 invalid references, injected failure and caller rollback; they do not establish
 multi-process delivery safety or readiness for live shared access.
+
+A two-connection WAL fixture now exercises both stale-snapshot interleavings for
+notification discovery: an enqueue committed after the withdrawal snapshot
+forces the stale withdrawal write to fail, and an eligible enqueue snapshot
+predating committed withdrawal fails on its stale write. Rolling back and
+retrying from a fresh snapshot respectively reconciles both discovered rows and
+refuses new ineligible rows. This is one deterministic SQLite interleaving per
+case, not an SMTP test, cross-process stress test, retry implementation or a
+guarantee that in-flight deliveries can be stopped. Caller-owned transactions
+must be rolled back after busy/snapshot errors.
