@@ -38,15 +38,31 @@ final class SharedAccessDirectory
         $owns = !$this->pdo->inTransaction();
         if ($owns) $this->pdo->beginTransaction();
         try {
+            // The same fixed predicates drive both the filter and per-record
+            // explanations, so the UI cannot silently diverge from the query.
+            $membershipReasons = [
+                'Missing account' => 'u.id IS NULL',
+                'Missing identity' => 'i.id IS NULL',
+                'Account not active' => "u.id IS NOT NULL AND u.status <> 'active'",
+                'No matching legacy link' => 'l.user_id IS NULL',
+            ];
+            $assignmentReasons = [
+                'Missing account' => 'u.id IS NULL',
+                'Missing number' => 'n.id IS NULL',
+                'Account not active' => "u.id IS NOT NULL AND u.status <> 'active'",
+                'Number not active' => 'n.id IS NOT NULL AND n.active <> 1',
+                'No matching membership' => 'm.user_id IS NULL',
+            ];
             $membershipsQuery = $this->pdo->prepare(
                 "SELECT m.user_id,m.identity_id,u.username,u.status AS user_status,i.ns_user,i.ns_domain,
-                    CASE WHEN l.user_id IS NOT NULL THEN 1 ELSE 0 END AS legacy_linked
+                    CASE WHEN l.user_id IS NOT NULL THEN 1 ELSE 0 END AS legacy_linked,
+                    " . self::reasonColumns($membershipReasons) . "
                  FROM provider_identity_memberships m
                  LEFT JOIN users u ON u.id=m.user_id
                  LEFT JOIN provider_identities i ON i.id=m.identity_id
                  LEFT JOIN user_ns_links l ON l.user_id=m.user_id AND l.ns_user=i.ns_user AND l.ns_domain=i.ns_domain"
                  . ($search === '' ? ' WHERE 1=1' : " WHERE instr(lower(COALESCE(u.username,'') || ' ' || COALESCE(i.ns_user,'') || '@' || COALESCE(i.ns_domain,'')), :search) > 0")
-                 . ($filter === 'review' ? " AND (u.id IS NULL OR i.id IS NULL OR u.status <> 'active' OR l.user_id IS NULL)" : '')
+                 . ($filter === 'review' ? ' AND (' . self::reasonFilter($membershipReasons) . ')' : '')
                  . ($membershipAfter === null ? '' : ' AND (m.user_id > :user_after OR (m.user_id = :user_equal AND m.identity_id > :identity_after))') .
                  ' ORDER BY m.user_id,m.identity_id LIMIT ' . (self::LIMIT + 1)
             );
@@ -61,14 +77,15 @@ final class SharedAccessDirectory
             $assignmentsQuery = $this->pdo->prepare(
                 "SELECT un.user_id,un.sms_number_id,u.username,u.status AS user_status,
                     n.ns_number,n.label,n.active,n.owner_ns_user,n.ns_domain,
-                    CASE WHEN m.user_id IS NOT NULL THEN 1 ELSE 0 END AS membership_found
+                    CASE WHEN m.user_id IS NOT NULL THEN 1 ELSE 0 END AS membership_found,
+                    " . self::reasonColumns($assignmentReasons) . "
                  FROM user_numbers un
                  LEFT JOIN users u ON u.id=un.user_id
                  LEFT JOIN sms_numbers n ON n.id=un.sms_number_id
                  LEFT JOIN provider_identities i ON i.ns_user=n.owner_ns_user AND i.ns_domain=n.ns_domain
                  LEFT JOIN provider_identity_memberships m ON m.identity_id=i.id AND m.user_id=un.user_id"
                  . ($search === '' ? ' WHERE 1=1' : " WHERE instr(lower(COALESCE(u.username,'') || ' ' || COALESCE(n.ns_number,'') || ' ' || COALESCE(n.label,'') || ' ' || COALESCE(n.owner_ns_user,'') || '@' || COALESCE(n.ns_domain,'')), :search) > 0")
-                 . ($filter === 'review' ? " AND (u.id IS NULL OR n.id IS NULL OR u.status <> 'active' OR n.active <> 1 OR m.user_id IS NULL)" : '')
+                 . ($filter === 'review' ? ' AND (' . self::reasonFilter($assignmentReasons) . ')' : '')
                  . ($assignmentAfter === null ? '' : ' AND (un.user_id > :user_after OR (un.user_id = :user_equal AND un.sms_number_id > :number_after))') .
                  ' ORDER BY un.user_id,un.sms_number_id LIMIT ' . (self::LIMIT + 1)
             );
@@ -80,6 +97,8 @@ final class SharedAccessDirectory
             }
             $assignmentsQuery->execute();
             $assignments = $assignmentsQuery->fetchAll(PDO::FETCH_ASSOC);
+            self::attachReasons($memberships, $membershipReasons);
+            self::attachReasons($assignments, $assignmentReasons);
             $membershipsNext = self::nextCursor($memberships, 'identity_id', $scope);
             $assignmentsNext = self::nextCursor($assignments, 'sms_number_id', $scope);
             if ($owns) $this->pdo->commit();
@@ -89,6 +108,37 @@ final class SharedAccessDirectory
             if ($owns && $this->pdo->inTransaction()) $this->pdo->rollBack();
             throw $exception;
         }
+    }
+
+    /** @param array<string,string> $predicates */
+    private static function reasonColumns(array $predicates): string
+    {
+        $columns = [];
+        foreach (array_values($predicates) as $index => $predicate) {
+            $columns[] = 'CASE WHEN (' . $predicate . ') THEN 1 ELSE 0 END AS review_reason_' . $index;
+        }
+        return implode(', ', $columns);
+    }
+
+    /** @param array<string,string> $predicates */
+    private static function reasonFilter(array $predicates): string
+    {
+        return implode(' OR ', array_map(static fn (string $predicate): string => '(' . $predicate . ')', array_values($predicates)));
+    }
+
+    /** @param list<array<string,mixed>> $rows @param array<string,string> $predicates */
+    private static function attachReasons(array &$rows, array $predicates): void
+    {
+        foreach ($rows as &$row) {
+            $reasons = [];
+            foreach (array_keys($predicates) as $index => $label) {
+                $field = 'review_reason_' . $index;
+                if ((int) $row[$field] === 1) $reasons[] = $label;
+                unset($row[$field]);
+            }
+            $row['review_reasons'] = $reasons;
+        }
+        unset($row);
     }
 
     /** @return array{int,int}|null */

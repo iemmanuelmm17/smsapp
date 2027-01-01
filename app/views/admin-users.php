@@ -82,16 +82,17 @@ $formatSender = static function (string $number): string {
             <div class="button-row"><button class="button button-secondary button-small" type="submit">Apply</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=shared-review')) ?>">Clear</a></div>
         </form>
         <p class="user-admin-section-intro">Search matches username and identity fields in both lists; number and label match assignments only. Search is literal, uses ASCII case folding, and appears in the page URL. Clear the search to see missing-reference records.</p>
-        <p class="user-admin-section-intro">Records to review include missing references, disabled accounts, additional memberships, inactive numbers and assignments without matching memberships. These conditions may be intentional; the filter is not a security or readiness audit. Search can hide records.</p>
+        <p class="user-admin-section-intro">Records to review include missing references, disabled accounts, additional memberships, inactive numbers and assignments without matching memberships. Conditions can overlap and may be intentional. No listed condition does not establish access or readiness; this is not an audit. Search can hide records.</p>
         <h3 id="review-memberships">Identity memberships</h3>
         <p class="user-admin-section-intro">Legacy-linked memberships mirror the current one-to-one link. Other memberships are preparation data and are not active shared inbox permissions.</p>
         <?php if ($reviewMemberships === []): ?><p>No membership records on this page.</p><?php else: ?>
         <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
-            <thead><tr><th scope="col">Account</th><th scope="col">Identity</th><th scope="col">Record</th></tr></thead><tbody>
+            <thead><tr><th scope="col">Account</th><th scope="col">Identity</th><th scope="col">Record</th><th scope="col">Review conditions</th></tr></thead><tbody>
             <?php foreach ($reviewMemberships as $membership): ?>
                 <tr><td data-label="Account"><?= e((string) ($membership['username'] ?? ('Missing account #' . (int) $membership['user_id']))) ?><span class="user-admin-table-subtext"><?= e((string) ($membership['user_status'] ?? 'missing')) ?></span></td>
                     <td data-label="Identity"><?= $membership['ns_user'] !== null && $membership['ns_domain'] !== null ? e((string) $membership['ns_user'] . '@' . (string) $membership['ns_domain']) : e('Missing identity #' . (int) $membership['identity_id']) ?></td>
-                    <td data-label="Record"><?= (int) $membership['legacy_linked'] === 1 ? 'Legacy-linked' : 'Additional membership' ?></td></tr>
+                    <td data-label="Record"><?= $membership['ns_user'] === null || $membership['ns_domain'] === null ? 'Identity unavailable' : ((int) $membership['legacy_linked'] === 1 ? 'Legacy-linked' : 'Additional membership') ?></td>
+                    <td data-label="Review conditions"><?= e(($membership['review_reasons'] ?? []) === [] ? 'None of the listed conditions' : implode('; ', $membership['review_reasons'])) ?></td></tr>
             <?php endforeach; ?></tbody>
         </table></div><?php endif; ?>
         <div class="button-row" aria-label="Membership pages">
@@ -102,12 +103,13 @@ $formatSender = static function (string $number): string {
         <p class="user-admin-section-intro">A matching membership does not establish effective access. Inactive numbers and accounts are included.</p>
         <?php if ($reviewAssignments === []): ?><p>No assignment records on this page.</p><?php else: ?>
         <div class="table-wrap user-admin-number-table-wrap"><table class="data-table report-data-table user-admin-number-table">
-            <thead><tr><th scope="col">Account</th><th scope="col">Number</th><th scope="col">Provider identity</th><th scope="col">Membership record</th></tr></thead><tbody>
+            <thead><tr><th scope="col">Account</th><th scope="col">Number</th><th scope="col">Provider identity</th><th scope="col">Membership record</th><th scope="col">Review conditions</th></tr></thead><tbody>
             <?php foreach ($reviewAssignments as $assignment): ?>
                 <tr><td data-label="Account"><?= e((string) ($assignment['username'] ?? ('Missing account #' . (int) $assignment['user_id']))) ?><span class="user-admin-table-subtext"><?= e((string) ($assignment['user_status'] ?? 'missing')) ?></span></td>
                     <td data-label="Number"><?= $assignment['ns_number'] !== null ? e($formatSender((string) $assignment['ns_number'])) : e('Missing number #' . (int) $assignment['sms_number_id']) ?><span class="user-admin-table-subtext"><?= $assignment['active'] === null ? 'missing' : ((int) $assignment['active'] === 1 ? 'active' : 'inactive') ?></span></td>
                     <td data-label="Provider identity"><?= $assignment['owner_ns_user'] !== null && $assignment['ns_domain'] !== null ? e((string) $assignment['owner_ns_user'] . '@' . (string) $assignment['ns_domain']) : 'Unavailable' ?></td>
-                    <td data-label="Membership record"><?= (int) $assignment['membership_found'] === 1 ? 'Present' : 'Missing' ?></td></tr>
+                    <td data-label="Membership record"><?= (int) $assignment['membership_found'] === 1 ? 'Present' : 'Missing' ?></td>
+                    <td data-label="Review conditions"><?= e(($assignment['review_reasons'] ?? []) === [] ? 'None of the listed conditions' : implode('; ', $assignment['review_reasons'])) ?></td></tr>
             <?php endforeach; ?></tbody>
         </table></div><?php endif; ?>
         <div class="button-row" aria-label="Assignment pages">

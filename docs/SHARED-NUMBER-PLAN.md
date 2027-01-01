@@ -341,3 +341,10 @@ Both lists retain independent keyset pagination with filter-scoped cursors;
 changing filters resets pagination and existing unfiltered cursors remain
 compatible. This is not a complete integrity or access audit and does not
 change permissions, activate sharing, or verify provider authorization.
+
+Each displayed membership and assignment now lists the stored-record conditions
+behind the review filter, including overlapping conditions. The list and filter
+use the same predicates. “None of the listed conditions” means only that these
+specific checks did not match; it is not an authorization, health or readiness
+verdict. Missing identities are shown as unavailable rather than described as a
+known additional membership. This remains a read-only super-admin review.

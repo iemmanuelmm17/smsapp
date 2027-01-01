@@ -9246,9 +9246,18 @@ $suite->run('shared access review displays stored records without granting share
     $suite->same(0, (int) $result['assignments'][2]['membership_found']);
     $suite->same(null, $result['memberships'][2]['username']);
     $suite->same(null, $result['assignments'][3]['ns_number']);
+    $suite->same([], $result['memberships'][0]['review_reasons']);
+    $suite->same(['Account not active','No matching legacy link'], $result['memberships'][1]['review_reasons']);
+    $suite->same(['Missing account','Missing identity','No matching legacy link'], $result['memberships'][2]['review_reasons']);
+    $suite->same([], $result['assignments'][0]['review_reasons']);
+    $suite->same(['Account not active'], $result['assignments'][1]['review_reasons']);
+    $suite->same(['Account not active','Number not active','No matching membership'], $result['assignments'][2]['review_reasons']);
+    $suite->same(['Missing account','Missing number','No matching membership'], $result['assignments'][3]['review_reasons']);
+
     $review = $directory->inspect(null,null,'','review');
     $suite->same(2, count($review['memberships']));
     $suite->same(3, count($review['assignments']));
+    foreach (array_merge($review['memberships'], $review['assignments']) as $row) $suite->true($row['review_reasons'] !== []);
     $suite->same(999, (int) $review['memberships'][1]['user_id']);
     $suite->same(999, (int) $review['assignments'][2]['user_id']);
     $suite->same(1, count($directory->inspect(null,null,'review-user','review')['memberships']));
@@ -9289,6 +9298,11 @@ $suite->run('shared access review displays stored records without granting share
         $suite->true(str_contains($response->body, 'Missing account #999'));
         $suite->true(str_contains($response->body, 'Missing identity #999'));
         $suite->true(str_contains($response->body, 'Missing number #999'));
+        $suite->true(str_contains($response->body, 'Account not active; Number not active; No matching membership'));
+        $suite->true(str_contains($response->body, 'Missing account; Missing identity; No matching legacy link'));
+        $suite->true(str_contains($response->body, 'Identity unavailable'));
+        $suite->true(str_contains($response->body, 'None of the listed conditions'));
+
         $suite->true(!str_contains($response->body, 'id="managed-users"'));
         $suite->true(!str_contains($response->body, 'id="sender-numbers"'));
         $searchRequest = new Request('GET','/admin/users', ['tab'=>'shared-review','review_search'=>'<review-user>'], [], [], '127.0.0.1','test');
