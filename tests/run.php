@@ -7823,6 +7823,35 @@ $suite->run('shared sync writer refuses backfilled legacy timestamps with unknow
     $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
 });
 
+$suite->run('dormant shared SMS writer refuses updates to tombstoned messages atomically', function () use ($suite): void {
+    $pdo = phase4Database();
+    $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();
+    $pdo->exec("INSERT INTO shared_conversations (identity_id,sms_number_id,provider_session_id,ns_domain,smsani,created_at,updated_at)
+        VALUES ($identity,1,'sync-tombstone','example.invalid','15557654321','now','now')");
+    $writer = new SharedSyncWriter($pdo);
+    $event = ['message_id'=>'deleted-snapshot','direction'=>'inbound','type'=>'sms','text'=>'private original',
+        'from_num'=>'15550002222','to_num'=>'15557654321','status'=>'received','status_raw'=>'received',
+        'occurred_at'=>'2026-01-01T00:00:00Z','observed_at'=>'2026-01-01T00:00:01Z'];
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-tombstone','15557654321',$event));
+    $pdo->exec("UPDATE shared_messages SET deleted_at='2026-01-02T00:00:00Z' WHERE ns_message_id='deleted-snapshot'");
+    $beforeMessage = $pdo->query("SELECT * FROM shared_messages WHERE ns_message_id='deleted-snapshot'")->fetch(PDO::FETCH_ASSOC);
+    $beforeConversation = $pdo->query('SELECT * FROM shared_conversations WHERE id=1')->fetch(PDO::FETCH_ASSOC);
+    $new = $event; $new['observed_at']='2026-01-03T00:00:00Z'; $new['text']='must not overwrite';
+    $old = $event; $old['observed_at']='2025-12-31T00:00:00Z';
+    foreach ([$event,$new,$old] as $snapshot) {
+        $suite->throws(static fn () => $writer->applyMessage($identity,'sync-tombstone','15557654321',$snapshot));
+        $suite->same(false, $pdo->inTransaction());
+        $suite->same($beforeMessage, $pdo->query("SELECT * FROM shared_messages WHERE ns_message_id='deleted-snapshot'")->fetch(PDO::FETCH_ASSOC));
+        $suite->same($beforeConversation, $pdo->query('SELECT * FROM shared_conversations WHERE id=1')->fetch(PDO::FETCH_ASSOC));
+    }
+    $later = $event; $later['message_id']='separate-active'; $later['occurred_at']='2026-01-04T00:00:00Z'; $later['observed_at']='2026-01-04T00:00:01Z';
+    $suite->same('inserted', $writer->applyMessage($identity,'sync-tombstone','15557654321',$later));
+    $suite->same($beforeMessage, $pdo->query("SELECT * FROM shared_messages WHERE ns_message_id='deleted-snapshot'")->fetch(PDO::FETCH_ASSOC));
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+    $suite->same(0, (int) $pdo->query('SELECT COUNT(*) FROM smtp_notifications')->fetchColumn());
+    $suite->same([], $pdo->query('PRAGMA foreign_key_check')->fetchAll());
+});
+
 $suite->run('dormant shared SMS writer handles duplicate stale and isolated events without modifying legacy data', function () use ($suite): void {
     $pdo = phase4Database();
     $identity = (int) $pdo->query("SELECT id FROM provider_identities WHERE ns_user='alice'")->fetchColumn();

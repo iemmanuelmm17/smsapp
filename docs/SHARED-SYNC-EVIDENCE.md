@@ -129,3 +129,11 @@ that sample. These event counts may not represent distinct messages, and the
 cache can be stale or derived from webhook input. The mixed result does not
 establish whether `dialed` means local or remote, or justify reconstructing
 missing sender fields.
+
+The dormant SMS writer now refuses any snapshot for a shared message already
+marked deleted, including stale and duplicate snapshots. This preserves the
+existing tombstone and hidden message fields until deletion provenance,
+provider events and restoration semantics are defined. The check is limited to
+the experimental writer; it is not a deletion sync implementation and does
+not alter legacy webhooks, infer a provider deletion, clean up media or enable
+shared sync.

@@ -57,6 +57,10 @@ final class SharedSyncWriter
             }
             $fields = ['direction','type','text','from_num','to_num','status','status_raw'];
             if (is_array($existing)) {
+                // Deletion provenance and restoration semantics are unresolved.
+                // Refuse all snapshots for a tombstoned message, including
+                // duplicates and stale updates; never mutate hidden history.
+                if ($existing['deleted_at'] !== null) throw new RuntimeException('Deleted message reconciliation is not supported.');
                 // Backfill preserves a legacy receipt-time status_updated_at,
                 // which is not a provider ordering timestamp. Never compare it.
                 if ($existing['legacy_message_id'] !== null) throw new RuntimeException('Legacy message ordering provenance is unknown.');
