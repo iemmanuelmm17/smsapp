@@ -330,3 +330,14 @@ refuses new ineligible rows. This is one deterministic SQLite interleaving per
 case, not an SMTP test, cross-process stress test, retry implementation or a
 guarantee that in-flight deliveries can be stopped. Caller-owned transactions
 must be rolled back after busy/snapshot errors.
+
+The super-admin read-only shared-access review offers an optional “Records to
+review” filter. Memberships are included for missing account/identity, disabled
+account or no exact legacy link; assignments for missing account/number,
+disabled account, inactive number or missing matching membership. These are
+stored-record conditions, not necessarily errors; some are intentional, and
+other problems are not detected. Search and filter combine and may hide rows.
+Both lists retain independent keyset pagination with filter-scoped cursors;
+changing filters resets pagination and existing unfiltered cursors remain
+compatible. This is not a complete integrity or access audit and does not
+change permissions, activate sharing, or verify provider authorization.

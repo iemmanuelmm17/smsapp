@@ -18,17 +18,23 @@ final class SharedAccessDirectory
      * Independently page by stable (user ID, identity/number ID) keys. Each call
      * reads one snapshot, but later pages may reflect concurrent changes.
      * Searches are literal with SQLite ASCII case folding; filtered cursors are
-     * bound to the normalized search. Cursors are not authorization tokens.
+     * bound to the normalized search and filter. Cursors are not authorization tokens.
      * @return array{memberships:list<array<string,mixed>>,memberships_next:?string,assignments:list<array<string,mixed>>,assignments_next:?string}
      */
-    public function inspect(?string $membershipCursor = null, ?string $assignmentCursor = null, string $search = ''): array
+    public function inspect(?string $membershipCursor = null, ?string $assignmentCursor = null, string $search = '', string $filter = 'all'): array
     {
         if (strlen($search) > 128 || preg_match('//u', $search) !== 1 || preg_match('/[\x00-\x1f\x7f]/', $search) === 1) {
             throw new HttpException(400, 'invalid_shared_review_search', 'Enter a valid shared access search.');
         }
+        if (!in_array($filter, ['all','review'], true)) {
+            throw new HttpException(400, 'invalid_shared_review_filter', 'Choose a valid shared access filter.');
+        }
         $search = strtolower(trim($search));
-        $membershipAfter = self::parseCursor($membershipCursor, $search);
-        $assignmentAfter = self::parseCursor($assignmentCursor, $search);
+        // Retain existing all-mode cursor compatibility; the NUL prefix cannot
+        // occur in a validated search and separates filtered cursor scopes.
+        $scope = $filter === 'all' ? $search : "\0review\0" . $search;
+        $membershipAfter = self::parseCursor($membershipCursor, $scope);
+        $assignmentAfter = self::parseCursor($assignmentCursor, $scope);
         $owns = !$this->pdo->inTransaction();
         if ($owns) $this->pdo->beginTransaction();
         try {
@@ -40,6 +46,7 @@ final class SharedAccessDirectory
                  LEFT JOIN provider_identities i ON i.id=m.identity_id
                  LEFT JOIN user_ns_links l ON l.user_id=m.user_id AND l.ns_user=i.ns_user AND l.ns_domain=i.ns_domain"
                  . ($search === '' ? ' WHERE 1=1' : " WHERE instr(lower(COALESCE(u.username,'') || ' ' || COALESCE(i.ns_user,'') || '@' || COALESCE(i.ns_domain,'')), :search) > 0")
+                 . ($filter === 'review' ? " AND (u.id IS NULL OR i.id IS NULL OR u.status <> 'active' OR l.user_id IS NULL)" : '')
                  . ($membershipAfter === null ? '' : ' AND (m.user_id > :user_after OR (m.user_id = :user_equal AND m.identity_id > :identity_after))') .
                  ' ORDER BY m.user_id,m.identity_id LIMIT ' . (self::LIMIT + 1)
             );
@@ -61,6 +68,7 @@ final class SharedAccessDirectory
                  LEFT JOIN provider_identities i ON i.ns_user=n.owner_ns_user AND i.ns_domain=n.ns_domain
                  LEFT JOIN provider_identity_memberships m ON m.identity_id=i.id AND m.user_id=un.user_id"
                  . ($search === '' ? ' WHERE 1=1' : " WHERE instr(lower(COALESCE(u.username,'') || ' ' || COALESCE(n.ns_number,'') || ' ' || COALESCE(n.label,'') || ' ' || COALESCE(n.owner_ns_user,'') || '@' || COALESCE(n.ns_domain,'')), :search) > 0")
+                 . ($filter === 'review' ? " AND (u.id IS NULL OR n.id IS NULL OR u.status <> 'active' OR n.active <> 1 OR m.user_id IS NULL)" : '')
                  . ($assignmentAfter === null ? '' : ' AND (un.user_id > :user_after OR (un.user_id = :user_equal AND un.sms_number_id > :number_after))') .
                  ' ORDER BY un.user_id,un.sms_number_id LIMIT ' . (self::LIMIT + 1)
             );
@@ -72,8 +80,8 @@ final class SharedAccessDirectory
             }
             $assignmentsQuery->execute();
             $assignments = $assignmentsQuery->fetchAll(PDO::FETCH_ASSOC);
-            $membershipsNext = self::nextCursor($memberships, 'identity_id', $search);
-            $assignmentsNext = self::nextCursor($assignments, 'sms_number_id', $search);
+            $membershipsNext = self::nextCursor($memberships, 'identity_id', $scope);
+            $assignmentsNext = self::nextCursor($assignments, 'sms_number_id', $scope);
             if ($owns) $this->pdo->commit();
             return ['memberships'=>$memberships, 'memberships_next'=>$membershipsNext,
                 'assignments'=>$assignments, 'assignments_next'=>$assignmentsNext];

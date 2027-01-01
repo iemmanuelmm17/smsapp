@@ -41,7 +41,14 @@ final class UserAdminController
         $reactivate = filter_var($request->query['reactivate'] ?? null, FILTER_VALIDATE_INT);
         $reviewCursors = ['memberships' => null, 'assignments' => null];
         $reviewSearch = '';
+        $reviewFilter = 'all';
         if ($tab === 'shared-review') {
+            if (array_key_exists('review_filter', $request->query)) {
+                if (!is_string($request->query['review_filter']) || !in_array($request->query['review_filter'], ['all', 'review'], true)) {
+                    throw new HttpException(400, 'invalid_shared_review_filter', 'Choose a valid shared access filter.');
+                }
+                $reviewFilter = $request->query['review_filter'];
+            }
             if (array_key_exists('review_search', $request->query)) {
                 if (!is_string($request->query['review_search'])) {
                     throw new HttpException(400, 'invalid_shared_review_search', 'Enter a valid shared access search.');
@@ -57,7 +64,7 @@ final class UserAdminController
                 }
             }
         }
-        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request), $reviewCursors, $reviewSearch);
+        return $this->render($actor, [], [], 200, $tab, $reactivate === false ? 0 : (int) $reactivate, $this->senderFilters($request), $reviewCursors, $reviewSearch, $reviewFilter);
     }
 
     public function create(Request $request): Response
@@ -476,7 +483,7 @@ final class UserAdminController
         return Response::redirect('/admin/users?tab=senders');
     }
 
-    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = [], array $reviewCursors = [], string $reviewSearch = ''): Response
+    private function render(array $actor, array $errors, array $input, int $status = 200, string $tab = 'users', int $reactivate = 0, array $filters = [], array $reviewCursors = [], string $reviewSearch = '', string $reviewFilter = 'all'): Response
     {
         $statement = $this->pdo->query(
             'SELECT u.id, u.username, u.email, u.role, u.status, u.timezone, u.created_at,
@@ -506,10 +513,11 @@ final class UserAdminController
             'linkedUsers' => $linkedUsers,
             'smsNumbers' => $smsNumbers,
             'sharedAccessReview' => $tab === 'shared-review'
-                ? (new SharedAccessDirectory($this->pdo))->inspect($reviewCursors['memberships'] ?? null, $reviewCursors['assignments'] ?? null, $reviewSearch)
+                ? (new SharedAccessDirectory($this->pdo))->inspect($reviewCursors['memberships'] ?? null, $reviewCursors['assignments'] ?? null, $reviewSearch, $reviewFilter)
                 : null,
             'reviewCursors' => $reviewCursors,
             'reviewSearch' => trim($reviewSearch),
+            'reviewFilter' => $reviewFilter,
             'userFormValues' => $formValues,
             'timezones' => DateTimeZone::listIdentifiers(),
         ]);

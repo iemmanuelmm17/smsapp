@@ -17,9 +17,11 @@ $reviewMemberships = is_array($sharedAccessReview['memberships'] ?? null) ? $sha
 $reviewAssignments = is_array($sharedAccessReview['assignments'] ?? null) ? $sharedAccessReview['assignments'] : [];
 $reviewCursors = is_array($reviewCursors ?? null) ? $reviewCursors : [];
 $reviewSearch = is_string($reviewSearch ?? null) ? $reviewSearch : '';
-$reviewUrl = static function (?string $membership, ?string $assignment, string $fragment) use ($reviewSearch): string {
+$reviewFilter = ($reviewFilter ?? 'all') === 'review' ? 'review' : 'all';
+$reviewUrl = static function (?string $membership, ?string $assignment, string $fragment) use ($reviewSearch, $reviewFilter): string {
     $params = ['tab' => 'shared-review'];
     if ($reviewSearch !== '') $params['review_search'] = $reviewSearch;
+    if ($reviewFilter !== 'all') $params['review_filter'] = $reviewFilter;
     if ($membership !== null && $membership !== '') $params['membership_after'] = $membership;
     if ($assignment !== null && $assignment !== '') $params['assignment_after'] = $assignment;
     return app_url('/admin/users?' . http_build_query($params, '', '&', PHP_QUERY_RFC3986) . '#' . $fragment);
@@ -76,9 +78,11 @@ $formatSender = static function (string $number): string {
         <form action="<?= e(app_url('/admin/users')) ?>" method="get" class="user-admin-sender-search" role="search" aria-label="Search shared access records">
             <input type="hidden" name="tab" value="shared-review">
             <div class="field"><label for="shared-review-search">Search records</label><input type="search" id="shared-review-search" name="review_search" maxlength="128" value="<?= e($reviewSearch) ?>" placeholder="Username, identity, number, or label"></div>
-            <div class="button-row"><button class="button button-secondary button-small" type="submit">Search</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=shared-review')) ?>">Clear</a></div>
+            <div class="field"><label for="shared-review-filter">Record filter</label><select id="shared-review-filter" name="review_filter"><option value="all"<?= $reviewFilter === 'all' ? ' selected' : '' ?>>All records</option><option value="review"<?= $reviewFilter === 'review' ? ' selected' : '' ?>>Records to review</option></select></div>
+            <div class="button-row"><button class="button button-secondary button-small" type="submit">Apply</button><a class="button button-quiet button-small" href="<?= e(app_url('/admin/users?tab=shared-review')) ?>">Clear</a></div>
         </form>
         <p class="user-admin-section-intro">Search matches username and identity fields in both lists; number and label match assignments only. Search is literal, uses ASCII case folding, and appears in the page URL. Clear the search to see missing-reference records.</p>
+        <p class="user-admin-section-intro">Records to review include missing references, disabled accounts, additional memberships, inactive numbers and assignments without matching memberships. These conditions may be intentional; the filter is not a security or readiness audit. Search can hide records.</p>
         <h3 id="review-memberships">Identity memberships</h3>
         <p class="user-admin-section-intro">Legacy-linked memberships mirror the current one-to-one link. Other memberships are preparation data and are not active shared inbox permissions.</p>
         <?php if ($reviewMemberships === []): ?><p>No membership records on this page.</p><?php else: ?>

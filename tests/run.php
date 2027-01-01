@@ -9246,6 +9246,14 @@ $suite->run('shared access review displays stored records without granting share
     $suite->same(0, (int) $result['assignments'][2]['membership_found']);
     $suite->same(null, $result['memberships'][2]['username']);
     $suite->same(null, $result['assignments'][3]['ns_number']);
+    $review = $directory->inspect(null,null,'','review');
+    $suite->same(2, count($review['memberships']));
+    $suite->same(3, count($review['assignments']));
+    $suite->same(999, (int) $review['memberships'][1]['user_id']);
+    $suite->same(999, (int) $review['assignments'][2]['user_id']);
+    $suite->same(1, count($directory->inspect(null,null,'review-user','review')['memberships']));
+    $suite->throws(static fn () => $directory->inspect(null,null,'','all OR 1=1'));
+
     $matched = $directory->inspect(null,null,'review-user');
     $suite->same(1, count($matched['memberships']));
     $suite->same(2, count($matched['assignments']));
@@ -9284,6 +9292,12 @@ $suite->run('shared access review displays stored records without granting share
         $suite->true(!str_contains($response->body, 'id="managed-users"'));
         $suite->true(!str_contains($response->body, 'id="sender-numbers"'));
         $searchRequest = new Request('GET','/admin/users', ['tab'=>'shared-review','review_search'=>'<review-user>'], [], [], '127.0.0.1','test');
+        $filterResponse = $controller->index(new Request('GET','/admin/users', ['tab'=>'shared-review','review_filter'=>'review'], [], [], '127.0.0.1','test'));
+        $suite->true(str_contains($filterResponse->body, 'value="review" selected'));
+        $suite->true(str_contains($filterResponse->body, 'Missing account #999'));
+        foreach ([['review'], 'review OR 1=1', ''] as $badFilter) {
+            $suite->throws(static fn () => $controller->index(new Request('GET','/admin/users', ['tab'=>'shared-review','review_filter'=>$badFilter], [], [], '127.0.0.1','test')));
+        }
         $searchResponse = $controller->index($searchRequest);
         $suite->true(str_contains($searchResponse->body, 'value="&lt;review-user&gt;"'));
         $suite->true(!str_contains($searchResponse->body, '<review-user>'));
@@ -9310,6 +9324,7 @@ $suite->run('shared access review displays stored records without granting share
         $nonAdmin = new UserAdminController($pdo,new Auth($pdo,new Csrf()),new PasswordHasher(),$view,'Test');
         $suite->throws(static fn () => $nonAdmin->index($request));
         $suite->throws(static fn () => $nonAdmin->index($paged));
+        $suite->throws(static fn () => $nonAdmin->index(new Request('GET','/admin/users',['tab'=>'shared-review','review_filter'=>'review'],[],[],'127.0.0.1','test')));
     } finally { $_SESSION = $saved; }
 });
 
@@ -9378,6 +9393,22 @@ $suite->run('shared access review independently pages stable keys and rejects ma
     ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
     $suite->true(str_contains($html, 'review_search=review-cap-'));
     $suite->true(str_contains($html, 'membership_after=200%3A2~'));
+    $pdo->exec("UPDATE users SET status='disabled' WHERE id<>1");
+    $review = $directory->inspect(null,null,'','review');
+    $suite->same(200, count($review['memberships']));
+    $suite->same(200, count($review['assignments']));
+    $suite->true(is_string($review['memberships_next']));
+    $suite->true(is_string($review['assignments_next']));
+    $suite->same(1, count($directory->inspect($review['memberships_next'],null,'','review')['memberships']));
+    $suite->same(1, count($directory->inspect(null,$review['assignments_next'],'','review')['assignments']));
+    $suite->throws(static fn () => $directory->inspect($review['memberships_next'],null));
+    $suite->throws(static fn () => $directory->inspect('200:1',null,'','review'));
+    $suite->throws(static fn () => $directory->inspect($review['memberships_next'],null,'review-cap-','review'));
+    $sharedAccessReview = $review; $reviewCursors = []; $reviewSearch = ''; $reviewFilter = 'review';
+    ob_start(); require dirname(__DIR__) . '/app/views/admin-users.php'; $html = (string) ob_get_clean();
+    $suite->true(str_contains($html, 'review_filter=review'));
+    $suite->true(str_contains($html, 'value="review" selected'));
+
 
 });
 
