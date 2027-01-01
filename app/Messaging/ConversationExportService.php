@@ -25,16 +25,22 @@ final class ConversationExportService
         if ($ownerId < 1 || $sessionId === '' || strlen($sessionId) > 255) {
             throw new HttpException(404, 'conversation_not_found', 'The conversation could not be found.');
         }
-        $session = $this->findSession($ownerId, $sessionId);
-        if ($session === null) {
-            throw new HttpException(404, 'conversation_not_found', 'The conversation could not be found.');
-        }
-        $messages = $this->messages($ownerId, $sessionId, null, self::MAX_MESSAGES + 1);
-        if (count($messages) > self::MAX_MESSAGES) {
-            throw new HttpException(413, 'conversation_export_too_large', 'This conversation is too large to export in one file. Use a smaller conversation or export fewer messages.');
-        }
-        $this->guardTextSize($messages);
-        return $this->snapshot($session, $messages);
+        // Read assignment, session and content in one snapshot. Existing
+        // routes remain owner-scoped; this does not enable sharing. A snapshot
+        // cannot be recalled after it has left the database.
+        return $this->inReadSnapshot(function () use ($ownerId, $sessionId): array {
+            $grant = (new SharedConversationAccess($this->pdo))->resolve($ownerId, $ownerId, $sessionId);
+            $session = $grant === null ? null : $this->findSession($ownerId, $sessionId);
+            if ($session === null) {
+                throw new HttpException(404, 'conversation_not_found', 'The conversation could not be found.');
+            }
+            $messages = $this->messages($ownerId, $sessionId, null, self::MAX_MESSAGES + 1);
+            if (count($messages) > self::MAX_MESSAGES) {
+                throw new HttpException(413, 'conversation_export_too_large', 'This conversation is too large to export in one file. Use a smaller conversation or export fewer messages.');
+            }
+            $this->guardTextSize($messages);
+            return $this->snapshot($session, $messages);
+        });
     }
 
     /** Notification snapshot anchored to the inbound message plus at most six earlier messages. */
@@ -178,28 +184,45 @@ final class ConversationExportService
             throw new HttpException(422, 'conversation_export_selection_limit', 'Select between 1 and 20 conversations for one ZIP download.');
         }
 
-        $entries = [];
-        $inputBytes = 0;
-        $extension = $format === 'text' ? 'txt' : $format;
-        foreach ($ids as $sessionId) {
-            $snapshot = $this->conversation($ownerId, $sessionId);
-            $bytes = match ($format) {
-                'text' => $this->text($snapshot, $publicUrl),
-                'csv' => $this->csv($snapshot, $publicUrl),
-                'pdf' => $this->pdf($snapshot, $publicUrl),
-            };
-            $inputBytes += strlen($bytes);
-            if ($inputBytes > self::MAX_ZIP_INPUT_BYTES) {
-                throw new HttpException(413, 'conversation_zip_too_large', 'The selected conversations exceed the bulk export size limit. Download fewer conversations.');
+        return $this->inReadSnapshot(function () use ($ownerId, $ids, $format, $publicUrl): array {
+            $entries = [];
+            $inputBytes = 0;
+            $extension = $format === 'text' ? 'txt' : $format;
+            foreach ($ids as $sessionId) {
+                $snapshot = $this->conversation($ownerId, $sessionId);
+                $bytes = match ($format) {
+                    'text' => $this->text($snapshot, $publicUrl),
+                    'csv' => $this->csv($snapshot, $publicUrl),
+                    'pdf' => $this->pdf($snapshot, $publicUrl),
+                };
+                $inputBytes += strlen($bytes);
+                if ($inputBytes > self::MAX_ZIP_INPUT_BYTES) {
+                    throw new HttpException(413, 'conversation_zip_too_large', 'The selected conversations exceed the bulk export size limit. Download fewer conversations.');
+                }
+                $entryName = 'conversation-' . (int) $snapshot['session']['id'] . '.' . $extension;
+                $entries[] = ['name' => $entryName, 'bytes' => $bytes];
             }
-            $entryName = 'conversation-' . (int) $snapshot['session']['id'] . '.' . $extension;
-            $entries[] = ['name' => $entryName, 'bytes' => $bytes];
+            $zip = $this->buildZip($entries);
+            if (strlen($zip) > self::MAX_ZIP_OUTPUT_BYTES) {
+                throw new HttpException(413, 'conversation_zip_too_large', 'The bulk export exceeds the download size limit. Download fewer conversations.');
+            }
+            return ['bytes' => $zip, 'filename' => 'conversations-' . gmdate('Ymd-His') . '.zip'];
+        });
+    }
+
+    /** Keep authorization and all selected data on the caller's snapshot. */
+    private function inReadSnapshot(callable $action): mixed
+    {
+        $owns = !$this->pdo->inTransaction();
+        if ($owns) $this->pdo->beginTransaction();
+        try {
+            $result = $action();
+            if ($owns) $this->pdo->commit();
+            return $result;
+        } catch (\Throwable $exception) {
+            if ($owns && $this->pdo->inTransaction()) $this->pdo->rollBack();
+            throw $exception;
         }
-        $zip = $this->buildZip($entries);
-        if (strlen($zip) > self::MAX_ZIP_OUTPUT_BYTES) {
-            throw new HttpException(413, 'conversation_zip_too_large', 'The bulk export exceeds the download size limit. Download fewer conversations.');
-        }
-        return ['bytes' => $zip, 'filename' => 'conversations-' . gmdate('Ymd-His') . '.zip'];
     }
 
     /** @return array<string,mixed>|null */

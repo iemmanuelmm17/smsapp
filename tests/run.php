@@ -996,6 +996,44 @@ $suite->run('Inbox replies send immediately and retain the selected thread and v
     }
 });
 
+$suite->run('legacy conversation exports require current owner assignment in one snapshot', function () use ($suite): void {
+    $pdo = phase4Database();
+    insertPhase5InboundMessage($pdo,1,'export-assigned','private first','15550002222','15557654321');
+    insertPhase5InboundMessage($pdo,1,'export-unassigned','private second','15550002222','15550003333');
+    $exports = new ConversationExportService($pdo);
+    $one = 'phase5-session-export-assigned'; $two = 'phase5-session-export-unassigned';
+    $pdo->exec('PRAGMA query_only=ON');
+    $snapshot = $exports->conversation(1,$one);
+    $suite->same('private first',$snapshot['messages'][0]['text']);
+    $suite->same(false,$pdo->inTransaction());
+    $suite->throws(static fn () => $exports->conversation(1,$two));
+    $suite->throws(static fn () => $exports->conversation(2,$one));
+    $suite->throws(static fn () => $exports->zip(1,[$one,$two],'text'));
+    $suite->same(false,$pdo->inTransaction());
+    $pdo->beginTransaction();
+    $suite->same('private first',$exports->conversation(1,$one)['messages'][0]['text']);
+    $suite->throws(static fn () => $exports->zip(1,[$one,$two],'csv'));
+    $suite->true($pdo->inTransaction());
+    $pdo->rollBack();
+    $pdo->exec('PRAGMA query_only=OFF');
+    $pdo->exec('UPDATE sms_numbers SET active=0 WHERE id=1');
+    $suite->same('private first',$exports->conversation(1,$one)['messages'][0]['text']); // inactive remains viewable
+    $pdo->exec('DELETE FROM user_numbers WHERE user_id=1 AND sms_number_id=1');
+    try {
+        $exports->conversation(1,$one);
+        throw new RuntimeException('Expected revoked access to fail');
+    } catch (HttpException $e) { $suite->same(404,$e->status); $suite->same('conversation_not_found',$e->publicCode); }
+    $suite->throws(static fn () => $exports->zip(1,[$one],'text'));
+    $pdo->exec("INSERT INTO user_numbers (user_id,sms_number_id,assigned_at) VALUES (1,1,'now');
+        UPDATE sessions_cache SET smsani='' WHERE session_id='phase5-session-export-assigned'");
+    $suite->throws(static fn () => $exports->conversation(1,$one));
+    $pdo->exec("UPDATE sessions_cache SET smsani='15557654321' WHERE session_id='phase5-session-export-assigned';
+        INSERT INTO sms_numbers (ns_number,ns_domain,owner_ns_user,label,active,created_at,updated_at)
+        VALUES ('5557654321','example.invalid','alice','duplicate',1,'now','now')");
+    $suite->throws(static fn () => $exports->conversation(1,$one));
+    $suite->same(2, (int) $pdo->query('SELECT COUNT(*) FROM messages')->fetchColumn());
+});
+
 $suite->run('Phase 7 opt-in notifications include seven chronological messages and private conversation exports', function () use ($suite): void {
     $pdo = phase4Database();
     $now = '2026-12-15T00:00:00Z';

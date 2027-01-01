@@ -359,3 +359,22 @@ provider request. This strengthens existing owner-scoped behavior only: it does
 not switch to many-to-many membership, secure inbox/media/export routes, revoke
 already delivered messages, or implement shared consent and queued-work policy.
 Full per-number authorization and shared administration remain unfinished.
+
+Live owner-scoped conversation downloads (including each item in a ZIP) now
+require the existing legacy conversation access check: active account, exact
+legacy identity/membership, explicit number assignment and an unambiguous
+normalized cached local number. An inactive but assigned number remains
+viewable. Authorization, session and messages are read from one transaction
+snapshot; ZIP entries share the same snapshot and fail as a whole if any
+conversation is unavailable. Missing, mismatched, unassigned or ambiguous local
+numbers now return the same not-found result as an inaccessible conversation,
+so some legacy downloads can become unavailable until their records are
+investigated. The prior staging impact scan found no blocked current-owner
+sessions, but that was only a past snapshot.
+
+This does not add shared-user downloads: the actor must still be the legacy
+owner. Notification snapshots and delivery, inbox/list/search/actions,
+provider history and direct media routes do not use this new download check and
+remain separate unfinished work. A transaction snapshot may outlive a subsequent
+revocation; bytes already returned cannot be recalled. It is not a cutover or
+proof that all content paths enforce assignment.
